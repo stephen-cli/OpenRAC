@@ -61,8 +61,17 @@ uint8_t* openrac_guest_base = guest;
 
 static char root[512], folder_path[600], save_path[640], coop_path[640];
 
+/* A save the mod hands the library: one the host takes, of 0x55. */
+static const uint8_t* party_save(void) {
+    static uint8_t save[SAVE_SIZE];
+    memset(save, 0x55, sizeof save);
+    save[0] = 'S';
+    return save;
+}
+
 static void name_is(const char* name) {
-    snprintf((char*)guest + NAME, 64, "%s", name);
+    CHECK(strlen(name) < 64);
+    openrac_guest_import(NAME, name, strlen(name) + 1);
 }
 
 /* The result of the command just issued, as sceMcSync gives it. */
@@ -79,7 +88,7 @@ static int mc_open(const char* name, int mode) {
 }
 
 static void mc_write(int fd, uint8_t value, int size) {
-    memset(guest + BUFFER, value, (size_t)size);
+    openrac_guest_fill(BUFFER, value, (size_t)size);
     openrac_lib_sceMcWrite(fd, BUFFER, size);
     CHECK(result() == size);
 }
@@ -113,8 +122,8 @@ static void game_saves(const char* name, uint8_t value, int record, int close_it
 static void game_saves_whole(const char* name, uint8_t value) {
     int fd = mc_open(name, 2);
     CHECK(fd >= 0);
-    memset(guest + BUFFER, value, SAVE_SIZE);
-    guest[BUFFER] = 'S';
+    openrac_guest_fill(BUFFER, value, SAVE_SIZE);
+    GREF(uint8_t, BUFFER) = 'S';
     openrac_lib_sceMcWrite(fd, BUFFER, SAVE_SIZE);
     CHECK(result() == SAVE_SIZE);
     mc_close(fd);
@@ -225,9 +234,7 @@ static void a_save_of_the_games_lands_on_the_party_copy(void) {
     fresh();
     CHECK(openrac_game_card_filter(2, "GAME-coop"));
     openrac_game_card_slot(3);
-    memset(guest + BUFFER, 0x55, SAVE_SIZE);
-    guest[BUFFER] = 'S';
-    CHECK(openrac_game_card_write(3, guest + BUFFER, SAVE_SIZE));
+    CHECK(openrac_game_card_write(3, party_save(), SAVE_SIZE));
     CHECK(file_holds(coop_path, 0x55) == SAVE_SIZE);
     const uint32_t before = openrac_game_card_saves();
 
@@ -279,9 +286,7 @@ static void a_write_cut_short_leaves_the_save_as_it_was(void) {
     fresh();
     CHECK(openrac_game_card_filter(2, "GAME-coop"));
     openrac_game_card_slot(3);
-    memset(guest + BUFFER, 0x55, SAVE_SIZE);
-    guest[BUFFER] = 'S';
-    CHECK(openrac_game_card_write(3, guest + BUFFER, SAVE_SIZE));
+    CHECK(openrac_game_card_write(3, party_save(), SAVE_SIZE));
 
     /* The game stops in the middle (the same as a crash: the file is never closed). */
     game_saves("save0.bin", 0x66, 2, 0);
@@ -312,13 +317,11 @@ static void a_write_cut_short_leaves_the_save_as_it_was(void) {
 static void a_save_the_game_would_not_load_never_replaces_one(void) {
     fresh();
     CHECK(openrac_game_card_filter(2, "GAME-coop"));
-    memset(guest + BUFFER, 0x55, SAVE_SIZE);
-    guest[BUFFER] = 'S';
-    CHECK(openrac_game_card_write(3, guest + BUFFER, SAVE_SIZE));
-    CHECK(!openrac_game_card_write(3, guest + BUFFER, 12));
+    CHECK(openrac_game_card_write(3, party_save(), SAVE_SIZE));
+    CHECK(!openrac_game_card_write(3, party_save(), 12));
     CHECK(file_holds(coop_path, 0x55) == SAVE_SIZE);
     openrac_game_card_filter(0, "");
-    CHECK(!openrac_game_card_write(3, guest + BUFFER, SAVE_SIZE));
+    CHECK(!openrac_game_card_write(3, party_save(), SAVE_SIZE));
 }
 
 /* A save slot the player's card does not have yet, opened to be created (0x200), stays off the

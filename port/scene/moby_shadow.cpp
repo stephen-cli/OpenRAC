@@ -3,13 +3,37 @@
 #include "scene/moby_shadow.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #include "assets/geometry/moby_shadow.h"
-#include "common/byte_order.h"
+#include "common/guest_memory.h"
 #include "scene/moby_pose.h"
 
 namespace openrac::scene {
+namespace {
+
+// The number of type T at `at` in the game's memory; 0 when it does not lie inside.
+template <typename T>
+T number_at(std::span<const std::uint8_t> ram, std::uint32_t at) {
+    T value{};
+    if (at <= ram.size() && ram.size() - at >= sizeof(T)) {
+        value = guest_memory::read<T>(ram, at);
+    }
+    return value;
+}
+
+// The three floats at `at` in the game's memory; zeros when they do not lie inside.
+renderer::Vec3 vec3_at(std::span<const std::uint8_t> ram, std::uint32_t at) {
+    renderer::Vec3 value{};
+    if (at <= ram.size() && ram.size() - at >= sizeof(value)) {
+        guest_memory::read_numbers(value.data(), ram, at, value.size());
+    }
+    return value;
+}
+
+}  // namespace
+
 MobyShadowState moby_shadow_state(
     std::span<const std::uint8_t> ram,
     std::uint32_t moby,
@@ -21,23 +45,22 @@ MobyShadowState moby_shadow_state(
         return state;
     }
     auto read = [&]<typename T>(std::uint32_t at) {
-        T value{};
-        if (at <= ram.size() && ram.size() - at >= sizeof(T)) {
-            value = byte_order::read_little_endian<T>(ram.data() + at);
-        }
-        return value;
+        return number_at<T>(ram, at);
+    };
+    const auto vec3 = [&](std::uint32_t at) {
+        return vec3_at(ram, at);
     };
     const auto mode = read.template operator()<std::uint16_t>(moby + 0x34);
     if (!(mode & 0x400) || (mode & 0x801)) {
         return state;
     }
-    state.direction_index = ram[moby + 0xbd];
+    state.direction_index = number_at<std::uint8_t>(ram, moby + 0xbd);
     // MobyProc copies four direction vectors into its scratch work area.
     if (state.direction_index >= 4 || directions > ram.size() || ram.size() - directions < 64) {
         return state;
     }
     const auto direction =
-        read.template operator()<renderer::Vec3>(directions + state.direction_index * 16);
+        vec3(directions + state.direction_index * 16);
     const float length2 = renderer::dot(direction, direction);
     if (!std::isfinite(length2) || length2 < 1e-8f || !std::isfinite(direction[2])
         || direction[2] >= -1e-5f) {
@@ -50,7 +73,7 @@ MobyShadowState moby_shadow_state(
         || state.heights[1] <= 0 || state.heights[1] <= state.heights[0]) {
         return state;
     }
-    auto centre = read.template operator()<renderer::Vec3>(moby);
+    auto centre = vec3(moby);
     for (auto& x : centre) {
         x /= 1024.0f;
     }
@@ -68,8 +91,8 @@ MobyShadowState moby_shadow_state(
     }
     // Retail truncates to integer, halves the distance remaining, caps at 0x1000,
     // then scales joint-local proxy coordinates (not the darkness).
-    const int remaining =
-        (static_cast<int>(ram[moby + 0x7f]) * 1024 - static_cast<int>(far_depth)) / 2;
+    const int reach = number_at<std::uint8_t>(ram, moby + 0x7f);
+    const int remaining = (reach * 1024 - static_cast<int>(far_depth)) / 2;
     state.scale = static_cast<float>(std::clamp(remaining, 0, 4096)) / 4096.0f;
     state.extrusion = renderer::normalize(direction);
     for (auto& x : state.extrusion) {
@@ -90,11 +113,10 @@ MobyShadowState moby_shadow_state_on_axis(
         return state;
     }
     auto read = [&]<typename T>(std::uint32_t at) {
-        T value{};
-        if (at <= ram.size() && ram.size() - at >= sizeof(T)) {
-            value = byte_order::read_little_endian<T>(ram.data() + at);
-        }
-        return value;
+        return number_at<T>(ram, at);
+    };
+    const auto vec3 = [&](std::uint32_t at) {
+        return vec3_at(ram, at);
     };
     // MobyProc queues a shadow only with mode bit 0x400 and a nonzero half thickness (the word).
     const auto mode = read.template operator()<std::uint16_t>(moby + 0x34);
@@ -102,16 +124,16 @@ MobyShadowState moby_shadow_state_on_axis(
         || read.template operator()<std::uint32_t>(moby + 0x74) == 0) {
         return state;
     }
-    const auto up = read.template operator()<renderer::Vec3>(moby + 0xe0);
-    const auto position = read.template operator()<renderer::Vec3>(moby + 0x10);
+    const auto up = vec3(moby + 0xe0);
+    const auto position = vec3(moby + 0x10);
     const float offset = read.template operator()<float>(moby + 0x70);
     const float half = read.template operator()<float>(moby + 0x74);
-    const auto index = static_cast<std::int8_t>(ram[moby + 0xbd]);
+    const auto index = number_at<std::int8_t>(ram, moby + 0xbd);
     renderer::Vec3 direction{};
     if (index < 0) {
         direction = {-up[0], -up[1], -up[2]};
     } else if (index < 4 && directions <= ram.size() && ram.size() - directions >= 64) {
-        direction = read.template operator()<renderer::Vec3>(directions + index * 16);
+        direction = vec3(directions + index * 16);
     } else {
         return state;
     }
@@ -126,7 +148,7 @@ MobyShadowState moby_shadow_state_on_axis(
     }
     // The bounding sphere's centre cast along the direction onto the plane through the position
     // +0x70 along the up axis (VU0 Q division, 0x2A6060).
-    auto centre = read.template operator()<renderer::Vec3>(moby);
+    auto centre = vec3(moby);
     for (auto& x : centre) {
         x /= 1024.0f;
     }
@@ -146,8 +168,8 @@ MobyShadowState moby_shadow_state_on_axis(
     if (!std::isfinite(view_depth) || std::fabs(view_depth) > 1e8f) {
         return state;
     }
-    const int remaining =
-        static_cast<int>(static_cast<float>(ram[moby + 0x6f]) * 1024.0f - view_depth) >> 1;
+    const auto reach = static_cast<float>(number_at<std::uint8_t>(ram, moby + 0x6f));
+    const int remaining = static_cast<int>(reach * 1024.0f - view_depth) >> 1;
     state.scale = static_cast<float>(std::clamp(remaining, 0, 4096)) / 4096.0f;
     state.extrusion = renderer::normalize(direction);
     for (auto& x : state.extrusion) {
@@ -172,7 +194,7 @@ std::vector<renderer::ShadowCapsule> moby_shadows(
     const auto word = [&](std::uint32_t at) {
         std::uint32_t value = 0;
         if (at <= ram.size() && ram.size() - at >= 4) {
-            value = byte_order::read_little_endian<std::uint32_t>(ram.data() + at);
+            value = guest_memory::read<std::uint32_t>(ram, at);
         }
         return value & 0x01ffffffu;
     };
@@ -180,7 +202,7 @@ std::vector<renderer::ShadowCapsule> moby_shadows(
     if (!cls || cls > ram.size() || ram.size() - cls < 0x48) {
         return out;
     }
-    const auto size = static_cast<std::uint32_t>(ram[cls + 0xf]) * 16u;
+    const auto size = static_cast<std::uint32_t>(number_at<std::uint8_t>(ram, cls + 0xf)) * 16u;
     const auto skeleton = word(cls + 0x14);
     if (!size || skeleton < size || skeleton > ram.size()) {
         return out;
@@ -190,8 +212,12 @@ std::vector<renderer::ShadowCapsule> moby_shadows(
         return out;
     }
     try {
+        // The parser reads the console's bytes in a row: the class's proxy block (16 bytes times
+        // the class's byte at +0xF, 4080 at most) is copied out for it.
+        std::array<std::uint8_t, 0xFF * 16> proxies;
+        guest_memory::read_bytes(proxies.data(), ram, skeleton - size, size);
         const auto block =
-            assets::rac1::parse_shadow_block(assets::ByteView(ram).sub(skeleton - size, size));
+            assets::rac1::parse_shadow_block(assets::ByteView(proxies.data(), size));
         const auto endpoint = [&](int joint,
                                   const std::array<float, 4>& p,
                                   renderer::Vec3& centre,

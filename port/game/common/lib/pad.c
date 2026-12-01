@@ -43,7 +43,7 @@ int openrac_lib_scePad2Read(int socket, gaddr data) { /* scePad2Read */
     static const unsigned bit[12] = {5, 7, 4, 6, 12, 13, 14, 15, 10, 11, 8, 9};
     uint16_t buttons = 0xFFFF;
     uint8_t analog[4] = {0x80, 0x80, 0x80, 0x80};
-    uint8_t *out = (uint8_t *)G(data);
+    uint8_t out[18];
     unsigned n;
 
     openrac_game_pad(socket, &buttons, analog);
@@ -60,6 +60,7 @@ int openrac_lib_scePad2Read(int socket, gaddr data) { /* scePad2Read */
         openrac_game_pad_report_hook(socket, out, 18);
         openrac_game_pad_after_mods(socket, out, 18);
     }
+    openrac_guest_import(data, out, sizeof out);
     return 18;
 }
 
@@ -84,7 +85,7 @@ enum {
 
 int openrac_lib_sceVibGetProfile(int socket, gaddr profile) { /* sceVibGetProfile */
     (void)socket;
-    *(uint8_t*)G(profile) = VIB_SMALL | VIB_LARGE;
+    GREF(uint8_t, profile) = VIB_SMALL | VIB_LARGE;
     return 1;
 }
 
@@ -92,13 +93,13 @@ int openrac_lib_sceVibGetProfile(int socket, gaddr profile) { /* sceVibGetProfil
 int openrac_lib_sceVibSetActParam(
     int socket, int profile_size, gaddr profile, int data_size, gaddr data
 ) { /* sceVibSetActParam */
-    const uint8_t act = profile_size > 0 ? *(const uint8_t*)G(profile) : 0;
+    const uint8_t act = profile_size > 0 ? GREF(uint8_t, profile) : 0;
     uint32_t bits = 0;
     unsigned at = 0;
     int small = 0, large = 0, n;
 
     for (n = 0; n < data_size && n < 4; n++) {
-        bits |= (uint32_t)((const uint8_t*)G(data))[n] << (8 * n);
+        bits |= (uint32_t)GREF(uint8_t, data + (gaddr)n) << (8 * n);
     }
     if (act & VIB_SMALL) {
         small = (int)(bits & 1u);

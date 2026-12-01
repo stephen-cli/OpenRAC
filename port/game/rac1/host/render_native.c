@@ -58,7 +58,7 @@ void func_00204340(gaddr a0, gaddr a1, gaddr a2, gaddr a3, int a4) {
         GREF(uint32_t, a0 + 0x1C) += a0;
     }
 
-    memcpy(G(OPENRAC_DATA(RAC1_ADDR(0x001D9640u)) + slot * 16), G(a2), 16);
+    openrac_guest_copy(OPENRAC_DATA(RAC1_ADDR(0x001D9640u)) + slot * 16, a2, 16);
 }
 #endif
 
@@ -148,14 +148,13 @@ static void mark_drawn_mobys(gaddr first, int count) {
     ty *= opened;
     const gaddr end = first + (gaddr)count * 0x100u;
     const int max_distance = GREF(int, OPENRAC_DATA(RAC1_ADDR(0x00160030u)));
-    const uint8_t* groups = G(OPENRAC_DATA(RAC1_ADDR(0x001940C0u)));
+    const gaddr groups = OPENRAC_DATA(RAC1_ADDR(0x001940C0u));
     for (gaddr m = first; count < 0 || m != end; m += 0x100) {
         /* At most 4096 mobys in the console's arena, as before; an expanded one holds more. */
         if (m - first >= 0x100u * (openrac_guest_ram_size > GUEST_RAM_SIZE ? 32768u : 4096u)) {
             break;
         }
-        uint8_t* b = G(m);
-        const int8_t state = (int8_t)b[0x20];
+        const int8_t state = GREF(int8_t, m + 0x20);
         if (state == -1) {
             break;  // the end marker
         }
@@ -163,7 +162,8 @@ static void mark_drawn_mobys(gaddr first, int count) {
             continue;
         }
         const uint16_t mode = GREF(uint16_t, m + 0x34);
-        int drawn = (b[0x36] & groups[b[0x37]]) != 0 && (mode & 0x81) == 0;
+        const uint8_t group = GREF(uint8_t, groups + GREF(uint8_t, m + 0x37));
+        int drawn = (GREF(uint8_t, m + 0x36) & group) != 0 && (mode & 0x81) == 0;
         if (drawn) {
             float sphere[4];
             openrac_guest_read_words(sphere, m, sizeof(sphere) / 4);
@@ -178,7 +178,7 @@ static void mark_drawn_mobys(gaddr first, int count) {
             }
             drawn = moby_in_view(d, rows, r, (float)distance, tx, ty, wider);
         }
-        b[0x31] = (uint8_t)(drawn ? 1 : 0);
+        GREF(uint8_t, m + 0x31) = (uint8_t)(drawn ? 1 : 0);
     }
 }
 
@@ -224,11 +224,19 @@ void func_00218B10(void) {
         return;
     }
     for (int i = 0; i <= high && i < 2048; ++i) {
-        const uint8_t* r = G(pool + (gaddr)i * 0x40);
-        if ((r[1] & 0x80) != 0) {
+        const gaddr at = pool + (gaddr)i * 0x40;
+        if ((GREF(uint8_t, at + 1) & 0x80) != 0) {
             continue;
         }
-        const uint64_t entry = GREF(uint64_t, table + (gaddr)r[2] * 8);
+        const uint64_t entry = GREF(uint64_t, table + (gaddr)GREF(uint8_t, at + 2) * 8);
+        /* The window reads the record as the console's bytes in a row. */
+#if defined(OPENRAC_MIRRORED_MEMORY)
+        uint8_t record[0x40];
+        openrac_guest_export(record, at, sizeof record);
+        const uint8_t* r = record;
+#else
+        const uint8_t* r = G(at);
+#endif
         openrac_game_particle(r, (uint32_t)(entry >> 32) >> 4, (uint32_t)entry >> 4, 5, 0);
     }
 }
@@ -311,7 +319,7 @@ void func_0022CC40(gaddr a0) {
 }
 
 /* A mapped level may place its sky data in the expanded arena. Check guest spans against active RAM
- * before converting their addresses through G(). */
+ * before reading them. */
 static int sky_ram_span(gaddr at, uint32_t bytes) {
     return at <= openrac_guest_ram_size && bytes <= openrac_guest_ram_size - at;
 }
@@ -334,11 +342,12 @@ void func_0022CEB8(void) {
         return;
     }
     for (unsigned i = 0; i < count; ++i) {
-        const uint8_t* r = G(records + (gaddr)i * 0x20);
-        if ((int8_t)r[2] < 0) {
+        const gaddr at = records + (gaddr)i * 0x20;
+        const uint8_t texture_index = GREF(uint8_t, at + 2);
+        if ((int8_t)texture_index < 0) {
             continue;
         }
-        const uint32_t texture_offset = (uint32_t)r[2] * 16u;
+        const uint32_t texture_offset = (uint32_t)texture_index * 16u;
         if (textures > UINT32_MAX - texture_offset) {
             return;
         }
@@ -347,6 +356,14 @@ void func_0022CEB8(void) {
             return;
         }
         const uint64_t tex0 = GREF(uint64_t, texture);
+        /* The window reads the record as the console's bytes in a row. */
+#if defined(OPENRAC_MIRRORED_MEMORY)
+        uint8_t record[0x20];
+        openrac_guest_export(record, at, sizeof record);
+        const uint8_t* r = record;
+#else
+        const uint8_t* r = G(at);
+#endif
         openrac_game_sky_sprite(r, tex0);
     }
 }
@@ -531,21 +548,21 @@ void func_L00_00254218(gaddr a0, short a1, int a2) {
     if (marks == 0) {
         marks = openrac_guest_static(0x80);
     }
-    memset(G(marks), 0, 0x80);
-    memset(G(marks), 1, (size_t)count);
-    *(uint8_t*)G(marks + 0x7F) = (uint8_t)count;
-    memset(G(spr), 0, (size_t)count * 0x40);
+    openrac_guest_fill(marks, 0, 0x80);
+    openrac_guest_fill(marks, 1, (size_t)count);
+    GREF(uint8_t, marks + 0x7F) = (uint8_t)count;
+    openrac_guest_fill(spr, 0, (size_t)count * 0x40);
     openrac_game_moby_chain(a0, marks);
     for (j = 0; j < count; ++j) {
-        memcpy(rows[j], G(spr + (gaddr)j * 0x40 + 0x30), 16);
+        openrac_guest_export(rows[j], spr + (gaddr)j * 0x40 + 0x30, 16);
     }
     if (a2 < 0) {
         return;
     }
     for (j = 0; j < count; ++j) {
-        memcpy(G(spr + (gaddr)j * 0x10), rows[j], 16);
+        openrac_guest_import(spr + (gaddr)j * 0x10, rows[j], 16);
         if (a2 > 0) {
-            memcpy(G((gaddr)a2 + (gaddr)j * 0x10), rows[j], 16);
+            openrac_guest_import((gaddr)a2 + (gaddr)j * 0x10, rows[j], 16);
         }
     }
 }

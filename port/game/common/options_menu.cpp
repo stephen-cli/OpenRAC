@@ -559,8 +559,10 @@ struct Native {
 Native n;
 
 void put_text(gaddr at, const std::string& text) {
-    char* p = static_cast<char*>(G(at));
-    std::snprintf(p, kTextBytes, "%s", game_text(translated(text, language())).c_str());
+    const std::string shown = game_text(translated(text, language()));
+    const std::size_t length = std::min<std::size_t>(shown.size(), kTextBytes - 1);
+    openrac_guest_import(at, shown.data(), length);
+    GREF(char, at + static_cast<gaddr>(length)) = 0;
 }
 
 void build() {
@@ -571,8 +573,8 @@ void build() {
     n.flags = openrac_guest_static(8);
     n.labels = openrac_guest_static(kTextBytes * kShown);
     n.values = openrac_guest_static(kTextBytes * kShown);
-    std::memset(G(n.rows), 0, kRowBytes * (kShown + 1));
-    std::memset(G(n.flags), 0, 8);
+    openrac_guest_fill(n.rows, 0, kRowBytes * (kShown + 1));
+    openrac_guest_fill(n.flags, 0, 8);
     for (int i = 0; i < kShown; ++i) {
         const gaddr row = n.rows + kRowBytes * static_cast<gaddr>(i);
         GREF(std::int32_t, row + 0x00) = kTextFirst + i;
@@ -608,9 +610,9 @@ void list_video_page(const openrac_front_end& fe) {
         n.items = openrac_guest_static(kItemBytes * static_cast<gaddr>(count + 2));
         const gaddr own = fe.options_items;
         const int before = count > 0 ? 1 : 0;
-        std::memcpy(G(n.items), G(own), kItemBytes * static_cast<gaddr>(before));
-        std::memcpy(G(n.items + kItemBytes * static_cast<gaddr>(before)), G(fe.video_item), kItemBytes);
-        std::memcpy(G(n.items + kItemBytes * static_cast<gaddr>(before + 1)), G(own + kItemBytes * static_cast<gaddr>(before)),
+        openrac_guest_copy(n.items, own, kItemBytes * static_cast<gaddr>(before));
+        openrac_guest_copy(n.items + kItemBytes * static_cast<gaddr>(before), fe.video_item, kItemBytes);
+        openrac_guest_copy(n.items + kItemBytes * static_cast<gaddr>(before + 1), own + kItemBytes * static_cast<gaddr>(before),
                     kItemBytes * static_cast<gaddr>(count - before));
     }
     GREF(std::uint32_t, fe.options_list + 0x34) = n.items;
@@ -790,18 +792,18 @@ Rows make_rows(gaddr camera, gaddr sound, int title_text, int row_text) {
     r.list = openrac_guest_static(kScreenBytes);
     r.rows = openrac_guest_static(kChoiceBytes * (kShownHere + 1));
     r.values = openrac_guest_static(4 * kShownHere);
-    std::memcpy(G(r.page), G(camera_page), kPageBytes);
-    std::memcpy(G(r.list), G(camera_list), kScreenBytes);
+    openrac_guest_copy(r.page, camera_page, kPageBytes);
+    openrac_guest_copy(r.list, camera_list, kScreenBytes);
     if (sound != 0) {
         // The Sound page's frames for the list and the boxes around it: tall enough for five rows
         // (the Camera page's hold three). The title's stays the Camera page's.
         const gaddr sound_page = GREF(std::uint32_t, sound + 4);
-        std::memcpy(G(r.page + 4), G(sound_page + 4), 4 * 4);
+        openrac_guest_copy(r.page + 4, sound_page + 4, 4 * 4);
     }
     // The title box, the screen after the page in the level's data, with the page's title.
     const gaddr camera_title = camera_page + kPageBytes;
     r.title = openrac_guest_static(kTitleBytes);
-    std::memcpy(G(r.title), G(camera_title), kTitleBytes);
+    openrac_guest_copy(r.title, camera_title, kTitleBytes);
     GREF(std::int32_t, r.title + 0x34) = title_text;
     for (gaddr at = 0x40; at < 0x7C; at += 4) {
         if (GREF(std::uint32_t, r.page + at) == camera_title) {
@@ -813,7 +815,7 @@ Rows make_rows(gaddr camera, gaddr sound, int title_text, int row_text) {
             GREF(std::uint32_t, r.page + at) = r.list;
         }
     }
-    std::memset(G(r.rows), 0, kChoiceBytes * (kShownHere + 1));
+    openrac_guest_fill(r.rows, 0, kChoiceBytes * (kShownHere + 1));
     for (int i = 0; i < kShownHere; ++i) {
         const gaddr row = r.rows + kChoiceBytes * static_cast<gaddr>(i);
         GREF(std::int32_t, row + 0x00) = row_text + i;
@@ -861,18 +863,18 @@ void make(gaddr items) {
     const gaddr after = sound != 0 ? sound : camera - page::kItemBytes;
     const int before = static_cast<int>((after - items) / page::kItemBytes) + 1;
     m.items = openrac_guest_static(page::kItemBytes * static_cast<gaddr>(count + 1 + m.extra));
-    std::memcpy(G(m.items), G(items), page::kItemBytes * static_cast<gaddr>(before));
+    openrac_guest_copy(m.items, items, page::kItemBytes * static_cast<gaddr>(before));
     for (int e = 0; e < m.extra; ++e) {
         const gaddr item = m.items + page::kItemBytes * static_cast<gaddr>(before + e);
-        std::memcpy(G(item), G(camera), page::kItemBytes);
+        openrac_guest_copy(item, camera, page::kItemBytes);
         GREF(std::int16_t, item) =
             static_cast<std::int16_t>(e == 0 ? page::kTextVideo : mod_ui::pause_item_text(e - 1));
         GREF(std::uint32_t, item + 4) =
             e == 0 ? m.page : m.mods[static_cast<std::size_t>(e - 1)].page;
     }
-    std::memcpy(
-        G(m.items + page::kItemBytes * static_cast<gaddr>(before + m.extra)),
-        G(items + page::kItemBytes * static_cast<gaddr>(before)),
+    openrac_guest_copy(
+        m.items + page::kItemBytes * static_cast<gaddr>(before + m.extra),
+        items + page::kItemBytes * static_cast<gaddr>(before),
         page::kItemBytes * static_cast<gaddr>(count - before + 1)
     );  // with the end item
     m.top = 0;
@@ -894,15 +896,15 @@ void hints(gaddr options_page, gaddr game_items) {
         const int before = static_cast<int>((after - game_items) / page::kItemBytes) + 1;
         m.hints_for = list;
         m.hints = openrac_guest_static(4 * static_cast<gaddr>(count + 1 + m.extra));
-        std::memcpy(G(m.hints), G(list), 4 * static_cast<gaddr>(before));
+        openrac_guest_copy(m.hints, list, 4 * static_cast<gaddr>(before));
         GREF(std::int32_t, m.hints + 4 * static_cast<gaddr>(before)) = page::kTextVideo + 2;
         for (int e = 1; e < m.extra; ++e) {  // a mod's item: its label
             GREF(std::int32_t, m.hints + 4 * static_cast<gaddr>(before + e)) =
                 mod_ui::pause_item_text(e - 1);
         }
-        std::memcpy(
-            G(m.hints + 4 * static_cast<gaddr>(before + m.extra)),
-            G(list + 4 * static_cast<gaddr>(before)),
+        openrac_guest_copy(
+            m.hints + 4 * static_cast<gaddr>(before + m.extra),
+            list + 4 * static_cast<gaddr>(before),
             4 * static_cast<gaddr>(count - before + 1)
         );
     }
@@ -927,13 +929,12 @@ void pictures(gaddr options_page, gaddr list, gaddr game_items) {
         m.pictures = openrac_guest_static(
             pause_options::kStreamEntryBytes * static_cast<gaddr>(count + m.extra)
         );
-        pause_options::entries_with_extra(
-            static_cast<const std::uint32_t*>(G(entries)),
-            count,
-            before,
-            m.extra,
-            static_cast<std::uint32_t*>(G(m.pictures))
-        );
+        // The entries' words, the game's and ours, in the host's order between the two tables.
+        std::vector<std::uint32_t> game(2 * static_cast<std::size_t>(count));
+        std::vector<std::uint32_t> ours(2 * static_cast<std::size_t>(count + m.extra));
+        openrac_guest_read_words(game.data(), entries, game.size());
+        pause_options::entries_with_extra(game.data(), count, before, m.extra, ours.data());
+        openrac_guest_write_words(m.pictures, ours.data(), ours.size());
     }
     GREF(std::uint32_t, screen + pause_options::kStreamEntries) = m.pictures;
 }

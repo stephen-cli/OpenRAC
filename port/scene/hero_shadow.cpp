@@ -9,7 +9,7 @@
 #include <cmath>
 #include <stdexcept>
 
-#include "common/byte_order.h"
+#include "common/guest_memory.h"
 
 namespace openrac::scene {
 namespace {
@@ -70,7 +70,7 @@ std::optional<bool> hero_airborne(
     if (!hero || hero > ram.size() || ram.size() - hero < offset + 2) {
         return {};
     }
-    const auto airborne = byte_order::read_little_endian<std::uint16_t>(ram.data() + hero + offset);
+    const auto airborne = guest_memory::read<std::uint16_t>(ram, hero + offset);
     // Three consecutive game updates reject brief loss of ground contact before tilting the map.
     constexpr std::uint16_t kMinimumAirFrames = 3;
     return airborne >= kMinimumAirFrames;

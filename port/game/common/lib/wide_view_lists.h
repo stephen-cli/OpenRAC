@@ -38,9 +38,7 @@ typedef struct {
 } wide_opened;
 
 static float wide_get(gaddr at) {
-    float f;
-    memcpy(&f, G(at), 4);
-    return f;
+    return GREF(float, at);
 }
 
 static void wide_put(wide_opened* o, gaddr at, float value) {

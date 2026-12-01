@@ -118,8 +118,8 @@ static gaddr vectors(void) {
 
 static void bring_back(void) {
     const gaddr room = vectors();
-    memcpy(G(room), G(HERO_POSITION), 16);
-    memcpy(G(room + 16u), G(HERO_ROTATION), 16);
+    openrac_guest_copy(room, HERO_POSITION, 16);
+    openrac_guest_copy(room + 16u, HERO_ROTATION, 16);
     if (down.placed) {
         for (unsigned i = 0; i < 3; ++i) {
             GREF(float, room + 4u * i) = down.position[i];

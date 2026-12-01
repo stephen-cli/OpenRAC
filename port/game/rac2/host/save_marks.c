@@ -130,7 +130,7 @@ int func_002DDA10(gaddr menu) {
     look_for_marks();
     if (badge_text == 0) {
         badge_text = openrac_guest_static(sizeof kBadge);
-        memcpy(G(badge_text), kBadge, sizeof kBadge);
+        openrac_guest_import(badge_text, kBadge, sizeof kBadge);
     }
     const int line = GREF(int32_t, OPENRAC_DATA(LINE_HEIGHT));
     const int gap = GREF(int32_t, OPENRAC_DATA(SLOT_GAP));

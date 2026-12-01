@@ -273,6 +273,51 @@ int openrac_lib_sceCdMmode(int media) {
     return 1;
 }
 
+/* COUNT sectors from SECTOR on into host memory, as the disc has them but for the patches and
+ * the sectors mods own. 0 when the read fails (last_error says how). */
+static int read_sectors(FILE* f, unsigned int sector, unsigned int count, unsigned char* out) {
+    if (virtual_count == 0) {
+#if defined(_WIN32)
+        /* Windows' C library has no fseeko; _fseeki64 is its 64-bit seek. */
+        if (_fseeki64(f, (long long)sector * SECTOR, SEEK_SET) != 0
+#else
+        if (fseeko(f, (off_t)sector * SECTOR, SEEK_SET) != 0
+#endif
+            || fread(out, SECTOR, count, f) != count) {
+            fprintf(stderr, "[error] disc read of %u sectors at %u failed\n", count, sector);
+            last_error = 0x32;
+            return 0;
+        }
+        apply_patches(sector, count, out);
+        return 1;
+    }
+    /* Reads may cross from the physical image into mod-owned virtual sectors.
+     * Resolve sector by sector so mixed reads preserve the disc bytes too. */
+    for (unsigned i = 0; i < count; ++i) {
+        unsigned char* dst = out + (size_t)i * SECTOR;
+        int mapped = virtual_sector(sector + i, dst);
+        if (mapped < 0) {
+            last_error = 0x32;
+            return 0;
+        }
+        if (mapped > 0) {
+            continue;
+        }
+#if defined(_WIN32)
+        if (_fseeki64(f, (long long)(sector + i) * SECTOR, SEEK_SET) != 0
+#else
+        if (fseeko(f, (off_t)(sector + i) * SECTOR, SEEK_SET) != 0
+#endif
+            || fread(dst, SECTOR, 1, f) != 1) {
+            fprintf(stderr, "[error] disc read of sector %u failed\n", sector + i);
+            last_error = 0x32;
+            return 0;
+        }
+    }
+    apply_patches(sector, count, out);
+    return 1;
+}
+
 /* sceCdRead(sector, count, buffer, mode) */
 int openrac_lib_sceCdRead(unsigned int sector, unsigned int count, gaddr buffer, gaddr mode) {
     (void)mode;
@@ -286,46 +331,23 @@ int openrac_lib_sceCdRead(unsigned int sector, unsigned int count, gaddr buffer,
         return 0;
     }
     refresh_virtuals();
-    if (virtual_count == 0) {
-#if defined(_WIN32)
-        if (_fseeki64(f, (long long)sector * SECTOR, SEEK_SET) != 0
-#else
-        if (fseeko(f, (off_t)sector * SECTOR, SEEK_SET) != 0
-#endif
-            || fread(G(buffer), SECTOR, count, f) != count) {
-            fprintf(stderr, "[error] disc read of %u sectors at %u failed\n", count, sector);
-            last_error = 0x32;
+#if defined(OPENRAC_MIRRORED_MEMORY)
+    /* Game memory is not the disc's bytes in a row (guest.h): read a few sectors at a time and
+     * hand them over. */
+    static unsigned char sectors[16 * SECTOR];
+    for (unsigned int done = 0; done < count;) {
+        const unsigned int now = count - done < 16 ? count - done : 16;
+        if (!read_sectors(f, sector + done, now, sectors)) {
             return 0;
         }
-        apply_patches(sector, count, (unsigned char*)G(buffer));
-        last_error = 0;
-        return 1;
+        openrac_guest_import(buffer + done * SECTOR, sectors, (size_t)now * SECTOR);
+        done += now;
     }
-    /* Reads may cross from the physical image into mod-owned virtual sectors.
-     * Resolve sector by sector so mixed reads preserve the disc bytes too. */
-    for (unsigned i = 0; i < count; ++i) {
-        unsigned char* dst = (unsigned char*)G(buffer) + (size_t)i * SECTOR;
-        int mapped = virtual_sector(sector + i, dst);
-        if (mapped < 0) {
-            last_error = 0x32;
-            return 0;
-        }
-        if (mapped > 0) {
-            continue;
-        }
-#if defined(_WIN32)
-    /* Windows' C library has no fseeko; _fseeki64 is its 64-bit seek. */
-    if (_fseeki64(f, (long long)(sector + i) * SECTOR, SEEK_SET) != 0
 #else
-        if (fseeko(f, (off_t)(sector + i) * SECTOR, SEEK_SET) != 0
-#endif
-        || fread(dst, SECTOR, 1, f) != 1) {
-        fprintf(stderr, "[error] disc read of sector %u failed\n", sector + i);
-        last_error = 0x32;
+    if (!read_sectors(f, sector, count, (unsigned char*)G(buffer))) {
         return 0;
     }
-    }
-    apply_patches(sector, count, (unsigned char*)G(buffer));
+#endif
     last_error = 0;
     return 1;
 }
@@ -401,7 +423,7 @@ int openrac_lib_sceCdReadClock(gaddr clock) {
         localtime_r(&now, &local);
 #endif
     }
-    uint8_t* c = (uint8_t*)G(clock);
+    uint8_t c[8];
     c[0] = 0;
     c[1] = bcd(local.tm_sec);
     c[2] = bcd(local.tm_min);
@@ -410,5 +432,6 @@ int openrac_lib_sceCdReadClock(gaddr clock) {
     c[5] = bcd(local.tm_mday);
     c[6] = bcd(local.tm_mon + 1);
     c[7] = bcd(local.tm_year % 100);
+    openrac_guest_import(clock, c, sizeof c);
     return 1;
 }

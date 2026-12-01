@@ -98,7 +98,7 @@ static int pause_up(void) {
 static gaddr pause_text(int id) {
     if (pause_texts == 0) {
         pause_texts = openrac_guest_static(LABEL_BYTES * (2 * OPENRAC_UI_PAUSE_ITEMS_MAX + 1));
-        memset(G(pause_texts), 0, LABEL_BYTES * (2 * OPENRAC_UI_PAUSE_ITEMS_MAX + 1));
+        openrac_guest_fill(pause_texts, 0, LABEL_BYTES * (2 * OPENRAC_UI_PAUSE_ITEMS_MAX + 1));
     }
     return pause_texts + LABEL_BYTES * (gaddr)(id - TEXT_PAUSE);
 }
@@ -155,21 +155,22 @@ static void build(void) {
     labels = openrac_guest_static(LABEL_BYTES * OPENRAC_UI_MAIN_ITEMS_MAX);
     line = openrac_guest_static(LINE_BYTES);
     main_items = openrac_guest_static(ITEM_BYTES * (MAX_ITEMS + 1));
-    memset(G(main_items), 0, ITEM_BYTES * (MAX_ITEMS + 1));
+    openrac_guest_fill(main_items, 0, ITEM_BYTES * (MAX_ITEMS + 1));
     unsigned at = 0;
     for (unsigned game = 0; game < GAME_ITEMS; ++game) {
-        memcpy(G(main_items + ITEM_BYTES * at), G(MAIN_ITEMS + ITEM_BYTES * game), ITEM_BYTES);
+        const gaddr from = MAIN_ITEMS + ITEM_BYTES * game;
+        openrac_guest_copy(main_items + ITEM_BYTES * at, from, ITEM_BYTES);
         ++at;
         for (int i = 0; i < mod_items; ++i) {
             if (openrac_mod_pages_after(i) != (int)game) {
                 continue;
             }
             pages[i] = openrac_guest_static(PAGE_BYTES);
-            memcpy(G(pages[i]), G(options), PAGE_BYTES);
+            openrac_guest_copy(pages[i], options, PAGE_BYTES);
             /* Back from it is to the main menu, the Options page's parent. */
             GREF(gaddr, pages[i] + PAGE_PARENT) = GREF(gaddr, options_page + PAGE_PARENT);
             const gaddr item = main_items + ITEM_BYTES * at;
-            memcpy(G(item), G(MAIN_ITEMS + ITEM_BYTES * game), ITEM_BYTES); /* its scale */
+            openrac_guest_copy(item, MAIN_ITEMS + ITEM_BYTES * game, ITEM_BYTES); /* its scale */
             GREF(int32_t, item + ITEM_TEXT) = TEXT_FIRST + i;
             GREF(int32_t, item + ITEM_ACTION) = ACTION_PAGE;
             GREF(gaddr, item + ITEM_ARGUMENT) = pages[i];
@@ -190,23 +191,34 @@ int func_002D5748(void) {
     return result;
 }
 
+void rac2_put_text(uint32_t at, unsigned capacity, const char* text) {
+    size_t length = strlen(text);
+    if (capacity == 0) {
+        return;
+    }
+    if (length >= capacity) {
+        length = capacity - 1;
+    }
+    openrac_guest_import(at, text, length);
+    GREF(char, at + (gaddr)length) = 0;
+}
+
 uint32_t rac2_mod_pages_text(int id) {
+    char text[LABEL_BYTES];
     if (id >= TEXT_PAUSE && id < TEXT_PAUSE_HELP + rac2_mod_pause_items()) {
         const int index = id < TEXT_PAUSE_HELP ? id - TEXT_PAUSE : id - TEXT_PAUSE_HELP;
-        const gaddr text = pause_text(id);
-        if (!openrac_mod_pages_label(1, index, (char*)G(text), (int)LABEL_BYTES)) {
-            return 0;
-        }
-        return text;
+        const gaddr at = pause_text(id);
+        const int known = openrac_mod_pages_label(1, index, text, (int)LABEL_BYTES);
+        rac2_put_text(at, LABEL_BYTES, text); /* empty for an item there is not */
+        return known ? at : 0;
     }
     if (labels == 0 || id < TEXT_FIRST || id >= TEXT_FIRST + mod_items) {
         return 0;
     }
     const gaddr label = labels + LABEL_BYTES * (gaddr)(id - TEXT_FIRST);
-    if (!openrac_mod_pages_label(0, id - TEXT_FIRST, (char*)G(label), (int)LABEL_BYTES)) {
-        return 0;
-    }
-    return label;
+    const int known = openrac_mod_pages_label(0, id - TEXT_FIRST, text, (int)LABEL_BYTES);
+    rac2_put_text(label, LABEL_BYTES, text);
+    return known ? label : 0;
 }
 
 /* The page of item `index` is the page shown, or the next one (its switch). */
@@ -310,7 +322,7 @@ int rac2_mod_pages_tick(void) {
 }
 
 static void print(int x, int y, unsigned long long colour, const char* text, int small) {
-    snprintf((char*)G(line), LINE_BYTES, "%s", text);
+    rac2_put_text(line, LINE_BYTES, text);
     if (small) {
         func_0027FB40(x, y, colour, line, -1);
     } else {
@@ -320,7 +332,7 @@ static void print(int x, int y, unsigned long long colour, const char* text, int
 
 /* The page's draw while a mod's page is drawn: its title into `title` (the panel's), its rows and
  * footer, or the question. 1 when it is. */
-int rac2_mod_pages_draw(char* title, unsigned title_bytes) {
+int rac2_mod_pages_draw(uint32_t title, unsigned title_bytes) {
     if (drawn() < 0) {
         return 0;
     }
@@ -329,7 +341,7 @@ int rac2_mod_pages_draw(char* title, unsigned title_bytes) {
         /* Flying in before the port has made it the page shown: the title only. */
         return 1;
     }
-    snprintf(title, title_bytes, "%s", view.title);
+    rac2_put_text(title, title_bytes, view.title);
     if (view.asking) {
         print(PAGE_MIDDLE, ROW_TOP + 2 * ROW_STEP, ROW_CHOSEN, view.question, 0);
         print(PAGE_MIDDLE, FOOTER_TOP + FOOTER_STEP / 2, ROW_TEXT, "\x10 Yes   \x12 No", 1);

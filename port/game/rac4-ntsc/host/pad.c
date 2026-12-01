@@ -70,14 +70,14 @@ int func_0013BA20(int port, int slot, int data) { /* scePadRead */
     if (data == 0 || !connected(port, slot)) {
         return 0;
     }
-    unsigned char *out = G((gaddr)data);
-    memset(out, 0, 32);
-    out[1] = pads[port].analog ? (pads[port].pressure ? 0x79 : 0x73) : 0x41;
-    openrac_lib_scePad2Read(port, (gaddr)data + 2u);
+    const gaddr out = (gaddr)data;
+    openrac_guest_fill(out, 0, 32);
+    GREF(unsigned char, out + 1u) = pads[port].analog ? (pads[port].pressure ? 0x79 : 0x73) : 0x41;
+    openrac_lib_scePad2Read(port, out + 2u);
     if (!pads[port].analog) {
-        memset(out + 4, 0, 16);
+        openrac_guest_fill(out + 4u, 0, 16);
     } else if (!pads[port].pressure) {
-        memset(out + 8, 0, 12);
+        openrac_guest_fill(out + 8u, 0, 12);
     }
     return 32;
 }
@@ -138,7 +138,8 @@ int func_0013BF40(int port, int slot, int values) { /* scePadSetActDirect */
     if (values == 0 || !connected(port, slot)) {
         return 0;
     }
-    const unsigned char* data = G((gaddr)values);
+    unsigned char data[6];
+    openrac_guest_export(data, (gaddr)values, sizeof data);
     int small = 0, large = 0;
     for (int i = 0; i < 6; i++) {
         if (pads[port].align[i] == ACT_SMALL) {
@@ -155,7 +156,7 @@ int func_0013C008(int port, int slot, int alignment) { /* scePadSetActAlign */
     if (alignment == 0 || !connected(port, slot)) {
         return 0;
     }
-    memcpy(pads[port].align, G((gaddr)alignment), sizeof pads[port].align);
+    openrac_guest_export(pads[port].align, (gaddr)alignment, sizeof pads[port].align);
     return 1;
 }
 

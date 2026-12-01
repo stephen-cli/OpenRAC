@@ -66,7 +66,10 @@ int openrac_lib_snd_StartSoundSystem(void) {
 
 uint32_t openrac_sound_command(uint32_t command, const void *data, uint32_t size) {
     CHECK(command == OPENRAC_SND_PLAY_VOL_PAN_PMPB || command == OPENRAC_SND_SET_SOUND_PARAMS);
-    CHECK(data == memory + 16 && size == 8);
+    /* The command's data: the 8 bytes the game has at 16, as the console's bytes in a row. */
+    uint8_t asked[8];
+    openrac_guest_export(asked, 16, sizeof asked);
+    CHECK(size == sizeof asked && memcmp(data, asked, sizeof asked) == 0);
     sound_commands++;
     return 0x12345678;
 }
@@ -77,8 +80,19 @@ uint32_t openrac_sound_load_bank(const void *data, size_t size) {
     return 0;
 }
 
+/* The pad's packet, which the game keeps at 16: its byte `i`. */
+enum { PACKET = 16 };
+
+static uint8_t packet(int i) {
+    return GREF(uint8_t, PACKET + (gaddr)i);
+}
+
+/* The bytes on either side of the packet. */
+static int beside_untouched(void) {
+    return GREF(uint8_t, PACKET - 1) == 0xA5 && GREF(uint8_t, PACKET + 32) == 0xA5;
+}
+
 int main(void) {
-    uint8_t *packet = memory + 16;
     CHECK(func_0013B1D0(0) == 1);
     CHECK(func_0013BA98(0, 0) == 99);
     CHECK(func_0013B628(-1, 0, 0) == 0);
@@ -89,17 +103,19 @@ int main(void) {
     CHECK(func_0013BD50(0, 0, 4, -1) == 2);
     CHECK(func_0013BD50(0, 0, 4, 0) == 4);
     CHECK(func_0013BD50(0, 0, 4, 1) == 7);
-    memset(memory, 0xA5, sizeof memory);
+    openrac_guest_fill(0, 0xA5, sizeof memory);
     CHECK(func_0013BA20(0, 0, 16) == 32);
-    CHECK(packet[0] == 0 && packet[1] == 0x41);
-    CHECK(packet[2] == 0xFF && packet[3] == 0xFF);
-    CHECK(memory[15] == 0xA5 && memory[48] == 0xA5);
+    CHECK(packet(0) == 0 && packet(1) == 0x41);
+    CHECK(packet(2) == 0xFF && packet(3) == 0xFF);
+    CHECK(beside_untouched());
     CHECK(func_0013BE88(0, 0, 1, 3) == 1);
     CHECK(func_0013BBD0(0, 0) == 0);
-    CHECK(func_0013BA20(0, 0, 16) == 32 && packet[1] == 0x73);
-    CHECK(memcmp(packet + 4, sample_sticks, 4) == 0);
+    CHECK(func_0013BA20(0, 0, 16) == 32 && packet(1) == 0x73);
+    for (int i = 0; i < 4; i++) {
+        CHECK(packet(4 + i) == sample_sticks[i]);
+    }
     for (int i = 8; i < 32; i++) {
-        CHECK(packet[i] == 0);
+        CHECK(packet(i) == 0);
     }
     CHECK(func_0013C210(0, 0) == 1);
     /* Protocol pressure order: right, left, up, down, triangle, circle,
@@ -107,33 +123,33 @@ int main(void) {
     static const int pressure_bits[12] = {5, 7, 4, 6, 12, 13, 14, 15, 10, 11, 8, 9};
     for (int bit = 0; bit < 16; bit++) {
         sample_buttons = (uint16_t)(0xFFFFu ^ (1u << bit));
-        CHECK(func_0013BA20(0, 0, 16) == 32 && packet[1] == 0x79);
-        CHECK(packet[2] == (uint8_t)sample_buttons);
-        CHECK(packet[3] == (uint8_t)(sample_buttons >> 8));
+        CHECK(func_0013BA20(0, 0, 16) == 32 && packet(1) == 0x79);
+        CHECK(packet(2) == (uint8_t)sample_buttons);
+        CHECK(packet(3) == (uint8_t)(sample_buttons >> 8));
         for (int i = 0; i < 12; i++) {
-            CHECK(packet[8 + i] == (pressure_bits[i] == bit ? 0xFF : 0));
+            CHECK(packet(8 + i) == (pressure_bits[i] == bit ? 0xFF : 0));
         }
-        CHECK(memory[15] == 0xA5 && memory[48] == 0xA5);
+        CHECK(beside_untouched());
     }
     /* The motors: two, aligned by the game, sent through the window. */
     CHECK(func_0013BC30(0, 0, -1, 0) == 2);
     CHECK(func_0013BC30(0, 0, 2, 0) == 0);
     static const uint8_t align[6] = {0, 1, 0xFF, 0xFF, 0xFF, 0xFF};
-    memcpy(memory, align, sizeof align);
+    openrac_guest_import(0, align, sizeof align);
     CHECK(func_0013C008(0, 0, 0) == 0); /* no table */
-    memcpy(memory + 8, align, sizeof align);
+    openrac_guest_import(8, align, sizeof align);
     CHECK(func_0013C008(0, 0, 8) == 1);
     static const uint8_t act[6] = {1, 200, 0, 0, 0, 0};
-    memcpy(memory + 8, act, sizeof act);
+    openrac_guest_import(8, act, sizeof act);
     CHECK(func_0013BF40(0, 0, 8) == 1);
     CHECK(motor_port == 0 && motor_small == 1 && motor_large == 200);
-    memset(memory + 8, 0, 6);
+    openrac_guest_fill(8, 0, 6);
     CHECK(func_0013BF40(0, 0, 8) == 1);
     CHECK(motor_small == 0 && motor_large == 0);
     sample_connected = 0;
-    memset(packet, 0xA5, 32);
+    openrac_guest_fill(PACKET, 0xA5, 32);
     CHECK(func_0013BA98(0, 0) == 0 && func_0013BBD0(0, 0) == 1);
-    CHECK(func_0013BA20(0, 0, 16) == 0 && packet[0] == 0xA5);
+    CHECK(func_0013BA20(0, 0, 16) == 0 && packet(0) == 0xA5);
     CHECK(func_0013B810(0, 0) == 1 && func_0013BA98(0, 0) == 99);
     CHECK(func_0013B460() == 1);
 

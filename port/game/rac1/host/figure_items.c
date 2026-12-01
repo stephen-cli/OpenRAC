@@ -395,10 +395,10 @@ static gaddr make_piece(gaddr figure, const openrac_game_held_piece* p) {
     if (GREF(uint8_t, GREF(gaddr, m + MOBY_CLASS) + 6u) != 0) {
         GREF(uint8_t, m + MOBY_UNK73) = 0x18;
     }
-    memcpy(G(m + MOBY_COLOUR), G(figure + MOBY_COLOUR), 8);
+    openrac_guest_copy(m + MOBY_COLOUR, figure + MOBY_COLOUR, 8);
     GREF(uint32_t, m + MOBY_LIGHT) = GREF(uint32_t, figure + MOBY_LIGHT);
-    memcpy(G(m + MOBY_POS), G(figure + MOBY_POS), 16);
-    memcpy(G(m + MOBY_ROT), G(figure + MOBY_ROT), 16);
+    openrac_guest_copy(m + MOBY_POS, figure + MOBY_POS, 16);
+    openrac_guest_copy(m + MOBY_ROT, figure + MOBY_ROT, 16);
     if (p->item == ITEM_WRENCH) {
         func_00213DE0(m, 1, 0, 1);
     }
@@ -642,7 +642,7 @@ void rac1_figure_items_tick(void) {
         if (!is_glove) {
             func_L00_002514B8(m);
         }
-        memcpy(G(m + MOBY_POS), G(joint + 0x30u), 16);
+        openrac_guest_copy(m + MOBY_POS, joint + 0x30u, 16);
         func_L00_00251E30(m);
         func_001FA480(m + MOBY_MATRIX, joint);
         if (!is_glove) {

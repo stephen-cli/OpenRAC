@@ -7,11 +7,11 @@
 // encode_snapshot). The moby's key A then points at it while it blends to its next sequence; the
 // renderer's pose evaluator, like the game's, reads it there.
 
-#include <cstring>
+#include <cstdint>
 #include <optional>
+#include <vector>
 
 #include "assets/geometry/moby_animation.h"
-#include "common/byte_order.h"
 #include "openrac/game_host.h"
 #include "openrac/guest.h"
 
@@ -23,21 +23,28 @@ constexpr std::uint32_t kMaxJoints = 0x70;  // the scratchpad's records
 
 template <typename T>
 T at(gaddr address) {
-    T value{};
-    std::memcpy(&value, G(openrac_guest_ram_address(address)), sizeof(T));
-    return openrac::byte_order::from_little_endian(value);  // the console's memory
+    return GREF(T, openrac_guest_ram_address(address));
 }
 
+// The keyframe at `address`: its header's 16 bytes and the quadwords it counts (+6), copied out
+// in the console's order for the parser, which reads bytes in a row.
 std::optional<rac1::MobyFrame> key_at(gaddr address) {
     address = openrac_guest_ram_address(address);
     if (address == 0 || address + 0x10 > openrac_guest_ram_size) {
         return std::nullopt;
     }
+    const std::uint16_t quat_bytes = GREF(std::uint16_t, address + 8);
+    if (quat_bytes == 0 || quat_bytes > 8 * kMaxJoints) {
+        return std::nullopt;
+    }
+    const std::size_t size = 0x10 + std::size_t{GREF(std::uint16_t, address + 6)} * 0x10;
+    if (size > openrac_guest_ram_size - address) {
+        return std::nullopt;
+    }
     try {
-        const openrac::assets::ByteView ram(
-            static_cast<const std::uint8_t*>(G(0)), openrac_guest_ram_size
-        );
-        rac1::MobyFrame f = rac1::parse_frame(ram, address);
+        std::vector<std::uint8_t> bytes(size);
+        openrac_guest_export(bytes.data(), address, size);
+        rac1::MobyFrame f = rac1::parse_frame(openrac::assets::ByteView(bytes), 0);
         if (f.header.quat_bytes == 0 || f.header.quat_bytes > 8 * kMaxJoints) {
             return std::nullopt;
         }
@@ -81,6 +88,6 @@ extern "C" int openrac_game_moby_snapshot(gaddr moby, gaddr dst) {
     if (frame.empty() || frame.size() > 0x800) {
         return 0;
     }
-    std::memcpy(G(openrac_guest_ram_address(dst)), frame.data(), frame.size());
+    openrac_guest_import(openrac_guest_ram_address(dst), frame.data(), frame.size());
     return 1;
 }

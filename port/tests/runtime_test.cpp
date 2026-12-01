@@ -43,8 +43,10 @@ void memory_map() {
     CHECK(m.mapped(0x12000000, 0x100));  // GS privileged registers
 
     GREF(std::uint32_t, 0x00137C80) = 0x12345678u;
-    // Game memory holds the console's order, whichever language wrote it.
-    CHECK(openrac_le32(*reinterpret_cast<std::uint32_t*>(m.base() + 0x00137C80)) == 0x12345678u);
+    // Game memory gives the console's bytes, whichever language wrote it.
+    std::uint8_t bytes[4];
+    openrac_guest_export(bytes, 0x00137C80, sizeof bytes);
+    CHECK(bytes[0] == 0x78 && bytes[1] == 0x56 && bytes[2] == 0x34 && bytes[3] == 0x12);
     if (m.has_aliases()) {
         // The same RAM through its uncached addresses.
         CHECK(GREF(std::uint32_t, 0x20137C80) == 0x12345678u);
@@ -68,7 +70,8 @@ void frames_and_strings() {
 
     const gaddr s = test_string();
     CHECK(s >= GUEST_STRINGS && s < GUEST_STRINGS + GUEST_STRINGS_SIZE);
-    CHECK(std::strcmp(static_cast<const char*>(G(s)), "ratchet") == 0);
+    char text[16];
+    CHECK(std::strcmp(openrac_guest_text(s, text, sizeof text), "ratchet") == 0);
     CHECK(test_string() == s);
     CHECK(openrac_guest_string("ratchet", 8) == s);  // one copy per text
 }
@@ -101,17 +104,18 @@ void snapshots_keep_new_guest_allocations() {
     GREF(std::uint32_t, ram_word) = 0xDEADBEEFu;
     openrac_guest_set_u32(old_static, 0x0BADF00Du);
     const gaddr new_static = openrac_guest_static(24);
-    std::memset(G(new_static), 0x5A, 24);
+    openrac_guest_fill(new_static, 0x5A, 24);
     const char new_text[] = "savestate-after-transition";
     const gaddr new_string = openrac_guest_string(new_text, sizeof(new_text));
 
     CHECK(memory.restore_snapshot(snapshot, allocations));
     CHECK(GREF(std::uint32_t, ram_word) == 0xAABBCCDDu);
     CHECK(openrac_guest_u32(old_static) == 0x12345678u);
-    CHECK(std::strcmp(static_cast<const char*>(G(old_string)), old_text) == 0);
-    CHECK(std::strcmp(static_cast<const char*>(G(new_string)), new_text) == 0);
+    char text[64];
+    CHECK(std::strcmp(openrac_guest_text(old_string, text, sizeof text), old_text) == 0);
+    CHECK(std::strcmp(openrac_guest_text(new_string, text, sizeof text), new_text) == 0);
     for (unsigned i = 0; i < 24; ++i) {
-        CHECK(static_cast<const std::uint8_t*>(G(new_static))[i] == 0x5Au);
+        CHECK(GREF(std::uint8_t, new_static + i) == 0x5Au);
     }
     CHECK(openrac_guest_static(8) > new_static);
 }
@@ -121,7 +125,7 @@ void cold_snapshot_rebinds_generated_static_sites() {
     int fresh = 0;
     const gaddr address = openrac_guest_static_site(32, site, &fresh);
     CHECK(address != 0 && fresh == 1);
-    std::memset(G(address), 0x4C, 32);
+    openrac_guest_fill(address, 0x4C, 32);
 
     openrac_guest_allocation_state allocations{};
     openrac_guest_get_allocation_state(&allocations);
@@ -144,7 +148,7 @@ void cold_snapshot_rebinds_generated_static_sites() {
     const gaddr rebound = openrac_guest_static_site(32, site, &fresh);
     CHECK(rebound == address && fresh == 0);
     for (unsigned i = 0; i < 32; ++i) {
-        CHECK(static_cast<const std::uint8_t*>(G(rebound))[i] == 0x4Cu);
+        CHECK(GREF(std::uint8_t, rebound + i) == 0x4Cu);
     }
 }
 
@@ -349,15 +353,15 @@ void level_data_in_the_executable() {
     const std::uint32_t level0[] = {0x3C04001Cu, 0x24849E70u, 0x03E00008u, 0};
     // The executable's copy at 0x12F000 forms 0x1D5D70, the executable's menu.
     const std::uint32_t copy[] = {0x3C04001Du, 0x24845D70u, 0x03E00008u, 0};
-    std::memcpy(G(0x0012F000u), copy, sizeof copy);
+    openrac_guest_write_words(0x0012F000u, copy, std::size(copy));
+    static std::uint8_t level0_program[sizeof level0];
+    program_words(level0_program, level0);
     const auto fn = reinterpret_cast<openrac_host_fn>(card_prompt);
     static const openrac_fn_entry exe_fns[] = {{0x0012F000u, fn, "prompt"}};
     static const openrac_fn_entry level_fns[] = {{0x001E0000u, fn, "prompt"}};
     openrac_guest_register(OPENRAC_OVERLAY_EXE, exe_fns, 1);
     openrac_guest_register(0, level_fns, 1);
-    openrac_guest_add_level_program(
-        0, 0x001E0000u, reinterpret_cast<const std::uint8_t*>(level0), sizeof level0
-    );
+    openrac_guest_add_level_program(0, 0x001E0000u, level0_program, sizeof level0_program);
     openrac_guest_set_overlay(OPENRAC_OVERLAY_EXE);
     CHECK(OPENRAC_LDATA(0, 0x001B9E70u) == 0x001D5D70u);
     CHECK(OPENRAC_LDATA(0, 0x001B9F44u) == 0x001D5E44u);  // a field of it
@@ -439,10 +443,10 @@ void level_call_follows_the_copy() {
     // Executable: the draw at 0x10A000 calls the title's sky at 0x10A100.
     std::vector<std::uint8_t> exe(0x200, 0);
     const std::uint32_t draw[] = {0x0C042840u, 0, 0x03E00008u, 0};
-    std::memcpy(exe.data(), draw, sizeof draw);
+    program_words(exe.data(), draw);
     // Level 9: the draw's copy at 0x1A0000 calls the level's sky at 0x1A0200.
     const std::uint32_t copy[] = {0x0C068080u, 0, 0x03E00008u, 0};
-    std::memcpy(G(0x001A0000u), copy, sizeof copy);
+    openrac_guest_write_words(0x001A0000u, copy, std::size(copy));
     const auto fn = [](auto f) {
         return reinterpret_cast<openrac_host_fn>(f);
     };
@@ -517,7 +521,7 @@ void elf() {
     CHECK(openrac::runtime::read_elf(f, &image, &reason));
     CHECK(image.entry == 0x00100008);
     CHECK(image.segments.size() == 1);
-    std::memset(G(0x200000), 0xFF, 16);
+    openrac_guest_fill(0x200000, 0xFF, 16);
     CHECK(openrac::runtime::load_elf(f, image, &reason));
     CHECK(GREF(std::uint8_t, 0x200000) == 0xA0);
     CHECK(GREF(std::uint8_t, 0x200007) == 0xA7);
@@ -525,7 +529,7 @@ void elf() {
     CHECK(GREF(std::uint8_t, 0x20000F) == 0);
 
     // The image as loaded comes back over what a program wrote since, only inside the range asked.
-    std::memset(G(0x200000), 0x55, 16);
+    openrac_guest_fill(0x200000, 0x55, 16);
     CHECK(openrac_guest_restore_executable(0x200004, 0x200100) == 12);
     CHECK(GREF(std::uint8_t, 0x200003) == 0x55);
     CHECK(GREF(std::uint8_t, 0x200004) == 0xA4);

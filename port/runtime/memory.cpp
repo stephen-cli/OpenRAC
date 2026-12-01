@@ -556,32 +556,22 @@ bool Memory::restore_snapshot(
         std::vector<std::uint8_t> statics_tail(statics_tail_size);
         std::vector<std::uint8_t> static_sites_tail(static_sites_tail_size);
         if (!strings_tail.empty()) {
-            std::memcpy(strings_tail.data(), host(allocations.strings_end), strings_tail.size());
+            openrac_guest_export(strings_tail.data(), allocations.strings_end, strings_tail.size());
         }
         if (!statics_tail.empty()) {
-            std::memcpy(statics_tail.data(), host(allocations.statics_end), statics_tail.size());
+            openrac_guest_export(statics_tail.data(), allocations.statics_end, statics_tail.size());
         }
         if (!static_sites_tail.empty()) {
-            std::memcpy(
-                static_sites_tail.data(), host(current.static_sites_begin), static_sites_tail.size()
-            );
+            openrac_guest_export(static_sites_tail.data(), current.static_sites_begin, static_sites_tail.size());
         }
         if (allocations.strings_end > current.strings_end) {
-            std::memset(
-                host(current.strings_end), 0, allocations.strings_end - current.strings_end
-            );
+            openrac_guest_fill(current.strings_end, 0, allocations.strings_end - current.strings_end);
         }
         if (allocations.statics_end > current.statics_end) {
-            std::memset(
-                host(current.statics_end), 0, allocations.statics_end - current.statics_end
-            );
+            openrac_guest_fill(current.statics_end, 0, allocations.statics_end - current.statics_end);
         }
         if (allocations.static_sites_begin < current.static_sites_begin) {
-            std::memset(
-                host(allocations.static_sites_begin),
-                0,
-                current.static_sites_begin - allocations.static_sites_begin
-            );
+            openrac_guest_fill(allocations.static_sites_begin, 0, current.static_sites_begin - allocations.static_sites_begin);
         }
         std::size_t at = 0;
         std::memcpy(host(GUEST_RAM), in.data() + at, ram_size_);
@@ -591,22 +581,16 @@ bool Memory::restore_snapshot(
             at += r.size;
         }
         if (!strings_tail.empty()) {
-            std::memcpy(host(allocations.strings_end), strings_tail.data(), strings_tail.size());
+            openrac_guest_import(allocations.strings_end, strings_tail.data(), strings_tail.size());
         }
         if (!statics_tail.empty()) {
-            std::memcpy(host(allocations.statics_end), statics_tail.data(), statics_tail.size());
+            openrac_guest_import(allocations.statics_end, statics_tail.data(), statics_tail.size());
         }
         if (!static_sites_tail.empty()) {
-            std::memcpy(
-                host(current.static_sites_begin), static_sites_tail.data(), static_sites_tail.size()
-            );
+            openrac_guest_import(current.static_sites_begin, static_sites_tail.data(), static_sites_tail.size());
         }
         if (allocations.static_sites_begin > current.static_sites_begin) {
-            std::memset(
-                host(current.static_sites_begin),
-                0,
-                allocations.static_sites_begin - current.static_sites_begin
-            );
+            openrac_guest_fill(current.static_sites_begin, 0, allocations.static_sites_begin - current.static_sites_begin);
         }
         return true;
     } catch (const std::bad_alloc&) {

@@ -33,7 +33,7 @@ int main(void) {
     put_quad(0x1000, &input);
     openrac_guest_write_words(0x2000, matrix, 16);
     unsigned char image[0x90];
-    memcpy(image, ram + 0x1000, 0x90); /* the record's bytes */
+    openrac_guest_export(image, 0x1000, sizeof image); /* the record's bytes */
     GREF(int,0x25F558)=1;
     GREF(uint16_t,0x28D14E)=(uint16_t)(input.tex0&0x3FFF);
     GREF(uint16_t,0x28D146)=(uint16_t)((input.tex0>>37)&0x3FFF);
@@ -58,7 +58,9 @@ int main(void) {
         CHECK(captured.corner[k][3]==input.corner[k][3]);
     }
     CHECK(!memcmp(captured.rgba,input.rgba,0x50));
-    CHECK(!memcmp(ram + 0x1000, image, 0x90));
+    unsigned char after[sizeof image];
+    openrac_guest_export(after, 0x1000, sizeof after);
+    CHECK(!memcmp(after, image, sizeof image));
     func_001F7EF8(0x1000,0,0);
     CHECK(submitted==3 && !memcmp(&input,&captured,0x90));
     input.tex0 = 0x5678;

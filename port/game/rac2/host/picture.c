@@ -69,11 +69,29 @@ static int picture_new;
 static int picture_in_frame;
 static int picture_of_frame; /* the picture is the frame read back, not the title's */
 
-static uint8_t* picture_pixels(void) {
+/* The picture's pixels in game memory (16-byte aligned, as every static is): a pixel is a word, its
+ * red in the low byte. */
+static gaddr picture_pixels(void) {
     if (picture == 0) {
         picture = openrac_guest_static(PICTURE_WIDTH * PICTURE_HEIGHT * 4);
     }
-    return (uint8_t*)G(picture);
+    return picture;
+}
+
+/* Whether `bytes` of game memory at `a` and at `b` hold the same. Whole 16-byte blocks compare as
+ * the host keeps them, whichever way round that is. */
+static int same_bytes(gaddr a, gaddr b, size_t bytes) {
+#if defined(OPENRAC_MIRRORED_MEMORY)
+    if (((a | b | bytes) & 15u) != 0) {
+        for (size_t i = 0; i < bytes; ++i) {
+            if (GREF(uint8_t, a + (gaddr)i) != GREF(uint8_t, b + (gaddr)i)) {
+                return 0;
+            }
+        }
+        return 1;
+    }
+#endif
+    return memcmp(G(a), G(b), bytes) == 0;
 }
 
 /* The backdrop from the picture's `lines` rows: each 8 x 8 square averaged, then three passes of a
@@ -82,19 +100,20 @@ static void make_backdrop(int lines) {
     if (backdrop == 0) {
         backdrop = openrac_guest_static(BACKDROP_WIDTH * BACKDROP_HEIGHT * 4);
     }
-    const uint8_t* from = picture_pixels();
-    uint8_t* to = (uint8_t*)G(backdrop);
+    const gaddr from = picture_pixels();
+    const gaddr to = backdrop;
     const int rows = (lines + BACKDROP_SHRINK - 1) / BACKDROP_SHRINK;
     static int sums[BACKDROP_HEIGHT][BACKDROP_WIDTH][3];
     for (int y = 0; y < rows; ++y) {
         for (int x = 0; x < BACKDROP_WIDTH; ++x) {
             int r = 0, g = 0, b = 0, n = 0;
             for (int py = y * BACKDROP_SHRINK; py < (y + 1) * BACKDROP_SHRINK && py < lines; ++py) {
-                const uint8_t* p = from + ((size_t)py * PICTURE_WIDTH + (size_t)x * BACKDROP_SHRINK) * 4;
+                gaddr p = from + ((gaddr)py * PICTURE_WIDTH + (gaddr)x * BACKDROP_SHRINK) * 4;
                 for (int px = 0; px < BACKDROP_SHRINK; ++px, p += 4, ++n) {
-                    r += p[0];
-                    g += p[1];
-                    b += p[2];
+                    const uint32_t pixel = GREF(uint32_t, p);
+                    r += (int)(pixel & 0xFFu);
+                    g += (int)(pixel >> 8 & 0xFFu);
+                    b += (int)(pixel >> 16 & 0xFFu);
                 }
             }
             sums[y][x][0] = r / n;
@@ -123,11 +142,11 @@ static void make_backdrop(int lines) {
     }
     for (int y = 0; y < rows; ++y) {
         for (int x = 0; x < BACKDROP_WIDTH; ++x) {
-            uint8_t* p = to + ((size_t)y * BACKDROP_WIDTH + (size_t)x) * 4;
+            uint32_t pixel = 0x80000000u;
             for (int c = 0; c < 3; ++c) {
-                p[c] = (uint8_t)(sums[y][x][c] * BACKDROP_LIGHT / 256);
+                pixel |= (uint32_t)(uint8_t)(sums[y][x][c] * BACKDROP_LIGHT / 256) << (8 * c);
             }
-            p[3] = 0x80;
+            GREF(uint32_t, to + ((gaddr)y * BACKDROP_WIDTH + (gaddr)x) * 4) = pixel;
         }
     }
     backdrop_lines = rows;
@@ -147,8 +166,8 @@ long long func_002FCB00(int data, int destination, int width, int height) {
          * new every frame would never be drawn (func_002FC990 only sends a new one). */
         const size_t bytes = (size_t)width * (size_t)height * 4;
         const int same = !picture_of_frame && picture_lines == height
-                         && memcmp(picture_pixels(), G((gaddr)data), bytes) == 0;
-        memcpy(picture_pixels(), G((gaddr)data), bytes);
+                         && same_bytes(picture_pixels(), (gaddr)data, bytes);
+        openrac_guest_copy(picture_pixels(), (gaddr)data, bytes);
         picture_lines = height;
         picture_new = picture_new || !same;
         picture_in_frame = 1;
@@ -178,7 +197,7 @@ void func_002FC8D0(gaddr a0, int a1, int a2) {
          0,
          PICTURE_WIDTH,
          PICTURE_HEIGHT - 32,
-         (picture_pixels(), picture)};
+         picture_pixels()};
     openrac_game_store_image(&image);
     picture_lines = PICTURE_HEIGHT - 32;
     picture_new = 1;

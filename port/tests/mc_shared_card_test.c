@@ -26,14 +26,8 @@
 
 /* The game's memory: a small fixture at guest addresses 0 up. */
 static uint8_t memory[0x10000];
+uint8_t* openrac_guest_base = memory;
 
-static void* test_guest(gaddr address) {
-    CHECK(address < sizeof memory);
-    return memory + address;
-}
-
-#undef G
-#define G(address) test_guest((gaddr)(address))
 #include "../game/common/lib/mc.c"
 
 #if defined(_WIN32)
@@ -66,7 +60,8 @@ static int result(int expected_cmd) {
 }
 
 static gaddr name(const char* text) {
-    snprintf((char*)G(NAME), 0x100, "%s", text);
+    CHECK(strlen(text) < 0x100);
+    openrac_guest_import(NAME, text, strlen(text) + 1);
     return NAME;
 }
 
@@ -141,6 +136,13 @@ static void remove_tree_into(const char* dir, const char* name, void* data) {
     }
 }
 
+/* Entry `i` of the listing the library wrote to the game's table. */
+static mc_entry entry_at(int i) {
+    mc_entry e;
+    openrac_guest_export(&e, TABLE + (gaddr)i * sizeof(mc_entry), sizeof e);
+    return e;
+}
+
 /* The names a listing of `spec` gives, one after another with a ';' after each, in order. */
 static void listing_of(int port, const char* spec, char* out, size_t size) {
     CHECK(openrac_lib_sceMcGetDir(port, 0, name(spec), 0, 40, TABLE) == 0);
@@ -148,9 +150,9 @@ static void listing_of(int port, const char* spec, char* out, size_t size) {
     CHECK(n >= 0);
     out[0] = '\0';
     for (int i = 0; i < n; i++) {
-        const mc_entry* e = (const mc_entry*)G(TABLE + (gaddr)i * sizeof(mc_entry));
-        CHECK(strlen(out) + strlen(e->name) + 2 < size);
-        strcat(out, e->name);
+        const mc_entry e = entry_at(i);
+        CHECK(strlen(out) + strlen(e.name) + 2 < size);
+        strcat(out, e.name);
         strcat(out, ";");
     }
 }
@@ -166,11 +168,13 @@ static int has(const char* list, const char* entry) {
     return 0;
 }
 
+/* The listing's entry of that name, or NULL: a copy, good until the next one is asked for. */
 static const mc_entry* entry_named(int count, const char* entry) {
+    static mc_entry found;
     for (int i = 0; i < count; i++) {
-        const mc_entry* e = (const mc_entry*)G(TABLE + (gaddr)i * sizeof(mc_entry));
-        if (strcmp(e->name, entry) == 0) {
-            return e;
+        found = entry_at(i);
+        if (strcmp(found.name, entry) == 0) {
+            return &found;
         }
     }
     return NULL;
@@ -185,11 +189,11 @@ static int open_file(const char* path, int mode) {
 static void read_like_rac2(const char* card_path_name, uint8_t seed) {
     const int fd = open_file(card_path_name, 1);
     CHECK(fd >= 0);
-    memset(G(DATA), 0, RAC1_READ);
+    openrac_guest_fill(DATA, 0, RAC1_READ);
     CHECK(openrac_lib_sceMcRead(fd, DATA, RAC1_READ) == 0);
     CHECK(result(MC_READ) == RAC1_READ);
     for (int i = 0; i < RAC1_READ; i++) {
-        CHECK(((uint8_t*)G(DATA))[i] == (uint8_t)(seed + i * 13));
+        CHECK(GREF(uint8_t, DATA + (gaddr)i) == (uint8_t)(seed + i * 13));
     }
     CHECK(openrac_lib_sceMcClose(fd) == 0);
     CHECK(result(MC_CLOSE) == MC_OK);
@@ -316,7 +320,7 @@ int main(void) {
     /* A file opened to read is not written either. */
     const int fd = open_file("BASCUS-97199RATCHET/save0.bin", 1);
     CHECK(fd >= 0);
-    memset(G(DATA), 0xEE, 64);
+    openrac_guest_fill(DATA, 0xEE, 64);
     CHECK(openrac_lib_sceMcWrite(fd, DATA, 64) == 0);
     CHECK(result(MC_WRITE) == MC_FAILED);
     CHECK(openrac_lib_sceMcClose(fd) == 0);

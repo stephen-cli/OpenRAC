@@ -38,7 +38,6 @@
 #include <string_view>
 #include <vector>
 
-#include "common/byte_order.h"
 #include "common/c_boundary.h"
 #include "common/crash.h"
 #include "common/env.h"
@@ -350,6 +349,17 @@ void openrac_game_load_image(const openrac_game_image* image) {
             const std::size_t bytes = renderer::image_bytes(
                 static_cast<std::uint8_t>(image->psm), image->width, image->height
             );
+#if defined(OPENRAC_MIRRORED_MEMORY)
+            // The window takes the image's bytes in a row, which game memory is not (guest.h).
+            static std::vector<std::uint8_t> copied;
+            copied.resize(bytes);
+            openrac_guest_export(copied.data(), image->pixels, bytes);
+            const std::span<const std::uint8_t> pixels(copied);
+#else
+            const std::span<const std::uint8_t> pixels(
+                static_cast<const std::uint8_t*>(G(image->pixels)), bytes
+            );
+#endif
             frontend::upload_image(
                 static_cast<std::uint32_t>(image->base),
                 static_cast<std::uint32_t>(image->width_units),
@@ -358,9 +368,7 @@ void openrac_game_load_image(const openrac_game_image* image) {
                 static_cast<std::uint32_t>(image->y),
                 static_cast<std::uint32_t>(image->width),
                 static_cast<std::uint32_t>(image->height),
-                std::span<const std::uint8_t>(
-                    static_cast<const std::uint8_t*>(G(image->pixels)), bytes
-                )
+                pixels
             );
         }
 #endif
@@ -408,8 +416,15 @@ void openrac_game_store_image(const openrac_game_image* image) {
 
         const std::size_t bytes =
             static_cast<std::size_t>(image->width) * static_cast<std::size_t>(image->height) * 4;
-        auto* out = static_cast<std::uint8_t*>(G(image->pixels));
 #ifdef OPENRAC_FRONTEND
+#if defined(OPENRAC_MIRRORED_MEMORY)
+        // The window writes the image's bytes in a row, which game memory is not (guest.h).
+        static std::vector<std::uint8_t> read_back;
+        read_back.resize(bytes);
+        auto* const out = read_back.data();
+#else
+        auto* const out = static_cast<std::uint8_t*>(G(image->pixels));
+#endif
         if (g_window
             && frontend::store_image(
                 static_cast<std::uint32_t>(image->base),
@@ -421,12 +436,15 @@ void openrac_game_store_image(const openrac_game_image* image) {
                 image->height,
                 std::span<std::uint8_t>(out, bytes)
             )) {
+#if defined(OPENRAC_MIRRORED_MEMORY)
+            openrac_guest_import(image->pixels, out, bytes);
+#endif
             return;
         }
 #endif
         // Nothing to answer with: black, as an empty frame buffer reads.
         if (image->psm == 0) {
-            std::memset(out, 0, bytes);
+            openrac_guest_fill(image->pixels, 0, bytes);
         }
     });
 }
@@ -634,19 +652,16 @@ void openrac_game_moby_chain(gaddr moby, gaddr marks) {
         const auto pose = scene::moby_pose_matrices(
             std::span<const std::uint8_t>(ram, runtime::Memory::get().ram_size()), moby
         );
-        const auto* mark = static_cast<const std::uint8_t*>(G(marks));
-        const std::size_t count = std::min<std::size_t>(mark[0x7F], pose.size());
+        const std::size_t count =
+            std::min<std::size_t>(GREF(std::uint8_t, marks + 0x7F), pose.size());
 
-        // The scratchpad is the game's memory: its numbers are in the console's byte order.
         for (std::size_t j = 0; j < count; ++j) {
-            if (mark[j] != 0) {
-                std::uint32_t matrix[16];
+            if (GREF(std::uint8_t, marks + static_cast<gaddr>(j)) != 0) {
+                const gaddr matrix = GUEST_SCRATCHPAD + static_cast<gaddr>(j) * 0x40;
                 for (std::size_t k = 0; k < 16; ++k) {
-                    matrix[k] = byte_order::from_little_endian(
-                        std::bit_cast<std::uint32_t>(pose[j][k / 4][k % 4])
-                    );
+                    GREF(std::uint32_t, matrix + static_cast<gaddr>(k) * 4) =
+                        std::bit_cast<std::uint32_t>(pose[j][k / 4][k % 4]);
                 }
-                std::memcpy(G(0x70000000u + static_cast<gaddr>(j) * 0x40), matrix, sizeof matrix);
             }
         }
 #else
@@ -663,22 +678,23 @@ void openrac_game_moby_local_pose(gaddr moby) {
         if (mods.empty()) {
             return;
         }
-        const auto cls = byte_order::read_little_endian<gaddr>(G(moby + 0x24));
+        const gaddr cls = GREF(gaddr, moby + 0x24);
         if (cls == 0) {
             return;
         }
-        const unsigned joints = *static_cast<const std::uint8_t*>(G(cls + 0x08));
+        const unsigned joints = GREF(std::uint8_t, cls + 0x08);
         // As moby_animation.cpp's evaluate_keys applies a mode 0 modifier: q * rotation, the scale
         // multiplied, the translation added.
         for (const auto& m : mods) {
             if (m.joint >= joints || m.joint >= 0x7F || m.mode != 0) {
                 continue;
             }
-            // The record's quaternion, scale and translation, read and written back in the
-            // console's byte order.
-            void* stored = G(0x70000000u + static_cast<gaddr>(m.joint) * 0x40);
+            // The record's quaternion, scale and translation, read and written back.
+            const gaddr stored = GUEST_SCRATCHPAD + static_cast<gaddr>(m.joint) * 0x40;
             float rec[11];
-            byte_order::copy_little_endian(rec, stored, std::size(rec));
+            for (std::size_t k = 0; k < std::size(rec); ++k) {
+                rec[k] = GREF(float, stored + static_cast<gaddr>(k) * 4);
+            }
             const float q[4] = {rec[0], rec[1], rec[2], rec[3]};
             const auto& r = m.quat;
             rec[0] = q[3] * r[0] + r[3] * q[0] + (q[1] * r[2] - q[2] * r[1]);
@@ -689,11 +705,9 @@ void openrac_game_moby_local_pose(gaddr moby) {
                 rec[4 + k] *= m.scale[k];
                 rec[8 + k] += m.trans[k];
             }
-            std::uint32_t words[std::size(rec)];
             for (std::size_t k = 0; k < std::size(rec); ++k) {
-                words[k] = byte_order::from_little_endian(std::bit_cast<std::uint32_t>(rec[k]));
+                GREF(float, stored + static_cast<gaddr>(k) * 4) = rec[k];
             }
-            std::memcpy(stored, words, sizeof words);
         }
 #else
         (void)moby;

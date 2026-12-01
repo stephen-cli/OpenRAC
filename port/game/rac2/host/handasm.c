@@ -19,9 +19,22 @@
 #include "openrac/guest.h"
 #include "rac2.h"
 
-/* The quadword an address lies in: lqc2 and sqc2 ignore the address's low four bits. */
-static float* quad(gaddr p) {
-    return (float*)G(p & ~(gaddr)15u);
+/* The quadword an address lies in, read and written as four floats: lqc2 and sqc2 ignore the
+ * address's low four bits. */
+static inline void quad_load(float v[4], gaddr p) {
+    const gaddr q = p & ~(gaddr)15u;
+    v[0] = GREF(float, q);
+    v[1] = GREF(float, q + 4u);
+    v[2] = GREF(float, q + 8u);
+    v[3] = GREF(float, q + 12u);
+}
+
+static inline void quad_store(gaddr p, const float v[4]) {
+    const gaddr q = p & ~(gaddr)15u;
+    GREF(float, q) = v[0];
+    GREF(float, q + 4u) = v[1];
+    GREF(float, q + 8u) = v[2];
+    GREF(float, q + 12u) = v[3];
 }
 
 /* vf3 of the vector unit, as the routines here leave it. */
@@ -90,39 +103,43 @@ float func_00282C68(float x, float lo, float hi) {
 
 /* fastfunc: out = a * b in all four fields (vmul). */
 void func_00282D78(gaddr out, gaddr a, gaddr b) {
-    const float* x = quad(a);
-    const float* y = quad(b);
+    float x[4], y[4];
+    quad_load(x, a);
+    quad_load(y, b);
     const float r[4] = {x[0] * y[0], x[1] * y[1], x[2] * y[2], x[3] * y[3]};
-    memcpy(quad(out), r, sizeof r);
+    quad_store(out, r);
 }
 
 /* fastfunc: out = b x a in x, y and z (vopmula, vopmsub); w is what vf3 held. */
 void func_00282DD8(gaddr out, gaddr a, gaddr b) {
-    const float* x = quad(a);
-    const float* y = quad(b);
+    float x[4], y[4];
+    quad_load(x, a);
+    quad_load(y, b);
     const float ax = x[0], ay = x[1], az = x[2];
     const float bx = y[0], by = y[1], bz = y[2];
     vf3[0] = by * az - ay * bz;
     vf3[1] = bz * ax - az * bx;
     vf3[2] = bx * ay - ax * by;
-    memcpy(quad(out), vf3, sizeof vf3);
+    quad_store(out, vf3);
 }
 
 /* sceVu0Normalize (the second entry of func_001290BC): out = v / |v| in x, y and z, w 0 (vmul,
  * vaddy, vaddz, vsqrt, vdiv, vmulq). */
 void func_001290E0(gaddr out, gaddr v) {
-    const float* x = quad(v);
+    float x[4];
+    quad_load(x, v);
     const float len = sqrtf(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
     const float q = 1.0f / len;
     const float r[4] = {x[0] * q, x[1] * q, x[2] * q, 0.0f};
-    memcpy(quad(out), r, sizeof r);
+    quad_store(out, r);
 }
 
 /* sceVu0ScaleVector (the second entry of func_00129120): out = v * s in all four fields (vmulx). */
 void func_00129148(gaddr out, gaddr v, float s) {
-    const float* x = quad(v);
+    float x[4];
+    quad_load(x, v);
     const float r[4] = {x[0] * s, x[1] * s, x[2] * s, x[3] * s};
-    memcpy(quad(out), r, sizeof r);
+    quad_store(out, r);
 }
 
 /* Copies count quadwords from src to dst through the scratchpad (0x0029CFB0): at most 1024 at a
@@ -149,23 +166,25 @@ void func_0029CFB0(gaddr dst, gaddr src, int count) {
 /* Level 0's vector routines (and their copies in other levels). */
 /* out = max(a, b) and min(a, b) in all four fields (vmax, vmini). */
 void func_L00_002EE058(gaddr out, gaddr a, gaddr b) {
-    const float* x = quad(a);
-    const float* y = quad(b);
+    float x[4], y[4];
+    quad_load(x, a);
+    quad_load(y, b);
     float r[4];
     for (int i = 0; i < 4; ++i) {
         r[i] = x[i] > y[i] ? x[i] : y[i];
     }
-    memcpy(quad(out), r, sizeof r);
+    quad_store(out, r);
 }
 
 void func_L00_002EE078(gaddr out, gaddr a, gaddr b) {
-    const float* x = quad(a);
-    const float* y = quad(b);
+    float x[4], y[4];
+    quad_load(x, a);
+    quad_load(y, b);
     float r[4];
     for (int i = 0; i < 4; ++i) {
         r[i] = x[i] < y[i] ? x[i] : y[i];
     }
-    memcpy(quad(out), r, sizeof r);
+    quad_store(out, r);
 }
 
 /* Clears twelve bytes: a doubleword and a word (sd $0, sw $0). */
@@ -177,10 +196,13 @@ void func_L00_002EE0C0(gaddr p) {
 /* a -= b in x, y and z, in place; w is a's (vsub.xyz). The first argument is not read. */
 void func_L04_0030EDE0(gaddr unused, gaddr a, gaddr b) {
     (void)unused;
-    float* x = quad(a);
-    const float* y = quad(b);
-    const float r[3] = {x[0] - y[0], x[1] - y[1], x[2] - y[2]};
-    memcpy(x, r, sizeof r);
+    float x[4], y[4];
+    quad_load(x, a);
+    quad_load(y, b);
+    for (int i = 0; i < 3; ++i) {
+        x[i] -= y[i];
+    }
+    quad_store(a, x);
 }
 
 /* Oozla's animated texture (level 1, 0x003042AC): 4096 texels, each the blend of two frames' texels,
@@ -195,21 +217,21 @@ void func_L01_003042AC(gaddr out, gaddr a, gaddr clut, gaddr b, gaddr unused, in
     for (int i = 0; i < 256; ++i) {
         const int group = i & ~31, k = i & 31;
         const int from = group + (k >= 8 && k < 16 ? k + 8 : k >= 16 && k < 24 ? k - 8 : k);
-        const uint8_t* c = (const uint8_t*)G(clut + 4u * (gaddr)from);
+        const gaddr c = clut + 4u * (gaddr)from;
         for (int lane = 0; lane < 4; ++lane) {
-            colours[i][lane] = (float)c[lane];
+            colours[i][lane] = (float)GREF(uint8_t, c + (gaddr)lane);
         }
     }
     const float keep = 1.0f - f;
     for (int i = 0; i < count; ++i) {
         const float* x = colours[GREF(uint8_t, a + (gaddr)i)];
         const float* y = colours[GREF(uint8_t, b + (gaddr)i)];
-        uint8_t* o = (uint8_t*)G(out + 4u * (gaddr)i);
+        const gaddr o = out + 4u * (gaddr)i;
         for (int lane = 0; lane < 4; ++lane) {
             /* Two products, then their sum (vmulw, vmulx, vadd): no fused multiply-add. */
             volatile float p = x[lane] * keep;
             volatile float q = y[lane] * f;
-            o[lane] = (uint8_t)(int32_t)(p + q);
+            GREF(uint8_t, o + (gaddr)lane) = (uint8_t)(int32_t)(p + q);
         }
     }
 }
@@ -230,9 +252,8 @@ unsigned int func_0026F7A0(void) {
 /* sceVu0UnitMatrix (the second entry of func_00129160, 0x00129178): m = the identity. The library stores
  * (0,0,0,1) and its vmr32 rotations, the row at +0x30 first; no caller reads m in between. */
 void func_00129178(gaddr m) {
-    float* r = (float*)G(m);
     for (int i = 0; i < 16; ++i) {
-        r[i] = (i % 5 == 0) ? 1.0f : 0.0f;
+        GREF(float, m + 4u * (gaddr)i) = (i % 5 == 0) ? 1.0f : 0.0f;
     }
 }
 
@@ -253,7 +274,8 @@ int func_001291A0(int a0, int a1, int a2, int a3) {
     (void)a2;
     openrac_vu0_state* vu = OPENRAC_VU0;
     float (*vf)[4] = vu->vf;
-    const float* k = quad(RAC2_ADDR(0x00137EA0u));
+    float k[4];
+    quad_load(k, RAC2_ADDR(0x00137EA0u));
     for (int i = 0; i < 4; ++i) {
         vf[5][i] = k[i];
     }

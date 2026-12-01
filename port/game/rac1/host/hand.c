@@ -58,7 +58,7 @@ void func_002347F0(gaddr program) {
 }
 
 /* The asset readers' WAD decompressor (game/common/lib/wad.cpp). */
-uint32_t openrac_lib_wad_decompress(const uint8_t *src, uint8_t *dst, uint32_t capacity);
+uint32_t openrac_lib_wad_decompress(gaddr src, gaddr dst, uint32_t capacity);
 
 /* WadDecompress (func_0020C468, hand-written): decompresses the WAD stream at src into dst. The
  * retail routine streams through the scratchpad with its DMA channel and returns the size it wrote,
@@ -68,10 +68,11 @@ uint32_t openrac_lib_wad_decompress(const uint8_t *src, uint8_t *dst, uint32_t c
 int func_0020C468(int src, int dst) {
     const uint32_t end_of_ram = openrac_guest_ram_size;
     const gaddr to = (gaddr)dst;
-    const uint32_t made = openrac_lib_wad_decompress((const uint8_t *)G(src), (uint8_t *)G(to),
-                                                     to < end_of_ram ? end_of_ram - to : 0);
+    const uint32_t made =
+        openrac_lib_wad_decompress((gaddr)src, to, to < end_of_ram ? end_of_ram - to : 0);
     if (openrac_env_string("OPENRAC_TRACE_WAD")) {
-        const uint8_t *in = (const uint8_t *)G(src);
+        uint8_t in[4];
+        openrac_guest_export(in, (gaddr)src, sizeof in);
         fprintf(stderr, "[debug] WAD %08x -> %08x: %02x%02x%02x%02x, %u bytes\n", (unsigned)src,
                 (unsigned)to, in[0], in[1], in[2], in[3], (unsigned)made);
     }
@@ -240,8 +241,8 @@ void func_00235118(void) {
  * as it is, without the arguments, until the formatter (sprintf is translated) is shared with it.
  */
 int func_00116078(gaddr format, ...) {
-    const char *text = (const char *)G(format);
-    fprintf(stderr, "[game] %s", text);
+    char text[1024];
+    fprintf(stderr, "[game] %s", openrac_guest_text(format, text, sizeof text));
     return 0;
 }
 
@@ -276,7 +277,7 @@ int func_0012DDC0(void) {
         if (count > 0x100) {
             count = 0x100;
         }
-        memcpy(batch, G(count_at + 4u), used);
+        openrac_guest_export(batch, count_at + 4u, used);
         if (callbacks_at != 0) {
             for (uint32_t i = 0; i < count; ++i) {
                 const gaddr entry = callbacks_at + i * (gaddr)sizeof callbacks[0];
@@ -329,7 +330,7 @@ int func_0012DDC0(void) {
  * instructions.
  */
 void game_D_0023B578(gaddr moby) {
-    if (*(uint8_t *)G(moby + 0x70u) & 2) {
+    if (GREF(uint8_t, moby + 0x70u) & 2) {
         float v;
         float zero = 0.0f, result;
         openrac_guest_read_words(&v, moby + 0x58u, 1);
@@ -348,13 +349,15 @@ void game_D_0023B578(gaddr moby) {
  */
 int func_00116248(gaddr buffer, gaddr format, ...) {
     char out[1024];
+    char text[1024];
     int n;
     va_list args;
 
     va_start(args, format);
-    n = openrac_guest_vformat(out, sizeof(out), (const char*)G(format), args);
+    openrac_guest_text(format, text, sizeof text);
+    n = openrac_guest_vformat(out, sizeof(out), text, args);
     va_end(args);
-    memcpy(G(buffer), out, (size_t)n + 1);
+    openrac_guest_import(buffer, out, (size_t)n + 1);
     return n;
 }
 

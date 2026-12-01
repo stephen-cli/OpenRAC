@@ -7,9 +7,9 @@
 
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <vector>
 
+#include "common/guest_memory.h"
 #include "scene/moby_shadow.h"
 #include "tests/check.h"
 
@@ -19,13 +19,18 @@ namespace {
 
 constexpr std::uint32_t kMoby = 0x1000;
 constexpr std::uint32_t kDirections = 0x2000;
+constexpr std::uint16_t kMode = 0x4416;  // the moby's mode bits (+0x34); 0x400: it casts
 
 void put(std::vector<std::uint8_t>& ram, std::uint32_t at, float value) {
-    std::memcpy(ram.data() + at, &value, 4);
+    guest_memory::write(ram, at, value);
 }
 
 void put_bits(std::vector<std::uint8_t>& ram, std::uint32_t at, std::uint32_t bits) {
-    std::memcpy(ram.data() + at, &bits, 4);
+    guest_memory::write(ram, at, bits);
+}
+
+void put_byte(std::vector<std::uint8_t>& ram, std::uint32_t at, std::uint8_t value) {
+    guest_memory::write(ram, at, value);
 }
 
 // Ratchet standing at z 127.88 with his slab 0.12 above his position and 0.12 either side.
@@ -38,12 +43,11 @@ std::vector<std::uint8_t> level3_hero() {
     put(ram, kMoby + 0x10, 240.0f);  // position
     put(ram, kMoby + 0x14, 190.0f);
     put(ram, kMoby + 0x18, 127.88f);
-    const std::uint16_t mode = 0x4416;
-    std::memcpy(ram.data() + kMoby + 0x34, &mode, 2);
-    ram[kMoby + 0x6f] = 64;  // fade distance, units
+    guest_memory::write(ram, kMoby + 0x34, kMode);
+    put_byte(ram, kMoby + 0x6f, 64);  // fade distance, units
     put(ram, kMoby + 0x70, 0.12f);
     put_bits(ram, kMoby + 0x74, 0x3df5c28fu);  // 0.12, as retail's header
-    ram[kMoby + 0xbd] = 1;
+    put_byte(ram, kMoby + 0xbd, 1);
     put(ram, kMoby + 0xe8, 1.0f);  // up axis (0, 0, 1)
     // Slot 1 as retail's table held it in level 3.
     put_bits(ram, kDirections + 0x10, 0xbecca905u);
@@ -89,7 +93,7 @@ void test_fade() {
 // A negative slot casts along the up axis reversed; no slab or no 0x400 casts nothing.
 void test_gates() {
     auto ram = level3_hero();
-    ram[kMoby + 0xbd] = 0xff;
+    put_byte(ram, kMoby + 0xbd, 0xff);
     const auto down = scene::moby_shadow_state_on_axis(ram, kMoby, kDirections, view_at(0));
     CHECK(down.enabled);
     CHECK(std::fabs(down.extrusion[2] + 1000.0f) < 1e-3f);
@@ -97,7 +101,7 @@ void test_gates() {
     put_bits(ram, kMoby + 0x74, 0);
     CHECK(!scene::moby_shadow_state_on_axis(ram, kMoby, kDirections, view_at(0)).enabled);
     ram = level3_hero();
-    ram[kMoby + 0x35] &= ~0x04;
+    guest_memory::write(ram, kMoby + 0x34, static_cast<std::uint16_t>(kMode & ~0x400));
     CHECK(!scene::moby_shadow_state_on_axis(ram, kMoby, kDirections, view_at(0)).enabled);
 }
 

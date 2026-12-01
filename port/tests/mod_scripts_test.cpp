@@ -150,9 +150,7 @@ std::pair<std::string, std::string> status_of(const fs::path& plugins, const std
 }
 
 std::int32_t counter() {
-    std::int32_t v;
-    std::memcpy(&v, G(0x00100000u), 4);
-    return v;
+    return GREF(std::int32_t, 0x00100000u);
 }
 
 void no_script_mod_no_state(const fs::path& plugins) {
@@ -277,9 +275,8 @@ openrac.hook("Test_Scale", function(original, x, by) return original(x + 1, by) 
 }
 
 void before_after_pad_fields(const fs::path& plugins) {
-    std::memset(G(0x00100000u), 0, 8);
-    const float value = 2.5f;
-    std::memcpy(G(0x00100004u), &value, 4);
+    openrac_guest_fill(0x00100000u, 0, 8);
+    GREF(float, 0x00100004u) = 2.5f;
     install_script(plugins, "watch", {{"main.luau", R"(
 openrac.before("Test_Add", function(x) openrac.fields.counter += x end)
 openrac.after("Test_Add", function(x) openrac.write("i32", 0x00100008, x * 3) end)
@@ -297,9 +294,7 @@ end)
     mods::load(host(plugins));
     CHECK(add(4) == 5);
     CHECK(counter() == 4);
-    std::int32_t after;
-    std::memcpy(&after, G(0x00100008u), 4);
-    CHECK(after == 12);
+    CHECK(GREF(std::int32_t, 0x00100008u) == 12);
     unsigned char report[18] = {10};
     CHECK(g_pad_hook != nullptr);
     g_pad_hook(0, report, 18);

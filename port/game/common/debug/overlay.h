@@ -36,6 +36,7 @@
 
 #include <SDL3/SDL.h>
 
+#include "common/guest_memory.h"
 #include "debug/object_viewer.h"
 #include "debug_overlay.h"
 #include "openrac/guest.h"
@@ -622,14 +623,13 @@ void text_coloured(const ImVec4& colour, std::format_string<Args...> fmt, Args&&
 // zeros when it is not all inside.
 template <typename T>
 T read(std::uint32_t address) {
-    T value{};
     address = openrac_guest_ram_address_for_size(address, static_cast<std::uint32_t>(s.ram.size()));
 
     if (static_cast<std::size_t>(address) + sizeof(T) <= s.ram.size()) {
-        std::memcpy(&value, s.ram.data() + address, sizeof(T));
+        return guest_memory::read<T>(s.ram, address);
     }
 
-    return value;
+    return T{};
 }
 
 }  // namespace openrac::frontend::debug_overlay

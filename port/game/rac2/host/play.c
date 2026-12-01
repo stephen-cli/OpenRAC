@@ -223,7 +223,8 @@ static void follow_motion(void) {
         motion.valid = 0;
         return;
     }
-    const float* now = (const float*)G(HERO_POS);
+    float now[3];
+    openrac_guest_read_words(now, HERO_POS, 3);
     if (motion.valid && motion.loads == rac2_program_loads()) {
         for (unsigned i = 0; i < 3; ++i) {
             motion.velocity[i] = (now[i] - motion.last[i]) * (float)openrac_game.frame_rate;
@@ -335,7 +336,7 @@ static gaddr figure_spawn(void) {
      * a copy of his unpacked one, and the moby loops leave its animation alone. */
     if (!seq_plain(moby, GREF(uint8_t, moby + MOBY_TARGET_SEQ))) {
         const gaddr frame = figure_frame();
-        memcpy(G(frame), G(GREF(gaddr, hero + MOBY_FRAME_NOW)), FIGURE_FRAME_BYTES);
+        openrac_guest_copy(frame, GREF(gaddr, hero + MOBY_FRAME_NOW), FIGURE_FRAME_BYTES);
         GREF(gaddr, moby + MOBY_FRAME_NOW) = frame;
         GREF(gaddr, moby + MOBY_FRAME_NEXT) = frame;
         GREF(float, moby + MOBY_ANIM_TIME) = 0.0f;
@@ -347,11 +348,11 @@ static gaddr figure_spawn(void) {
     GREF(float, moby + MOBY_SCALE) = GREF(float, hero + MOBY_SCALE);
     GREF(uint8_t, moby + MOBY_DRAWN) = 1;
     GREF(int16_t, moby + MOBY_DRAW_DIST) = FIGURE_DRAW_DIST;
-    memcpy(G(moby + MOBY_COLOUR), G(hero + MOBY_COLOUR), 8);
+    openrac_guest_copy(moby + MOBY_COLOUR, hero + MOBY_COLOUR, 8);
     GREF(int16_t, moby + MOBY_BANGLES) = GREF(int16_t, hero + MOBY_BANGLES);
     /* Where the hero is until the mod poses it. */
-    memcpy(G(moby + MOBY_POS), G(hero + MOBY_POS), 16);
-    memcpy(G(moby + MOBY_ROT), G(hero + MOBY_ROT), 16);
+    openrac_guest_copy(moby + MOBY_POS, hero + MOBY_POS, 16);
+    openrac_guest_copy(moby + MOBY_ROT, hero + MOBY_ROT, 16);
     const gaddr pvars = GREF(gaddr, moby + MOBY_PVARS);
     if (pvars != 0) {
         GREF(uint32_t, pvars) = FIGURE_MARK;
@@ -517,7 +518,7 @@ static int camera_position(float out[3]) {
     if (!in_level()) {
         return 0;
     }
-    memcpy(out, G(OPENRAC_DATA(RAC2_g_cameraPos)), 12);
+    openrac_guest_read_words(out, OPENRAC_DATA(RAC2_g_cameraPos), 3);
     return 1;
 }
 
@@ -561,13 +562,13 @@ static int start(int level, const uint8_t* save, uint32_t size) {
         return 0;
     }
     GFRAME(room, RAC2_SAVE_SIZE);
-    memcpy(G(room), save, size);
+    openrac_guest_import(room, save, size);
     /* A fresh state under the save, then the save over it, the player's settings kept. */
     func_00298E08();
     uint8_t settings[SETTINGS_SIZE];
-    memcpy(settings, G(SETTINGS), SETTINGS_SIZE);
+    openrac_guest_export(settings, SETTINGS, SETTINGS_SIZE);
     func_00298D28(room);
-    memcpy(G(SETTINGS), settings, SETTINGS_SIZE);
+    openrac_guest_import(SETTINGS, settings, SETTINGS_SIZE);
     const int to = level >= 0 ? level : play_level(GREF(int32_t, RAC2_g_playerProgress));
     if (to < 0) {
         return 0;
@@ -596,13 +597,12 @@ static uint32_t save_capture(uint8_t* out, uint32_t size) {
     }
     GFRAME(room, RAC2_SAVE_SIZE);
     func_0029ADA0(room);
-    const uint8_t* bytes = (const uint8_t*)G(room);
-    if (rac2_save_u32(bytes) != RAC2_SAVE_GLOBAL_SIZE
-        || rac2_save_u32(bytes + 4) != RAC2_SAVE_LEVEL_SIZE) {
+    if (GREF(uint32_t, room) != RAC2_SAVE_GLOBAL_SIZE
+        || GREF(uint32_t, room + 4u) != RAC2_SAVE_LEVEL_SIZE) {
         return 0;
     }
     if (out != NULL && size >= RAC2_SAVE_SIZE) {
-        memcpy(out, bytes, RAC2_SAVE_SIZE);
+        openrac_guest_export(out, room, RAC2_SAVE_SIZE);
     }
     return RAC2_SAVE_SIZE;
 }

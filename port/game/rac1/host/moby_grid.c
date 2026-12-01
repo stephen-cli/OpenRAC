@@ -55,8 +55,8 @@ gaddr rac1_expanded_grid_base(void) {
     const gaddr base = openrac_guest_ram_size - OPENRAC_EXPANDED_RAC1_RESERVE;
     const uint32_t load = rac1_program_loads();
     if (grid_program_load != load) {
-        memset(G(base), 0, GRID_USED_BYTES);
-        memset(G(base + GRID_BOUNDS), 0xFF, GRID_BOUNDS_COUNT * 8u);
+        openrac_guest_fill(base, 0, GRID_USED_BYTES);
+        openrac_guest_fill(base + GRID_BOUNDS, 0xFF, GRID_BOUNDS_COUNT * 8u);
         GREF(uint32_t, base + GRID_BITMAP) = 1; /* block 0 is the null block index */
         memset(grid_allocator_cursor, 0, sizeof grid_allocator_cursor);
         grid_program_load = load;
@@ -206,9 +206,9 @@ static int grid_add(gaddr base, unsigned x, unsigned y, uint16_t id) {
             return 0;
         }
         if (count != 0) {
-            memcpy(
-                G(grid_pool(base) + grown_first * GRID_BLOCK_SIZE),
-                G(grid_pool(base) + first * GRID_BLOCK_SIZE),
+            openrac_guest_copy(
+                grid_pool(base) + grown_first * GRID_BLOCK_SIZE,
+                grid_pool(base) + first * GRID_BLOCK_SIZE,
                 count * sizeof(uint16_t)
             );
             grid_free(base, first, capacity);

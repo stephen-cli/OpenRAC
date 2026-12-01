@@ -30,6 +30,7 @@
 #include "common/byte_order.h"
 #include "common/c_boundary.h"
 #include "common/env.h"
+#include "common/guest_memory.h"
 #include "common/log.h"
 #include "common/stats.h"
 #include "debug_overlay.h"
@@ -608,14 +609,16 @@ void effect_quad(std::span<const std::uint8_t> ram, const openrac_game_quad& qua
         palette.dpsm = 0x00;  // PSMCT32
         palette.width = 16;
         palette.height = 16;
-        palette.data.assign(ram.data() + clut, ram.data() + clut + 1024);
+        palette.data.resize(1024);
+        guest_memory::read_bytes(palette.data.data(), ram, clut, palette.data.size());
         renderer::ImageUpload image;
         image.dbp = tbp;
         image.dbw = std::max<std::uint32_t>(1, width / 64);
         image.dpsm = 0x13;  // PSMT8
         image.width = width;
         image.height = height;
-        image.data.assign(ram.data() + pixels, ram.data() + pixels + width * height);
+        image.data.resize(width * height);
+        guest_memory::read_bytes(image.data.data(), ram, pixels, image.data.size());
         q.uploads = static_cast<int>(g->effect_uploads.size());
         // An 8-bit texture with a 32-bit CLUT (the paging's own) is drawn from a texture of its own,
         // by content (effect_textures): its GS blocks are shared with other effect textures in the
@@ -901,8 +904,13 @@ std::uint32_t particle_texture(
         g->particle_textures.clear();
         g->particle_textures_for = g->renderer.get();
     }
-    const std::span<const std::uint8_t> indices = ram.subspan(pixels, kSide * kSide);
-    const std::span<const std::uint8_t> colours = ram.subspan(clut, 1024);
+    // The pixels and the palette as the console's bytes in a row, for the hash and the decoders.
+    std::vector<std::uint8_t> index_bytes(kSide * kSide);
+    std::array<std::uint8_t, 1024> colour_bytes;
+    guest_memory::read_bytes(index_bytes.data(), ram, pixels, index_bytes.size());
+    guest_memory::read_bytes(colour_bytes.data(), ram, clut, colour_bytes.size());
+    const std::span<const std::uint8_t> indices = index_bytes;
+    const std::span<const std::uint8_t> colours = colour_bytes;
     const std::uint64_t id =
         renderer::hash_bytes(indices.data(), indices.size())
         ^ (renderer::hash_bytes(colours.data(), colours.size()) * 0x9E3779B97F4A7C15ull);
@@ -942,7 +950,7 @@ std::string particle_update(std::span<const std::uint8_t> ram, unsigned type) {
     if (at + 4 > ram.size()) {
         return "?";
     }
-    const auto fn = byte_order::read_little_endian<std::uint32_t>(ram.data() + at);
+    const auto fn = guest_memory::read<std::uint32_t>(ram, at);
     const char* name = openrac_guest_function_name(fn);
     return std::format("{:#x} {}", fn, name != nullptr ? name : "(no C)");
 }

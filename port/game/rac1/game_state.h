@@ -68,14 +68,15 @@ host::GameState read_game_state(std::span<const std::uint8_t> ram, const GameAdd
 std::optional<host::LiveMoby> read_live_moby(std::span<const std::uint8_t> ram, std::uint32_t m);
 
 /**
- * MobyProc's distance test and fade for the moby `moby` (its 0x100 bytes), seen from `state`'s
- * camera: none when it leaves the moby undrawn (past its draw distance, wholly nearer than the
- * near plane, or, as the port tests it, wholly outside the view's sides by far), else the fade of
- * its vertex alpha in the GS's units, 0x80 nearer than 16 units inside its draw distance, falling
- * to 0 at it. Bit for bit the game's when `state` has the view block MobyProc reads (moby_view).
+ * MobyProc's distance test and fade for the moby at game address `moby` in `ram`, seen from
+ * `state`'s camera: none when it leaves the moby undrawn (past its draw distance, wholly nearer
+ * than the near plane, or, as the port tests it, wholly outside the view's sides by far), else the
+ * fade of its vertex alpha in the GS's units, 0x80 nearer than 16 units inside its draw distance,
+ * falling to 0 at it. Bit for bit the game's when `state` has the view block MobyProc reads
+ * (moby_view).
  */
 std::optional<std::uint8_t> moby_distance_fade(
-    const std::uint8_t* moby, const host::GameState& state
+    std::span<const std::uint8_t> ram, std::uint32_t moby, const host::GameState& state
 );
 
 /** The display list of the frame being shown (the buffer VU1_swapChain retired last). */

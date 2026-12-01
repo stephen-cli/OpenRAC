@@ -37,6 +37,7 @@
 
 #include "common/byte_order.h"
 #include "common/env.h"
+#include "common/guest_memory.h"
 #include "common/log.h"
 #include "common/parallel.h"
 #include "common/profiler.h"
@@ -108,9 +109,14 @@ std::uint32_t word_at(std::span<const std::uint8_t> ram, std::uint32_t at) {
     std::uint32_t w = 0;
     at = openrac_guest_ram_address_for_size(at, static_cast<std::uint32_t>(ram.size()));
     if (at + 4 <= ram.size()) {
-        w = byte_order::read_little_endian<std::uint32_t>(ram.data() + at);
+        w = guest_memory::read<std::uint32_t>(ram, at);
     }
     return w;
+}
+
+// The byte of the game's memory at `at`.
+std::uint8_t byte_at(std::span<const std::uint8_t> ram, std::uint32_t at) {
+    return guest_memory::read<std::uint8_t>(ram, at);
 }
 
 /*
@@ -156,19 +162,22 @@ std::vector<std::uint8_t> direct_packets(
             if (covering) {
                 origins.emplace_back(vif.size(), at);
             }
-            vif.insert(vif.end(), ram.data() + at, ram.data() + at + bytes);
+            const std::size_t end = vif.size();
+            vif.resize(end + bytes);
+            guest_memory::read_bytes(vif.data() + end, ram, at, bytes);
         }
     };
     // A tag whose address has bit 31 set sends its data from the scratchpad (16 KB at 0x70000000
     // in game memory), where the game builds some packets (the page menus' 2D setup among them).
     auto append_scratchpad = [&](std::uint32_t at, std::uint32_t bytes) {
         at &= 0x3FF0;
-        const std::uint8_t* spr = static_cast<const std::uint8_t*>(G(0x70000000u));
         if (at + bytes <= 0x4000u) {
             if (covering) {
                 origins.emplace_back(vif.size(), 0x70000000u | at);
             }
-            vif.insert(vif.end(), spr + at, spr + at + bytes);
+            const std::size_t end = vif.size();
+            vif.resize(end + bytes);
+            openrac_guest_export(vif.data() + end, 0x70000000u | at, bytes);
         }
     };
     for (int steps = 0; tag_at != 0 && steps < 20000; ++steps) {
@@ -968,7 +977,13 @@ void dump_ram(std::span<const std::uint8_t> ram) {
     if (dump_ram && g->index == *dump_ram) {
         const std::string path = std::format("ram_{}.bin", g->index);
         if (std::FILE* f = std::fopen(path.c_str(), "wb")) {
-            std::fwrite(ram.data(), 1, ram.size(), f);
+            // The console's bytes in a row, a piece at a time.
+            std::vector<std::uint8_t> piece(0x10000);
+            for (std::size_t at = 0; at < ram.size(); at += piece.size()) {
+                const std::size_t bytes = std::min(piece.size(), ram.size() - at);
+                guest_memory::read_bytes(piece.data(), ram, at, bytes);
+                std::fwrite(piece.data(), 1, bytes, f);
+            }
             std::fclose(f);
             log::info("main memory written to {}", path);
         }
@@ -1015,7 +1030,7 @@ void log_tick_state(
             word_at(ram, fe->pad + 0x1A4)
         );
         float axes[4]{};
-        byte_order::copy_little_endian(axes, ram.data() + fe->pad + 0x100, 4);
+        guest_memory::read_numbers(axes, ram, fe->pad + 0x100, 4);
         log::info(
             "  pad socket {} state {} held {:#x}, right {:.3f} {:.3f}, left {:.3f} {:.3f}",
             word_at(ram, fe->pad + 0x194),
@@ -1044,7 +1059,7 @@ void log_tick_state(
             if (m.address + 0x100 > ram.size()) {
                 continue;
             }
-            const auto fade = g->profile->moby_distance_fade(ram.data() + m.address, state);
+            const auto fade = g->profile->moby_distance_fade(ram, m.address, state);
             culled += fade ? 0 : 1;
             fading += fade && *fade < 0x80 ? 1 : 0;
         }
@@ -1091,6 +1106,7 @@ void log_tick_state(
     }
     if (!g->sky_sprites.empty()) {
         const auto& [r, tex0] = g->sky_sprites.front();
+        // The sprite's record is the console's bytes, copied out of the game's memory (sky_sprite).
         const auto size = byte_order::read_little_endian<float>(r.data() + 0x1C);
         log::info(
             "  {} sky sprites; the first RGBA {:#x} size {:.3f} TEX0 {:#x} ALPHA {:#x}",
@@ -1169,10 +1185,10 @@ void log_mobys_near_hero(std::span<const std::uint8_t> ram, const host::GameStat
             if (d > radius) {
                 continue;
             }
-            const std::uint8_t* b = ram.data() + m.address;
+            const auto b = [&](std::uint32_t field) { return byte_at(ram, m.address + field); };
             float sphere[4];
-            byte_order::copy_little_endian(sphere, b, 4);
-            const auto t = byte_order::read_little_endian<float>(b + 0x54);
+            guest_memory::read_numbers(sphere, ram, m.address, 4);
+            const auto t = guest_memory::read<float>(ram, m.address + 0x54);
             log::info(
                 "moby {} class {} at {:#x}: state {} mode {:#06x} seq {} frame {} t {:.2f} "
                 "pos {:.2f} {:.2f} {:.2f} dist {:.2f} radius {:.2f} "
@@ -1180,10 +1196,10 @@ void log_mobys_near_hero(std::span<const std::uint8_t> ram, const host::GameStat
                 g->index,
                 m.class_id,
                 m.address,
-                b[0x20],
-                static_cast<unsigned>(b[0x34] | b[0x35] << 8),
-                b[0x52],
-                b[0x50],
+                b(0x20),
+                static_cast<unsigned>(guest_memory::read<std::uint16_t>(ram, m.address + 0x34)),
+                b(0x52),
+                b(0x50),
                 t,
                 m.matrix[12],
                 m.matrix[13],
@@ -1192,9 +1208,9 @@ void log_mobys_near_hero(std::span<const std::uint8_t> ram, const host::GameStat
                 sphere[3],
                 word_at(ram, m.address + 0x74),
                 word_at(ram, m.address + 0x78),
-                b[0x30],
-                b[0x31],
-                static_cast<unsigned>(b[0x32] | b[0x33] << 8)
+                b(0x30),
+                b(0x31),
+                static_cast<unsigned>(guest_memory::read<std::uint16_t>(ram, m.address + 0x32))
             );
         }
     }
@@ -1215,19 +1231,17 @@ std::optional<std::array<float, 8>> moby_point_light(
         return std::nullopt;
     }
     std::array<float, 4> centre;
-    byte_order::copy_little_endian(centre.data(), ram.data() + moby, centre.size());
+    guest_memory::read_numbers(centre.data(), ram, moby, centre.size());
     std::array<float, 3> colour{}, direction{}, single{};
     int count = 0;
     for (std::uint32_t i = 0; i < 8; ++i) {
-        std::array<float, 8> light;
-        byte_order::copy_little_endian(
-            light.data(), ram.data() + bank + kPoints + i * 0x20, light.size()
-        );
-        std::uint64_t xy;
-        std::memcpy(&xy, ram.data() + bank + kPoints + i * 0x20 + 0x10, sizeof(xy));
-        if (xy == 0) {
+        const std::uint32_t at = bank + kPoints + i * 0x20;
+        // x and y both 0, as bits: the light is left out before any of it is read as a float.
+        if (guest_memory::read<std::uint64_t>(ram, at + 0x10) == 0) {
             continue;
         }
+        std::array<float, 8> light;
+        guest_memory::read_numbers(light.data(), ram, at, light.size());
         const float reach = light[7] * 1024.0f;
         std::array<float, 3> away{};
         float squared = 0.0f;
@@ -1322,7 +1336,7 @@ std::optional<scene::GameScenery> scenery_matrices(
         if (const gaddr m = openrac_relocate_data(occlusion_address());
             m + sizeof(scene::Pvs::Mask) <= ram.size()) {
             mask.emplace();
-            std::memcpy(mask->data(), ram.data() + m, mask->size());
+            guest_memory::read_bytes(mask->data(), ram, m, mask->size());
         }
     }
     // Once a level: which visibility the culls use and the caps they read, for a player's log.
@@ -1556,14 +1570,14 @@ TickMobys pose_mobys(
         const bool extra = index >= listed;
         // Hidden (mode bits 0x81): MobyProc does not draw it (the parked ship while the landing one
         // comes down, Clank's spare parts, Umbris's water plates, whose wave grid is drawn instead).
-        if (m.address + 0x36 <= ram.size() && (ram[m.address + 0x34] & 0x81) != 0) {
+        if (m.address + 0x36 <= ram.size() && (byte_at(ram, m.address + 0x34) & 0x81) != 0) {
             continue;
         }
         // A draw distance (+0x32) of 0: MobyProc's distance test never passes, so the game never draws
         // it. Volumes and blockers the levels place as mobys (Veldin's grey box behind the start, the
         // walls of Kalebo III's landing) are such: untextured, they showed as solid grey walls.
         if (!extra && m.address + 0x34 <= ram.size()
-            && (ram[m.address + 0x32] | ram[m.address + 0x33]) == 0) {
+            && guest_memory::read<std::uint16_t>(ram, m.address + 0x32) == 0) {
             continue;
         }
         // Beyond its draw distance, or wholly behind the near plane: MobyProc does not draw it
@@ -1583,13 +1597,13 @@ TickMobys pose_mobys(
             // moby behind Ratchet is in its view. Kept by its draw distance from the game's camera
             // in any direction, the window's own view of the freecam culls the rest.
             if (free_camera) {
-                distance_fade = host::moby_free_camera_reach(ram.data() + m.address, state);
+                distance_fade = host::moby_free_camera_reach(ram, m.address, state);
             } else if (state.moby_view && g->profile->keeps_game_draw_distance(m.class_id)) {
                 host::GameState retail = state;
                 retail.moby_view->scale = 1.0f;
-                distance_fade = g->profile->moby_distance_fade(ram.data() + m.address, retail);
+                distance_fade = g->profile->moby_distance_fade(ram, m.address, retail);
             } else {
-                distance_fade = g->profile->moby_distance_fade(ram.data() + m.address, state);
+                distance_fade = g->profile->moby_distance_fade(ram, m.address, state);
             }
         }
         if (!distance_fade) {
@@ -1647,14 +1661,16 @@ TickMobys pose_mobys(
         // at that alpha (the explosions' flashes start at 0x20..0x40 and fade out; a fireball can
         // be spawned below 0x80).
         if (m.address + 0x36 <= ram.size()) {
-            const std::uint8_t* b = ram.data() + m.address;
-            const unsigned mode = b[0x34] | b[0x35] << 8;
+            const unsigned mode = guest_memory::read<std::uint16_t>(ram, m.address + 0x34);
             const unsigned fade = distance_fade.value_or(0x80);
-            const unsigned alpha = (fade * b[0x23]) >> 7;
+            const unsigned alpha = (fade * byte_at(ram, m.address + 0x23)) >> 7;
             // Its shine distance (+0x73, 0x18 for a class with metal packets, 32 for the Gadgetron
             // logo) for the metal pass, in the tie-only `lights` slot as -1 - distance (mesh.vert).
-            if (b[0x73] != 0) {
-                instance.lights = -1 - static_cast<int>(b[0x73]);
+            // Read only where the record reaches it, as the light word below is.
+            const std::uint8_t shine =
+                m.address + 0x74 <= ram.size() ? byte_at(ram, m.address + 0x73) : std::uint8_t{0};
+            if (shine != 0) {
+                instance.lights = -1 - static_cast<int>(shine);
             }
             if ((mode & 0x200) != 0) {
                 instance.blend = 2;
@@ -1670,23 +1686,25 @@ TickMobys pose_mobys(
         // Its light word (+0x38: set 0, set 1, the cross-fade) and ambient colour (+0x3C), as
         // MobyProc reads them to light it.
         if (!g->level.light_sets.empty() && m.address + 0x100 <= ram.size()) {
-            const std::uint8_t* b = ram.data() + m.address;
+            const auto light = guest_memory::read<std::uint32_t>(ram, m.address + 0x38);
+            const auto ambient = guest_memory::read<std::uint32_t>(ram, m.address + 0x3C);
             instance.moby_light =
-                {static_cast<float>(b[0x38]),
-                 static_cast<float>(b[0x39]),
-                 static_cast<float>(b[0x3A]) / 256.0f,
+                {static_cast<float>(light & 0xFF),
+                 static_cast<float>(light >> 8 & 0xFF),
+                 static_cast<float>(light >> 16 & 0xFF) / 256.0f,
                  1.0f};
             // w: with mode bit 0x10, 1 + its glow word's RGB (+0x90 in Ratchet & Clank), which
             // MobyProc's glow list draws its glow packets in; 0 without (a 24-bit integer is exact
             // in a float).
             const std::uint32_t at = g->profile->moby_glow_word();
             const std::uint32_t glow =
-                static_cast<std::uint32_t>(b[at] | b[at + 1] << 8 | b[at + 2] << 16);
+                guest_memory::read<std::uint32_t>(ram, m.address + at) & 0xFFFFFFu;
             instance.moby_ambient =
-                {b[0x3C] / 128.0f,
-                 b[0x3D] / 128.0f,
-                 b[0x3E] / 128.0f,
-                 (b[0x34] & 0x10) != 0 ? static_cast<float>(glow) + 1.0f : 0.0f};
+                {static_cast<float>(ambient & 0xFF) / 128.0f,
+                 static_cast<float>(ambient >> 8 & 0xFF) / 128.0f,
+                 static_cast<float>(ambient >> 16 & 0xFF) / 128.0f,
+                 (byte_at(ram, m.address + 0x34) & 0x10) != 0 ? static_cast<float>(glow) + 1.0f
+                                                              : 0.0f};
             if (point_bank != 0 && point_lit.size() < kPointLitMobys) {
                 if (const auto light = moby_point_light(ram, point_bank, m.address)) {
                     point_lit.push_back(*light);
@@ -1698,8 +1716,9 @@ TickMobys pose_mobys(
         // current. Countdown crates restore their saved colour between flashes;
         // once restored they automatically resume normal GI. No class whitelist.
         if (m.address + 0x3f <= ram.size()) {
-            const auto* b = ram.data() + m.address;
-            const unsigned colour = b[0x3c] | b[0x3d] << 8 | b[0x3e] << 16;
+            const unsigned colour = byte_at(ram, m.address + 0x3c)
+                                    | byte_at(ram, m.address + 0x3d) << 8
+                                    | byte_at(ram, m.address + 0x3e) << 16;
             if (g->scripted_moby_colours.matches(g->loaded, m.address, colour)) {
                 instance.moby_light[3] = -1.0f;
             }
@@ -1753,8 +1772,8 @@ TickMobys pose_mobys(
         if (debug && g->index % 100 == 0 && m.class_id == 0) {
             // The hero, for bring-up: where he is and what his animation fields and pose say.
             const auto pose = scene::moby_palette(ram, m.address);
-            const std::uint8_t* b = ram.data() + m.address;
-            const auto t = byte_order::read_little_endian<float>(b + 0x54);
+            const auto b = [&](std::uint32_t field) { return byte_at(ram, m.address + field); };
+            const auto t = guest_memory::read<float>(ram, m.address + 0x54);
             bool finite = !pose.empty();
             for (const auto& f : pose) {
                 for (const auto& row : f) {
@@ -1771,15 +1790,15 @@ TickMobys pose_mobys(
                 m.matrix[13],
                 m.matrix[14],
                 m.matrix[0],
-                b[0x52],
-                b[0x50],
-                b[0x53],
-                b[0x51],
+                b(0x52),
+                b(0x50),
+                b(0x53),
+                b(0x51),
                 t,
                 pose.size(),
                 joints,
                 finite ? "finite" : "NOT finite",
-                static_cast<unsigned>(b[0x34] | b[0x35] << 8)
+                static_cast<unsigned>(guest_memory::read<std::uint16_t>(ram, m.address + 0x34))
             );
         }
         // Its pose, evaluated after the loop with the others' on several threads.
@@ -2099,13 +2118,11 @@ void light_scene(std::span<const std::uint8_t> ram, const host::GameState& state
         const gaddr bank = openrac_relocate_data(light_bank_address());
         if (bank + 16 * 0x40 <= ram.size()) {
             std::vector<float> sets(16 * 16);
-            byte_order::copy_little_endian(sets.data(), ram.data() + bank, sets.size());
+            guest_memory::read_numbers(sets.data(), ram, bank, sets.size());
             g->scene.set_light_sets(sets);
             if (bank + 16 * 0x40 + 8 * 0x20 <= ram.size()) {
                 std::array<float, 64> points{};
-                byte_order::copy_little_endian(
-                    points.data(), ram.data() + bank + 16 * 0x40, points.size()
-                );
+                guest_memory::read_numbers(points.data(), ram, bank + 16 * 0x40, points.size());
                 g->scene.set_point_lights(points);
             }
         }
@@ -2116,7 +2133,7 @@ void light_scene(std::span<const std::uint8_t> ram, const host::GameState& state
         const gaddr mask = openrac_relocate_data(occlusion_address());
         if (mask + sizeof(scene::Pvs::Mask) <= ram.size()) {
             occlusion.emplace();
-            std::memcpy(occlusion->data(), ram.data() + mask, occlusion->size());
+            guest_memory::read_bytes(occlusion->data(), ram, mask, occlusion->size());
         }
     }
     g->scene.set_game_pvs(occlusion);

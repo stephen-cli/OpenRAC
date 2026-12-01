@@ -179,6 +179,8 @@ openrac_add_test(shadow_atlas INCLUDES .)
 openrac_add_test(hdr INCLUDES .)
 # The console's byte order on any host, and the readers' records walked (common/byte_order.h).
 openrac_add_test(byte_order INCLUDES .)
+# Game memory through a span of it, in a row or mirrored (common/guest_memory.h).
+openrac_add_test(guest_memory INCLUDES .)
 openrac_add_test(frame_counter INCLUDES .)
 openrac_add_test(render_worker SOURCES tests/render_worker_test.cpp
   game/common/frontend/render_worker.cpp INCLUDES . LIBS openrac_common Threads::Threads)

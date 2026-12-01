@@ -7,9 +7,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <format>
 #include <imgui.h>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -153,7 +153,7 @@ void inspector_window() {
                     "fields", 2, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg
                 )) {
                 float sphere[4];
-                std::memcpy(sphere, s.ram.data() + a, sizeof(sphere));
+                guest_memory::read_numbers(sphere, s.ram, a, std::size(sphere));
                 row("+00 collision sphere",
                     std::format(
                         "{:.2f} {:.2f} {:.2f} radius {:.2f}",

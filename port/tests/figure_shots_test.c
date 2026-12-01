@@ -247,7 +247,7 @@ static void set_vector(gaddr at, float x, float y, float z) {
 }
 
 static void reset(void) {
-    memset(openrac_guest_base + MOBYS, 0, RAM - MOBYS);
+    openrac_guest_fill(MOBYS, 0, RAM - MOBYS);
     memset(shots, 0, sizeof shots);
     memset(tracks, 0, sizeof tracks);
     memset(tracks_out, 0, sizeof tracks_out);

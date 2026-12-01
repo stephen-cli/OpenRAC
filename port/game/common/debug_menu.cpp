@@ -5,7 +5,6 @@
 
 #include <array>
 #include <cstdint>
-#include <cstring>
 #include <string>
 
 #include "common/env.h"
@@ -122,9 +121,9 @@ void build() {
     }
 
     // The page, title and list: the Language page's, with this data.
-    std::memcpy(G(n.page), G(fe.language_page), 0xA0);
-    std::memcpy(G(n.title), G(fe.language_title), 0x60);
-    std::memcpy(G(n.list), G(fe.language_list), 0x60);
+    openrac_guest_copy(n.page, fe.language_page, 0xA0);
+    openrac_guest_copy(n.title, fe.language_title, 0x60);
+    openrac_guest_copy(n.list, fe.language_list, 0x60);
     GREF(std::int32_t, n.title + 0x34) = fe.planets_text;
     // A scrolled list (0x8000: by whole rows), its items centred (0x400), wrapping (0x1000), rows
     // as high as the font (0x10); no language marker.
@@ -155,7 +154,7 @@ void list_planets(gaddr base) {
     const gaddr own = 12 * static_cast<gaddr>(count);
     n.base = base;
     n.options_items = openrac_guest_static(own + 12 * 2);
-    std::memcpy(G(n.options_items), G(base), own);
+    openrac_guest_copy(n.options_items, base, own);
     put_item(
         n.options_items + own, front_end()->planets_text, 3, static_cast<std::int32_t>(n.page)
     );

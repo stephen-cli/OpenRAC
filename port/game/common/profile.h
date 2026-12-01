@@ -164,10 +164,10 @@ public:
     }
 
     // The vertex alpha's distance fade the game's moby renderer gives the moby whose record starts
-    // at `moby`, seen from `state`'s camera, in the GS's units (0x80 none, 0 at its draw distance);
-    // none when it leaves the moby undrawn by its distance.
+    // at game address `moby`, seen from `state`'s camera, in the GS's units (0x80 none, 0 at its
+    // draw distance); none when it leaves the moby undrawn by its distance.
     virtual std::optional<std::uint8_t> moby_distance_fade(
-        const std::uint8_t* /*moby*/, const GameState& /*state*/
+        std::span<const std::uint8_t> /*ram*/, std::uint32_t /*moby*/, const GameState& /*state*/
     ) const {
         return std::uint8_t{0x80};
     }

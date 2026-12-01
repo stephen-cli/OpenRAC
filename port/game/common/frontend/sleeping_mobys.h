@@ -32,15 +32,16 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <optional>
 #include <span>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
+#include "common/guest_memory.h"
 #include "scene/moby_pose.h"
 
 namespace openrac::frontend {
@@ -72,8 +73,8 @@ public:
         // The groups an active moby wakes.
         std::unordered_set<int> awake_groups;
         for (const std::uint32_t m : mobys) {
-            if (inside(ram, m, 0x100) && runs_itself(ram.data() + m, eye)) {
-                const auto group = static_cast<std::int8_t>(ram[m + 0x21]);
+            if (inside(ram, m, 0x100) && runs_itself(ram, m, eye)) {
+                const auto group = guest_memory::read<std::int8_t>(ram, m + 0x21);
                 if (group >= 0) {
                     awake_groups.insert(group);
                 }
@@ -86,18 +87,17 @@ public:
             if (!inside(ram, m, 0x100) || !inside(ram, m + fields, 0x20)) {
                 continue;
             }
-            const std::uint8_t* b = ram.data() + m;
             Clock clock;
-            std::memcpy(clock.seen.data(), b + fields, clock.seen.size());
+            guest_memory::read_numbers(clock.seen.data(), ram, m + fields, clock.seen.size());
             clock.cls = read<std::uint32_t>(ram, m + 0x24);
-            clock.frame = clock.seen[0];
+            clock.frame = clock.frame_a();
             clock.t = read<float>(ram, m + fields + 4);
             clock.rate = read<float>(ram, m + fields + 0xC);
-            const auto group = static_cast<std::int8_t>(b[0x21]);
+            const auto group = guest_memory::read<std::int8_t>(ram, m + 0x21);
             const std::uint16_t mode = read<std::uint16_t>(ram, m + 0x34);
             // Mode 2: not run by the moby loop (the hero, his items, figures); 0x40: animation
             // not advanced. Their poses are someone else's.
-            const bool asleep = (mode & 0x42) == 0 && !runs_itself(b, eye)
+            const bool asleep = (mode & 0x42) == 0 && !runs_itself(ram, m, eye)
                                 && !(group >= 0 && awake_groups.contains(group));
             const auto last = clocks_.find(m);
             if (last != clocks_.end() && last->second.cls == clock.cls
@@ -147,15 +147,18 @@ public:
         return k;
     }
 
-    // Whether the moby loop runs `moby` this tick by its own test, before groups: drawn last frame
-    // (+0x31), its range (+0x30) 255, or the eye within that range of its position (+0x10).
-    static bool runs_itself(const std::uint8_t* moby, const std::array<float, 3>& eye) {
-        const std::uint8_t range = moby[0x30];
-        if (moby[0x31] != 0 || range == 0xFF) {
+    // Whether the moby loop runs the moby at `moby` in `ram` this tick by its own test, before
+    // groups: drawn last frame (+0x31), its range (+0x30) 255, or the eye within that range of its
+    // position (+0x10).
+    static bool runs_itself(
+        std::span<const std::uint8_t> ram, std::uint32_t moby, const std::array<float, 3>& eye
+    ) {
+        const auto range = guest_memory::read<std::uint8_t>(ram, moby + 0x30);
+        if (guest_memory::read<std::uint8_t>(ram, moby + 0x31) != 0 || range == 0xFF) {
             return true;
         }
         float p[3];
-        std::memcpy(p, moby + 0x10, sizeof p);
+        guest_memory::read_numbers(p, ram, moby + 0x10, 3);
         const float dx = p[0] - eye[0], dy = p[1] - eye[1], dz = p[2] - eye[2];
         const float r = static_cast<float>(range);
         return !(r * r - dx * dx - dy * dy - dz * dz < 0.0f);
@@ -163,13 +166,21 @@ public:
 
 private:
     struct Clock {
-        std::array<std::uint8_t, 0x20> seen{};  // the animation fields as last read
+        // The animation fields as last read (0x20 bytes), eight bytes to a number.
+        std::array<std::uint64_t, 4> seen{};
         std::uint32_t cls = 0;
         std::uint32_t frame = 0;  // the port's own key A, blend and frame rate
         float t = 0.0f;
         float rate = 0.0f;
         bool asleep = false;
         bool playable = true;  // false once its clock could not step (kept until the game moves it)
+
+        // Of the fields as last read: the frame of key A (+0), the sequences of keys A and B (+2,
+        // +3) and the speed (+8).
+        std::uint8_t frame_a() const { return static_cast<std::uint8_t>(seen[0]); }
+        std::uint8_t sequence_a() const { return static_cast<std::uint8_t>(seen[0] >> 16); }
+        std::uint8_t sequence_b() const { return static_cast<std::uint8_t>(seen[0] >> 24); }
+        float speed() const { return std::bit_cast<float>(static_cast<std::uint32_t>(seen[1])); }
     };
 
     struct Frames {
@@ -195,7 +206,7 @@ private:
         T value{};
         address &= 0x1FFFFFFFu;
         if (address + sizeof(T) <= ram.size()) {
-            std::memcpy(&value, ram.data() + address, sizeof(T));
+            value = guest_memory::read<T>(ram, address);
         }
         return value;
     }
@@ -203,8 +214,8 @@ private:
     // The sequence the moby holds, when it is one sequence (no blend between two) of two or more
     // frames.
     static std::optional<Frames> sequence(std::span<const std::uint8_t> ram, const Clock& clock) {
-        const std::uint8_t seq = clock.seen[2];
-        if (seq != clock.seen[3] || clock.cls == 0) {
+        const std::uint8_t seq = clock.sequence_a();
+        if (seq != clock.sequence_b() || clock.cls == 0) {
             return std::nullopt;
         }
         const std::uint32_t cls = clock.cls & 0x1FFFFFFFu;
@@ -241,7 +252,7 @@ private:
         if (!frames) {
             return false;
         }
-        const std::uint64_t key = (std::uint64_t{clock.cls} << 8) | clock.seen[2];
+        const std::uint64_t key = (std::uint64_t{clock.cls} << 8) | clock.sequence_a();
         if (const auto found = loops_.find(key); found != loops_.end()) {
             return found->second;
         }
@@ -277,8 +288,7 @@ private:
     // begins (the last one's next is the first) and t is carried over into its rate, the
     // sequence's or else the frame's own. A clock that would not move forward stops.
     static void step(std::span<const std::uint8_t> ram, Clock& clock) {
-        float speed = 0.0f;
-        std::memcpy(&speed, clock.seen.data() + 8, 4);
+        const float speed = clock.speed();
         const auto frames = sequence(ram, clock);
         const float by = speed * clock.rate;
         if (!frames || !(speed > 0.0f) || !(clock.rate > 0.0f)

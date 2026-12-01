@@ -91,8 +91,11 @@ void openrac_game_mc_state(gaddr command, gaddr result) {
 }
 
 static int no_name(gaddr name) {
-    return name == 0 || *(const char*)G(name) == 0;
+    return name == 0 || GREF(char, name) == 0;
 }
+
+/* The longest name or path of the game's the library takes, with its end. */
+#define MC_NAME_MAX 1024
 
 static int finish(int cmd, int result) {
     if (state_command != 0) {
@@ -718,13 +721,15 @@ static int fate_of(const char* path, int mode) {
 /* sceMcOpen(port, slot, name, mode): mode 1 read, 2 write, 3 both, 0x200 create. */
 int openrac_lib_sceMcOpen(int port, int slot, gaddr name, int mode) {
     (void)slot;
-    char path[1024];
+    char path[1024], asked[MC_NAME_MAX];
     int foreign = 0;
     if (no_name(name)) {
         return MC_NO_NAME;
     }
     if (!card_present(port)
-        || !card_path_of(port, (const char*)G(name), path, sizeof path, &foreign)) {
+        || !card_path_of(
+            port, openrac_guest_text(name, asked, sizeof asked), path, sizeof path, &foreign
+        )) {
         return finish(MC_OPEN, MC_NO_CARD);
     }
     /* Another game's file is only ever read. */
@@ -859,7 +864,22 @@ int openrac_lib_sceMcRead(int fd, gaddr buffer, int size) {
     if (fd < 0 || fd >= MAX_FILES || files[fd] == NULL) {
         return finish(MC_READ, MC_FAILED);
     }
+#if defined(OPENRAC_MIRRORED_MEMORY)
+    /* Game memory is not the file's bytes in a row (guest.h): a piece at a time through here. */
+    unsigned char piece[4096];
+    size_t n = 0;
+    while (n < (size_t)size) {
+        const size_t want = (size_t)size - n < sizeof piece ? (size_t)size - n : sizeof piece;
+        const size_t got = fread(piece, 1, want, files[fd]);
+        openrac_guest_import(buffer + (gaddr)n, piece, got);
+        n += got;
+        if (got < want) {
+            break;
+        }
+    }
+#else
     const size_t n = fread(G(buffer), 1, (size_t)size, files[fd]);
+#endif
     file_read[fd] += (long)n;
     return finish(MC_READ, (int)n);
 }
@@ -876,7 +896,21 @@ int openrac_lib_sceMcWrite(int fd, gaddr buffer, int size) {
         fseek(files[fd], size, SEEK_CUR);
         return finish(MC_WRITE, size);
     }
+#if defined(OPENRAC_MIRRORED_MEMORY)
+    unsigned char piece[4096];
+    size_t n = 0;
+    while (n < (size_t)size) {
+        const size_t want = (size_t)size - n < sizeof piece ? (size_t)size - n : sizeof piece;
+        openrac_guest_export(piece, buffer + (gaddr)n, want);
+        const size_t put = fwrite(piece, 1, want, files[fd]);
+        n += put;
+        if (put < want) {
+            break;
+        }
+    }
+#else
     const size_t n = fwrite(G(buffer), 1, (size_t)size, files[fd]);
+#endif
     fflush(files[fd]);
     file_written[fd] = 1;
     return finish(MC_WRITE, (int)n);
@@ -885,14 +919,16 @@ int openrac_lib_sceMcWrite(int fd, gaddr buffer, int size) {
 /* sceMcMkdir(port, slot, name) */
 int openrac_lib_sceMcMkdir(int port, int slot, gaddr name) {
     (void)slot;
-    char path[1024];
+    char path[1024], asked[MC_NAME_MAX];
     struct stat st;
     int foreign = 0;
     if (no_name(name)) {
         return MC_NO_NAME;
     }
     if (!card_present(port)
-        || !card_path_of(port, (const char*)G(name), path, sizeof path, &foreign)) {
+        || !card_path_of(
+            port, openrac_guest_text(name, asked, sizeof asked), path, sizeof path, &foreign
+        )) {
         return finish(MC_MKDIR, MC_NO_CARD);
     }
     /* Inside another game's folder, nothing is made; its own top folder is there already. */
@@ -908,13 +944,15 @@ int openrac_lib_sceMcMkdir(int port, int slot, gaddr name) {
 /* sceMcDelete(port, slot, name): a file, or an empty folder. */
 int openrac_lib_sceMcDelete(int port, int slot, gaddr name) {
     (void)slot;
-    char path[1024];
+    char path[1024], asked[MC_NAME_MAX];
     int foreign = 0;
     if (no_name(name)) {
         return MC_NO_NAME;
     }
     if (!card_present(port)
-        || !card_path_of(port, (const char*)G(name), path, sizeof path, &foreign)) {
+        || !card_path_of(
+            port, openrac_guest_text(name, asked, sizeof asked), path, sizeof path, &foreign
+        )) {
         return finish(MC_DELETE, MC_NO_CARD);
     }
     /* Another game's saves are never deleted. */
@@ -1152,11 +1190,14 @@ int openrac_lib_sceMcGetDir(
         return finish(MC_GET_DIR, MC_NO_CARD);
     }
     if (mode == 0) {
-        list(port, (const char*)G(name));
+        char spec[MC_NAME_MAX];
+        list(port, openrac_guest_text(name, spec, sizeof spec));
     }
     int n = 0;
     while (n < max && listing_next < listing_count) {
-        memcpy(G(table + (gaddr)n * sizeof(mc_entry)), &listing[listing_next++], sizeof(mc_entry));
+        openrac_guest_import(
+            table + (gaddr)n * sizeof(mc_entry), &listing[listing_next++], sizeof(mc_entry)
+        );
         n++;
     }
     return finish(MC_GET_DIR, n);
@@ -1173,9 +1214,12 @@ int openrac_lib_sceMcChdir(int port, int slot, gaddr path, gaddr old_path) {
     }
     char* cur = current_dir[port != 0];
     if (old_path != 0) {
-        snprintf((char*)G(old_path), 1024, "/%s", cur);
+        char old[MC_NAME_MAX];
+        const int length = snprintf(old, sizeof old, "/%s", cur);
+        openrac_guest_import(old_path, old, (size_t)length + 1);
     }
-    const char* p = (const char*)G(path);
+    char asked[MC_NAME_MAX];
+    const char* p = openrac_guest_text(path, asked, sizeof asked);
     char next[512];
     snprintf(next, sizeof next, "%s", *p == '/' ? "" : cur);
     while (*p) {

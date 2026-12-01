@@ -126,6 +126,9 @@ class LV:
     text: str
     addr: str | None = None
     rec: str | None = None       # for an object: its record type, as host C
+    # A bit-field in game memory: its record's type and address and its name. Its text reads the
+    # field of `bits_`, which only means something inside OPENRAC_GUEST_BITS_WRITE (guest.h).
+    bits: tuple[str, str, str] | None = None
 
 
 @dataclass
@@ -500,7 +503,28 @@ class Unit:
         r = self.resolve(t)
         if isinstance(r, (ctype.Arr, ctype.Func)):
             return f"(*({self.declare(t, '(*)')})G({addr}))"
+        if self.cls(t) == "rec":
+            # A record whole, as a value: only a scalar is an lvalue of game memory (guest.h).
+            return f"OPENRAC_GUEST_RECORD({self.host(ctype.strip_quals(t))}, {addr})"
         return f"GREF({self.host(t)}, {addr})"
+
+    def store(self, t: ctype.Type, addr: str, value: str) -> str:
+        """The expression that stores `value`, of type t, in game memory at addr."""
+        if self.cls(t) == "rec":
+            return f"OPENRAC_GUEST_RECORD_SET({self.host(ctype.strip_quals(t))}, {addr}, {value})"
+        return f"({self.gref(t, addr)} = {value})"
+
+    def read(self, lv: LV) -> str:
+        """An lvalue's value."""
+        if lv.bits is not None:
+            return f"OPENRAC_GUEST_BITS_READ({lv.bits[0]}, {lv.bits[1]}, {lv.bits[2]})"
+        return lv.text
+
+    def write(self, lv: LV, expression: str) -> str:
+        """An expression that assigns to lv.text, where lv may be a bit-field of game memory."""
+        if lv.bits is not None:
+            return f"OPENRAC_GUEST_BITS_WRITE({lv.bits[0]}, {lv.bits[1]}, {expression})"
+        return expression
 
     # ---- Emission of the unit ----
 
@@ -884,7 +908,8 @@ class Unit:
             prologue.append(f"    GFRAME(frame_, sizeof(struct openrac_frame_{fn.name}));")
             for p, n in zip(params, names):
                 if p["id"] in fn.memory:
-                    prologue.append(f"    {self._mem_text(p['id'])} = {n};")
+                    stored = self.store(self.ty(self.decls[p["id"]]), self._mem_addr(p["id"]), n)
+                    prologue.append(f"    {stored};")
             if fn.arg_area is not None:
                 # The EE's argument save area (_next_arg): the doublewords its callers pass (_area_args).
                 if not names:
@@ -997,8 +1022,10 @@ class Unit:
     def _store_init(self, t: ctype.Type, addr: str, init: dict) -> str:
         c = self.cls(t)
         if c in ("rec", "arr"):
-            return (f"{{ {self.declare(t, 'init_')} = {self.initializer(init, t)}; "
-                    f"memcpy(G({addr}), &init_, sizeof init_); }}")
+            # Built in the host as the console's bytes: a member of a record declared here, so an
+            # array's numbers keep the console's order too (OPENRAC_GUEST_ORDER).
+            return (f"{{ struct {{ {self.declare(t, 'init_')}; }} built_ = {{ {self.initializer(init, t)} }}; "
+                    f"openrac_guest_import({addr}, &built_, sizeof built_); }}")
         return f"{self.gref(t, addr)} = {self.convert(init, t)};"
 
     def _memory_resident(self, body: dict, params: list) -> set[str]:
@@ -1658,7 +1685,7 @@ class Unit:
         m = getattr(self, f"rv_{k}", None)
         if m is None:
             if n.get("valueCategory") == "lvalue":
-                return self.lv(n).text
+                return self.read(self.lv(n))
             raise Unsupported(f"expression {k}")
         return m(n)
 
@@ -1691,7 +1718,7 @@ class Unit:
 
     def rv_ParenExpr(self, n: dict) -> str:
         if n.get("valueCategory") == "lvalue":
-            return self.lv(n).text
+            return self.read(self.lv(n))
         return f"({self.rv(_inner(n)[0])})"
 
     def rv_ConstantExpr(self, n: dict) -> str:
@@ -1714,7 +1741,7 @@ class Unit:
                 # where the C computes with it: the EE's 32-bit arithmetic and shifts read the register's low half
                 # (DrawFramedText's `(s32)color >> 24`, a sra).
                 return f"(({self.host(ctype.strip_quals(self.ty(child)))})({wide}))"
-            return self.lv(child).text
+            return self.read(self.lv(child))
         if kind == "IntegralCast" and self._wide(t):
             wide = self._wide_param(child)
             if wide is not None:
@@ -2008,7 +2035,7 @@ class Unit:
             return self.const_names.get(ref["name"], ref["name"])
         if kind == "FunctionDecl":
             return self.function_value(n)
-        return self.lv(n).text
+        return self.read(self.lv(n))
 
     def _ps2(self) -> bool:
         """Whether this function's float arithmetic is the EE's (hostgen.json "ps2_float")."""
@@ -2085,7 +2112,7 @@ class Unit:
                 raise Unsupported("the address of a host local")
             return f"((gaddr)({lv.addr}))"
         if op == "*":
-            return self.lv(n).text
+            return self.read(self.lv(n))
         if op in ("++", "--"):
             lv = self.lv(child)
             t = self.ty(child)
@@ -2095,7 +2122,7 @@ class Unit:
                 if n.get("isPostfix"):
                     return f"(({lv.text} {sign}= {step}) {'-' if sign == '+' else '+'} {step})"
                 return f"({lv.text} {sign}= {step})"
-            return f"({lv.text}{op})" if n.get("isPostfix") else f"({op}{lv.text})"
+            return self.write(lv, f"({lv.text}{op})" if n.get("isPostfix") else f"({op}{lv.text})")
         if op in ("-", "+", "~", "!"):
             return f"({op}{self.rv(child)})"
         if op == "__extension__":
@@ -2125,7 +2152,13 @@ class Unit:
                 # through the game's openrac_ee_sw_dma, as the hand-written kernels' stores do (asmc.py).
                 return (f"({{ extern void openrac_ee_sw_dma(uint32_t, uint64_t); "
                         f"openrac_ee_sw_dma((gaddr)({lv.addr}), (uint64_t)({self.convert(b, ta)})); }})")
-            return f"({lv.text} = {self.convert(b, ta)})"
+            if lv.addr is not None and self.cls(ta) == "rec":
+                source = self._record_address(b)
+                if source is not None:
+                    return (f"openrac_guest_copy((gaddr)({lv.addr}), (gaddr)({source}), "
+                            f"sizeof({self.host(ctype.strip_quals(ta))}))")
+                return self.store(ta, lv.addr, self.convert(b, ta))
+            return self.write(lv, f"({lv.text} = {self.convert(b, ta)})")
         if op in ("+", "-"):
             ta, tb = self.ty(a), self.ty(b)
             pa, pb = self.cls(ta) == "ptr", self.cls(tb) == "ptr"
@@ -2150,6 +2183,18 @@ class Unit:
         if helper:
             return f"{helper}({self.rv(a)}, {self.rv(b)})"
         return f"({self.rv(a)} {op} {self.rv(b)})"
+
+    def _record_address(self, n: dict) -> str | None:
+        """Of a record read from an lvalue of game memory: its address there, else None (a call's
+        result, a conditional). Asked in place of rv(n), not beside it."""
+        n = _strip_parens(n)
+        while n.get("kind") == "ImplicitCastExpr" and n.get("castKind") in ("LValueToRValue", "NoOp"):
+            n = _strip_parens(_inner(n)[0])
+        if n.get("valueCategory") != "lvalue":
+            return None
+        if n.get("kind") not in ("DeclRefExpr", "MemberExpr", "ArraySubscriptExpr", "UnaryOperator"):
+            return None
+        return self.lv(n).addr
 
     def _int_divide(self, op: str, t: ctype.Type, divisor: dict) -> str | None:
         """The EE's divide for a 32-bit int's / or % by a divisor that is not a constant (guest.h, openrac_sdiv):
@@ -2180,8 +2225,8 @@ class Unit:
             return f"({lv.text} = openrac_fdiv({lv.text}, {self.rv(b)}))"
         helper = self._int_divide(op[:-1], ta, b) if self.cls(self.ty(b)) != "float" else None
         if helper and lv.addr is None:
-            return f"({lv.text} = {helper}({lv.text}, {self.rv(b)}))"
-        return f"({lv.text} {op} {self.rv(b)})"
+            return self.write(lv, f"({lv.text} = {helper}({lv.text}, {self.rv(b)}))")
+        return self.write(lv, f"({lv.text} {op} {self.rv(b)})")
 
     def rv_ConditionalOperator(self, n: dict) -> str:
         c, a, b = _inner(n)
@@ -2634,9 +2679,10 @@ class Unit:
         bitfield = decl.get("isBitfield", False)
         if obj.addr is None:
             return LV(f"({obj.text}.{name})")
-        text = f"((({obj.rec} *)G({obj.addr}))->{name})"
-        addr = None if bitfield else f"((gaddr)({obj.addr}) + (gaddr)offsetof({obj.rec}, {name}))"
-        return LV(text, addr)
+        if bitfield:
+            return LV(f"(bits_->{name})", None, None, (obj.rec, obj.addr, name))
+        addr = f"((gaddr)({obj.addr}) + (gaddr)offsetof({obj.rec}, {name}))"
+        return LV(self.gref(self.ty(n), addr), addr)
 
     def object_of(self, base: dict, arrow: bool) -> LV:
         """The record object a member is taken from."""
@@ -3261,9 +3307,10 @@ class Unit:
         if name == "__builtin_va_copy":
             return f"__builtin_va_copy({self.lv(args[0]).text}, {self.lv(args[1]).text})"
         if name in ("__builtin_memcpy", "__builtin_memmove"):
-            return f"((gaddr)({v[0]}), {name[10:]}(G({v[0]}), G({v[1]}), {v[2]}), (gaddr)({v[0]}))"
+            return (f"((gaddr)({v[0]}), openrac_guest_copy((gaddr)({v[0]}), (gaddr)({v[1]}), {v[2]}), "
+                    f"(gaddr)({v[0]}))")
         if name == "__builtin_memset":
-            return f"((gaddr)({v[0]}), memset(G({v[0]}), {v[1]}, {v[2]}), (gaddr)({v[0]}))"
+            return f"((gaddr)({v[0]}), openrac_guest_fill((gaddr)({v[0]}), {v[1]}, {v[2]}), (gaddr)({v[0]}))"
         if name == "__builtin_sqrtf" and self._ps2():
             return f"openrac_ps2_sqrt({v[0]})"  # sqrt.s: the root of |x|, cut
         if name in ("__builtin_fabsf", "__builtin_sqrtf", "__builtin_fabs", "__builtin_sqrt", "__builtin_abs"):
@@ -3291,8 +3338,10 @@ class Unit:
             # sit at other addresses): on game memory, as the builtins are.
             v = [self.rv(a) for a in args]
             if sym == "memset":
-                return f"((gaddr)({v[0]}), memset(G({v[0]}), {v[1]}, {v[2]}), (gaddr)({v[0]}))"
-            return f"((gaddr)({v[0]}), {sym}(G({v[0]}), G({v[1]}), {v[2]}), (gaddr)({v[0]}))"
+                return (f"((gaddr)({v[0]}), openrac_guest_fill((gaddr)({v[0]}), {v[1]}, {v[2]}), "
+                        f"(gaddr)({v[0]}))")
+            return (f"((gaddr)({v[0]}), openrac_guest_copy((gaddr)({v[0]}), (gaddr)({v[1]}), {v[2]}), "
+                    f"(gaddr)({v[0]}))")
         if sym in HOST_MATH and (f is None or (f.unit is None and sym not in self.program.host)):
             # A C library maths function the game calls without defining it (declared or
             # not): the host's, on values.
@@ -3392,7 +3441,8 @@ class Unit:
                     # record's first eight bytes in the register.
                     canon_p = self.canon(p) or "int"
                     out.append(f"({{ {self.declare(self.ty(a), 'rec_')} = {self.rv(a)}; uint64_t bits_ = 0; "
-                               f"memcpy(&bits_, &rec_, sizeof rec_ < 8 ? sizeof rec_ : 8); ({canon_p})bits_; }})")
+                               f"memcpy(&bits_, &rec_, sizeof rec_ < 8 ? sizeof rec_ : 8); "
+                               f"({canon_p})openrac_le64(bits_); }})")
                 elif c != "agg" and pc == "agg":
                     raise Unsupported(f"call to {sym}: a scalar where it takes a record")
                 else:
@@ -3421,7 +3471,7 @@ class Unit:
                     # where a scalar is taken, the register held its first eight bytes.
                     canon_p = self.canon(p) or "int"
                     out.append(f"({{ uint64_t bits_ = 0; memcpy(&bits_, &{regs[k]}, sizeof {regs[k]} < 8 ? "
-                               f"sizeof {regs[k]} : 8); ({canon_p})bits_; }})")
+                               f"sizeof {regs[k]} : 8); ({canon_p})openrac_le64(bits_); }})")
                 else:
                     out.append(self._cast_to(regs[k], p))
             elif len(out) >= len(sig.params) - len(getattr(self.program.lookup(self.unit, sym), "extra", ()) or ()):

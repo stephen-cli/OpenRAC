@@ -74,7 +74,7 @@ void func_002E11C0(void) {
 void func_002E3940(int shell) {
     openrac_game_world_view();
     float m[16];
-    memcpy(m, G(OPENRAC_DATA(SKY_MATRIX)), sizeof(m));
+    openrac_guest_read_words(m, OPENRAC_DATA(SKY_MATRIX), sizeof(m) / 4);
     openrac_game_sky_shell(shell, m);
     openrac_game_draw(OPENRAC_DRAW_SKY);
 }
@@ -93,15 +93,15 @@ void func_002E3940(int shell) {
  */
 static void mark_drawn_mobys(gaddr first, int count) {
     float eye[3], block[12], rows[12], tx, ty;
-    memcpy(eye, G(OPENRAC_DATA(CAMERA_EYE)), sizeof(eye));
-    memcpy(block, G(OPENRAC_DATA(CAMERA_BLOCK)), sizeof(block));
+    openrac_guest_read_words(eye, OPENRAC_DATA(CAMERA_EYE), sizeof(eye) / 4);
+    openrac_guest_read_words(block, OPENRAC_DATA(CAMERA_BLOCK), sizeof(block) / 4);
     for (int c = 0; c < 3; ++c) {
         rows[c] = block[c * 4 + 2];
         rows[4 + c] = -block[c * 4 + 0];
         rows[8 + c] = -block[c * 4 + 1];
     }
-    memcpy(&tx, G(OPENRAC_DATA(VIEW_CONTEXT) + 0xB0), 4);
-    memcpy(&ty, G(OPENRAC_DATA(VIEW_CONTEXT) + 0xB4), 4);
+    openrac_guest_read_words(&tx, OPENRAC_DATA(VIEW_CONTEXT) + 0xB0, 1);
+    openrac_guest_read_words(&ty, OPENRAC_DATA(VIEW_CONTEXT) + 0xB4, 1);
     if (!(tx > 0.05f && tx < 10.0f)) {
         tx = 0.63f;
     }
@@ -119,27 +119,27 @@ static void mark_drawn_mobys(gaddr first, int count) {
     const float kx = sqrtf(1.0f + tx * tx), ky = sqrtf(1.0f + ty * ty);
     const gaddr end = first + (gaddr)count * 0x100u;
     const int max_distance = GREF(int, OPENRAC_DATA(MOBY_MAX_DISTANCE));
-    const uint8_t* groups = G(OPENRAC_DATA(MOBY_GROUPS));
+    const gaddr groups = OPENRAC_DATA(MOBY_GROUPS);
     for (gaddr m = first; (count < 0 || m != end) && m - first < 0x100u * 4096u; m += 0x100) {
-        uint8_t* b = G(m);
-        const int8_t state = (int8_t)b[0x20];
+        const int8_t state = GREF(int8_t, m + 0x20);
         if (state == -1) {
             break;
         }
         if (state < 0) {
             continue;
         }
-        int drawn = (b[0x36] & groups[b[0x37]]) != 0 && (*(uint16_t*)(b + 0x34) & 0x81) == 0
-                    && b[0x23] >= 8;
+        int drawn = (GREF(uint8_t, m + 0x36) & GREF(uint8_t, groups + GREF(uint8_t, m + 0x37))) != 0
+                    && (GREF(uint16_t, m + 0x34) & 0x81) == 0 && GREF(uint8_t, m + 0x23) >= 8;
         if (drawn) {
-            float sphere[4];
-            memcpy(sphere, b, sizeof(sphere));
+            const float sphere[4] = {
+                GREF(float, m), GREF(float, m + 4), GREF(float, m + 8), GREF(float, m + 12)
+            };
             const float r = sphere[3] / 1024.0f;
             const float d[3] =
                 {sphere[0] / 1024.0f - eye[0],
                  sphere[1] / 1024.0f - eye[1],
                  sphere[2] / 1024.0f - eye[2]};
-            int distance = *(int16_t*)(b + 0x32);
+            int distance = GREF(int16_t, m + 0x32);
             if (distance > max_distance) {
                 distance = max_distance;
             }
@@ -149,7 +149,7 @@ static void mark_drawn_mobys(gaddr first, int count) {
             drawn = z <= (float)distance && z + r > 32.0f / 1024.0f && fabsf(x) - r * kx <= tx * z
                     && fabsf(y) - r * ky <= ty * z;
         }
-        b[0x31] = (uint8_t)(drawn ? 1 : 0);
+        GREF(uint8_t, m + 0x31) = (uint8_t)(drawn ? 1 : 0);
     }
 }
 
@@ -201,6 +201,7 @@ int func_002A4078(gaddr a0, gaddr a1) {
  * in a new slot each tick, its parent moby (+0x20), joint (+0x24) and offset (+0x30) instead. The
  * Lancer's chamber halo is one: by its slot it was drawn at the latest tick between ticks, ahead of
  * the gun.
+ * `r` is the record as the console's bytes in a row.
  */
 static uint32_t particle_id(const uint8_t* r, gaddr at) {
     if (r[0] == 89) {
@@ -228,18 +229,25 @@ void func_002B9420(void) {
         return;
     }
     for (int i = 0; i <= highest && i < 2048; ++i) {
-        const uint8_t* r = G(pool + (gaddr)i * 0x40);
-        if ((r[1] & 0x80) != 0) {
+        const gaddr at = pool + (gaddr)i * 0x40;
+        if ((GREF(uint8_t, at + 1) & 0x80) != 0) {
             continue;
         }
-        uint64_t entry;
-        memcpy(&entry, G(table + (gaddr)r[2] * 8), 8);
+        const uint64_t entry = GREF(uint64_t, table + (gaddr)GREF(uint8_t, at + 2) * 8);
+        /* The window reads the record as the console's bytes in a row. */
+#if defined(OPENRAC_MIRRORED_MEMORY)
+        uint8_t record[0x40];
+        openrac_guest_export(record, at, sizeof record);
+        const uint8_t* r = record;
+#else
+        const uint8_t* r = G(at);
+#endif
         openrac_game_particle(
             r,
             (uint32_t)(entry >> 32) >> 4,
             (uint32_t)entry >> 4,
             (int)((entry >> 32) & 0xF),
-            particle_id(r, pool + (gaddr)i * 0x40)
+            particle_id(r, at)
         );
     }
 }
@@ -283,13 +291,12 @@ static uint32_t effect_texture_source(uint64_t tex0, uint32_t* pixels, uint32_t*
  * the corners go through first. The window draws it in the world.
  */
 static void world_quad(gaddr a0, gaddr a1) {
-    const uint8_t* r = G(a0);
     openrac_game_quad q;
     memset(&q, 0, sizeof(q));
-    memcpy(q.corner, r, sizeof(q.corner));
+    openrac_guest_read_words(q.corner, a0, sizeof(q.corner) / 4);
     if (a1 != 0) {
         float m[16];
-        memcpy(m, G(a1), sizeof(m));
+        openrac_guest_read_words(m, a1, sizeof(m) / 4);
         for (int k = 0; k < 4; ++k) {
             const float x = q.corner[k][0], y = q.corner[k][1], z = q.corner[k][2],
                         w = q.corner[k][3];
@@ -298,12 +305,12 @@ static void world_quad(gaddr a0, gaddr a1) {
             }
         }
     }
-    memcpy(q.rgba, r + 0x40, sizeof(q.rgba));
-    memcpy(q.st, r + 0x50, sizeof(q.st));
-    memcpy(&q.clamp, r + 0x70, 8);
-    memcpy(&q.tex0, r + 0x78, 8);
-    memcpy(&q.tex1, r + 0x80, 8);
-    memcpy(&q.alpha, r + 0x88, 8);
+    openrac_guest_read_words(q.rgba, a0 + 0x40u, sizeof(q.rgba) / 4);
+    openrac_guest_read_words(q.st, a0 + 0x50u, sizeof(q.st) / 4);
+    q.clamp = GREF(uint64_t, a0 + 0x70u);
+    q.tex0 = GREF(uint64_t, a0 + 0x78u);
+    q.tex1 = GREF(uint64_t, a0 + 0x80u);
+    q.alpha = GREF(uint64_t, a0 + 0x88u);
     q.source = effect_texture_source(q.tex0, &q.pixels, &q.clut);
     q.id = rac2_effect_quad_id != 0 ? rac2_effect_quad_id++ : 0;
     q.parent = rac2_draw_owner;

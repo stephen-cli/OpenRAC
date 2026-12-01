@@ -177,89 +177,194 @@ gaddr openrac_guest_address(const void* host);
 #define GADDR(p) ((gaddr)((const uint8_t*)(p) - openrac_guest_base))
 #endif
 
-/* An lvalue of type T at a game address.
+/* An lvalue of scalar type T (1, 2, 4, 8 or 16 bytes) at a game address.
  *
- * Game memory keeps the console's byte order, little-endian. On a big-endian host built with GCC
- * (the PS3's toolchain is GCC; Clang has no such feature) the lvalue is a field of a structure
- * whose scalar storage order is little-endian, so each load and store swaps bytes, and the
- * translated C declares the game's structures under the matching #pragma (OPENRAC_GUEST_ORDER):
- * their fields swap the same way. Hand-written C that casts G() to a structure of its own does
- * not swap unless it declares that structure under the pragma too.
+ * The game's numbers are little-endian. On a little-endian host game memory holds the console's
+ * bytes as they are and the lvalue is the number where it lies.
  *
- * C++ has no storage order to declare. There, on a big-endian host, GREF is a small object that
- * stands for the number at the address (openrac_guest_ref below): reading it and assigning to it
- * swap, so `GREF(std::uint32_t, a) = v`, `x = GREF(float, a)` and `GREF(int, a) |= m` mean what
- * they do in C. It is not an lvalue: its address is not the number's, and it binds to no T&. */
-#if defined(__GNUC__) && !defined(__clang__) && !defined(__cplusplus)                              \
-    && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+ * On a big-endian host (the PS3) game memory is mirrored (OPENRAC_MIRRORED_MEMORY): each 16 bytes
+ * of game addresses are kept in reverse, the byte of address A at host G(A ^ 15). A number of S
+ * bytes at A then lies at G((A ^ 15) - (S - 1)) in the host's own order, wherever it does not
+ * cross a 16-byte boundary (none aligned to its size does), so reading and writing it swap
+ * nothing: a byte-swapped float goes through an integer register and the stack, which stalls the
+ * PS3's processor for some fifty cycles each time (docs/port/PS3.md). What follows from it:
+ *   - only a scalar has a host address: a record or an array of game memory is reached a scalar
+ *     at a time, or copied whole with the functions below; a host pointer to game memory, taken
+ *     with G(), may be used for one scalar and no further;
+ *   - bytes that enter game memory from outside (a file, a literal) or leave it go through
+ *     openrac_guest_import and openrac_guest_export, which turn them a block at a time whatever
+ *     they hold;
+ *   - a record's value in the host (one passed or returned by value, one built to initialise
+ *     game memory) is the console's bytes: translated C declares the game's records under
+ *     OPENRAC_GUEST_ORDER (GCC's scalar_storage_order; Clang has no such feature), so a field
+ *     read from such a value swaps. */
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define OPENRAC_MIRRORED_MEMORY 1
+#endif
+
+/* Fails to compile for a T that is no scalar size. */
+#define OPENRAC_SCALAR_SIZE(T)                                                                     \
+    (sizeof(T)                                                                                     \
+     + 0 * sizeof(char[(sizeof(T) & (sizeof(T) - 1)) == 0 && sizeof(T) <= 16 ? 1 : -1]))
+
+#if defined(OPENRAC_MIRRORED_MEMORY)
+/* Where the number of `size` bytes at game address `a` begins, as a game address to give G(). */
+static inline gaddr openrac_guest_mirror(gaddr a, uint32_t size) {
+    return (a ^ 15u) - (size - 1u);
+}
+
+#define GREF(T, a) (*(T*)G(openrac_guest_mirror((gaddr)(a), (uint32_t)OPENRAC_SCALAR_SIZE(T))))
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__cplusplus)
 #define OPENRAC_GUEST_ORDER _Pragma("scalar_storage_order little-endian")
 #define OPENRAC_HOST_ORDER _Pragma("scalar_storage_order default")
-#define GREF(T, a)                                                                                 \
-    (((struct __attribute__((scalar_storage_order("little-endian"))) { T v; }*)G(a))->v)
-#elif defined(__cplusplus) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-#define OPENRAC_GUEST_ORDER
-#define OPENRAC_HOST_ORDER
-} /* extern "C": a template has no C linkage */
-
-/* The number of type T at a host address of game memory, in the console's byte order. */
-template <typename T>
-class openrac_guest_ref {
-public:
-    explicit openrac_guest_ref(void* at) : at_(static_cast<unsigned char*>(at)) {}
-
-    /* NOLINTNEXTLINE(google-explicit-constructor): it reads as the T it stands for. */
-    operator T() const {
-        unsigned char bytes[sizeof(T)];
-        for (size_t i = 0; i < sizeof(T); ++i) {
-            bytes[i] = at_[sizeof(T) - 1 - i];
-        }
-        T value;
-        memcpy(&value, bytes, sizeof(T));
-        return value;
-    }
-
-    openrac_guest_ref& operator=(T value) {
-        unsigned char bytes[sizeof(T)];
-        memcpy(bytes, &value, sizeof(T));
-        for (size_t i = 0; i < sizeof(T); ++i) {
-            at_[i] = bytes[sizeof(T) - 1 - i];
-        }
-        return *this;
-    }
-
-    /* One game number assigned to another: the value, not the place it is read from. */
-    openrac_guest_ref& operator=(const openrac_guest_ref& other) {
-        return *this = static_cast<T>(other);
-    }
-
-    openrac_guest_ref(const openrac_guest_ref&) = default;
-
-    openrac_guest_ref& operator+=(T value) { return *this = static_cast<T>(*this + value); }
-
-    openrac_guest_ref& operator-=(T value) { return *this = static_cast<T>(*this - value); }
-
-    openrac_guest_ref& operator*=(T value) { return *this = static_cast<T>(*this * value); }
-
-    openrac_guest_ref& operator|=(T value) { return *this = static_cast<T>(*this | value); }
-
-    openrac_guest_ref& operator&=(T value) { return *this = static_cast<T>(*this & value); }
-
-    openrac_guest_ref& operator^=(T value) { return *this = static_cast<T>(*this ^ value); }
-
-    openrac_guest_ref& operator++() { return *this += 1; }
-
-    openrac_guest_ref& operator--() { return *this -= 1; }
-
-private:
-    unsigned char* at_;
-};
-
-extern "C" {
-#define GREF(T, a) (openrac_guest_ref<T>(G(a)))
 #else
 #define OPENRAC_GUEST_ORDER
 #define OPENRAC_HOST_ORDER
-#define GREF(T, a) (*(T*)G(a))
+#endif
+
+/* `size` bytes of game memory from `a` on, in the console's order, to host memory. */
+static inline void openrac_guest_export(void* host, gaddr a, size_t size) {
+    uint8_t* out = (uint8_t*)host;
+    while (size != 0) {
+        if ((a & 15u) == 0 && size >= 16) {
+            uint64_t high, low;
+            memcpy(&high, G(a), 8);
+            memcpy(&low, (const uint8_t*)G(a) + 8, 8);
+            low = __builtin_bswap64(low);
+            high = __builtin_bswap64(high);
+            memcpy(out, &low, 8);
+            memcpy(out + 8, &high, 8);
+            out += 16, a += 16, size -= 16;
+        } else {
+            *out++ = *(const uint8_t*)G(a ^ 15u);
+            a += 1, size -= 1;
+        }
+    }
+}
+
+/* `size` bytes in the console's order from host memory into game memory from `a` on. */
+static inline void openrac_guest_import(gaddr a, const void* host, size_t size) {
+    const uint8_t* in = (const uint8_t*)host;
+    while (size != 0) {
+        if ((a & 15u) == 0 && size >= 16) {
+            uint64_t low, high;
+            memcpy(&low, in, 8);
+            memcpy(&high, in + 8, 8);
+            low = __builtin_bswap64(low);
+            high = __builtin_bswap64(high);
+            memcpy(G(a), &high, 8);
+            memcpy((uint8_t*)G(a) + 8, &low, 8);
+            in += 16, a += 16, size -= 16;
+        } else {
+            *(uint8_t*)G(a ^ 15u) = *in++;
+            a += 1, size -= 1;
+        }
+    }
+}
+
+/* `size` bytes of game memory copied from `src` to `dst`, which may overlap (memmove). */
+static inline void openrac_guest_copy(gaddr dst, gaddr src, size_t size) {
+    if (dst == src) {
+        return;
+    }
+    const int blocks = ((dst ^ src) & 15u) == 0;
+    if (dst - src >= size) { /* forwards: dst is below src, or past its end */
+        while (size != 0) {
+            if (blocks && (dst & 15u) == 0 && size >= 16) {
+                memmove(G(dst), G(src), 16);
+                dst += 16, src += 16, size -= 16;
+            } else {
+                *(uint8_t*)G(dst ^ 15u) = *(const uint8_t*)G(src ^ 15u);
+                dst += 1, src += 1, size -= 1;
+            }
+        }
+        return;
+    }
+    while (size != 0) {
+        if (blocks && ((dst + size) & 15u) == 0 && size >= 16) {
+            size -= 16;
+            memmove(G(dst + size), G(src + size), 16);
+        } else {
+            size -= 1;
+            *(uint8_t*)G((dst + size) ^ 15u) = *(const uint8_t*)G((src + size) ^ 15u);
+        }
+    }
+}
+
+/* `size` bytes of game memory from `a` on set to `value`. */
+static inline void openrac_guest_fill(gaddr a, int value, size_t size) {
+    while (size != 0) {
+        if ((a & 15u) == 0 && size >= 16) {
+            memset(G(a), value, 16);
+            a += 16, size -= 16;
+        } else {
+            *(uint8_t*)G(a ^ 15u) = (uint8_t)value;
+            a += 1, size -= 1;
+        }
+    }
+}
+
+/* A record of game memory as a value, and a value stored as one (C: the type is declared under
+ * OPENRAC_GUEST_ORDER). */
+#define OPENRAC_GUEST_RECORD(T, a)                                                                 \
+    __extension__({                                                                                \
+        T record_;                                                                                 \
+        openrac_guest_export(&record_, (gaddr)(a), sizeof record_);                                \
+        record_;                                                                                   \
+    })
+#define OPENRAC_GUEST_RECORD_SET(T, a, value)                                                      \
+    __extension__({                                                                                \
+        const gaddr record_at_ = (gaddr)(a);                                                       \
+        T record_ = (value);                                                                       \
+        openrac_guest_import(record_at_, &record_, sizeof record_);                                \
+    })
+/* A bit-field of the record R at `a`: read; and `expression`, which reads or writes fields of
+ * `bits_` (an R*), evaluated on the record, its value given. */
+#define OPENRAC_GUEST_BITS_READ(R, a, name)                                                        \
+    __extension__({                                                                                \
+        R record_;                                                                                 \
+        openrac_guest_export(&record_, (gaddr)(a), sizeof record_);                                \
+        record_.name;                                                                              \
+    })
+#define OPENRAC_GUEST_BITS_WRITE(R, a, expression)                                                 \
+    __extension__({                                                                                \
+        const gaddr record_at_ = (gaddr)(a);                                                       \
+        R record_;                                                                                 \
+        R* const bits_ = &record_;                                                                 \
+        openrac_guest_export(bits_, record_at_, sizeof record_);                                   \
+        __auto_type result_ = (expression);                                                        \
+        openrac_guest_import(record_at_, bits_, sizeof record_);                                   \
+        result_;                                                                                   \
+    })
+#else
+#define OPENRAC_GUEST_ORDER
+#define OPENRAC_HOST_ORDER
+#define GREF(T, a) (*(T*)G((gaddr)(a) + 0 * (gaddr)OPENRAC_SCALAR_SIZE(T)))
+
+static inline void openrac_guest_export(void* host, gaddr a, size_t size) {
+    memcpy(host, G(a), size);
+}
+
+static inline void openrac_guest_import(gaddr a, const void* host, size_t size) {
+    memcpy(G(a), host, size);
+}
+
+static inline void openrac_guest_copy(gaddr dst, gaddr src, size_t size) {
+    memmove(G(dst), G(src), size);
+}
+
+static inline void openrac_guest_fill(gaddr a, int value, size_t size) {
+    memset(G(a), value, size);
+}
+
+#define OPENRAC_GUEST_RECORD(T, a) (*(T*)G(a))
+#define OPENRAC_GUEST_RECORD_SET(T, a, value) ((void)(*(T*)G(a) = (value)))
+#define OPENRAC_GUEST_BITS_READ(R, a, name) (((R*)G(a))->name)
+#define OPENRAC_GUEST_BITS_WRITE(R, a, expression)                                                 \
+    __extension__({                                                                                \
+        R* const bits_ = (R*)G(a);                                                                 \
+        (expression);                                                                              \
+    })
 #endif
 
 /* A word or halfword between the host's order and game memory's (little-endian): the same bytes
@@ -273,6 +378,10 @@ static inline uint32_t openrac_le32(uint32_t word) {
 static inline uint16_t openrac_le16(uint16_t half) {
     return __builtin_bswap16(half);
 }
+
+static inline uint64_t openrac_le64(uint64_t doubleword) {
+    return __builtin_bswap64(doubleword);
+}
 #else
 static inline uint32_t openrac_le32(uint32_t word) {
     return word;
@@ -281,35 +390,79 @@ static inline uint32_t openrac_le32(uint32_t word) {
 static inline uint16_t openrac_le16(uint16_t half) {
     return half;
 }
+
+static inline uint64_t openrac_le64(uint64_t doubleword) {
+    return doubleword;
+}
 #endif
 
-/* The word of game memory at A, and one written there, in the host's order. */
+/* The word of game memory at A, and one written there, in the host's order; A need not be
+ * aligned. */
 static inline uint32_t openrac_guest_u32(gaddr a) {
+    if ((a & 15u) <= 12) {
+        return GREF(uint32_t, a);
+    }
     uint32_t word;
-    memcpy(&word, G(a), 4);
+    openrac_guest_export(&word, a, 4);
     return openrac_le32(word);
 }
 
 static inline void openrac_guest_set_u32(gaddr a, uint32_t value) {
+    if ((a & 15u) <= 12) {
+        GREF(uint32_t, a) = value;
+        return;
+    }
     const uint32_t word = openrac_le32(value);
-    memcpy(G(a), &word, 4);
+    openrac_guest_import(a, &word, 4);
 }
 
 /* The 16-bit value of game memory at A, and one written there, in the host's order. */
 static inline uint16_t openrac_guest_u16(gaddr a) {
+    if ((a & 15u) <= 14) {
+        return GREF(uint16_t, a);
+    }
     uint16_t half;
-    memcpy(&half, G(a), 2);
+    openrac_guest_export(&half, a, 2);
     return openrac_le16(half);
 }
 
 static inline void openrac_guest_set_u16(gaddr a, uint16_t value) {
+    if ((a & 15u) <= 14) {
+        GREF(uint16_t, a) = value;
+        return;
+    }
     const uint16_t half = openrac_le16(value);
-    memcpy(G(a), &half, 2);
+    openrac_guest_import(a, &half, 2);
+}
+
+/* The length of the C string of game memory at S, and that string copied to host memory: at most
+ * CAPACITY bytes with its end, cut short where it is longer. Gives HOST. */
+static inline size_t openrac_guest_strlen(gaddr s) {
+    size_t length = 0;
+    while (GREF(char, s + (gaddr)length) != 0) {
+        length++;
+    }
+    return length;
+}
+
+static inline char* openrac_guest_text(gaddr s, char* host, size_t capacity) {
+    size_t i = 0;
+    for (; i + 1 < capacity; i++) {
+        const char c = GREF(char, s + (gaddr)i);
+        if (c == 0) {
+            break;
+        }
+        host[i] = c;
+    }
+    if (capacity != 0) {
+        host[i] = 0;
+    }
+    return host;
 }
 
 /* COUNT 32-bit values (words or floats) copied between game memory at A and host memory, each in
- * the host's order on the host side. A copy of bytes the host does not read as values (one kept
- * to be put back, or moved within game memory) stays a memcpy. */
+ * the host's order on the host side. Bytes the host does not read as values go through
+ * openrac_guest_export, openrac_guest_import and openrac_guest_copy. */
 static inline void openrac_guest_read_words(void* host, gaddr a, size_t count) {
     uint32_t* out = (uint32_t*)host;
     for (size_t i = 0; i < count; i++) {
@@ -747,11 +900,11 @@ static inline gaddr openrac_quadword_address(gaddr a) {
 }
 
 static inline void openrac_qcopy(gaddr dst, gaddr src) {
-    memmove(G(openrac_quadword_address(dst)), G(openrac_quadword_address(src)), 16);
+    openrac_guest_copy(openrac_quadword_address(dst), openrac_quadword_address(src), 16);
 }
 
 static inline void openrac_qzero(gaddr p) {
-    memset(G(openrac_quadword_address(p)), 0, 16);
+    openrac_guest_fill(openrac_quadword_address(p), 0, 16);
 }
 
 #ifdef __cplusplus

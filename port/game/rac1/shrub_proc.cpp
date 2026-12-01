@@ -8,9 +8,8 @@
 
 #include <algorithm>
 #include <array>
-#include <cstring>
 
-#include "common/byte_order.h"
+#include "common/guest_memory.h"
 #include "common/ps2_float.h"
 #include "openrac/guest.h"
 
@@ -24,9 +23,9 @@ T at(std::span<const std::uint8_t> ram, std::uint32_t address) {
     T value{};
     address = openrac_guest_ram_address_for_size(address, static_cast<std::uint32_t>(ram.size()));
     if (address + sizeof(T) <= ram.size()) {
-        std::memcpy(&value, ram.data() + address, sizeof(T));
+        value = guest_memory::read<T>(ram, address);
     }
-    return byte_order::from_little_endian(value);  // the game's memory is the console's
+    return value;
 }
 
 // ShrubProc's class pointer table in each program: the boot program's and levels 0..18's, found

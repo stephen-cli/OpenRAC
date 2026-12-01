@@ -107,10 +107,12 @@ bool load_elf(const std::vector<std::uint8_t>& file, const ElfImage& image, std:
             );
             return false;
         }
-        auto dst = memory.bytes(seg.address, seg.memory_size);
-        std::memcpy(dst.data(), file.data() + u32(file, at + 4), seg.file_size);
-        std::memset(dst.data() + seg.file_size, 0, seg.memory_size - seg.file_size);
-        placed.push_back(Loaded{seg.address, std::vector<std::uint8_t>(dst.begin(), dst.end())});
+        const std::uint8_t* from = file.data() + u32(file, at + 4);
+        openrac_guest_import(seg.address, from, seg.file_size);
+        openrac_guest_fill(seg.address + seg.file_size, 0, seg.memory_size - seg.file_size);
+        std::vector<std::uint8_t> kept(from, from + seg.file_size);
+        kept.resize(seg.memory_size);
+        placed.push_back(Loaded{seg.address, std::move(kept)});
     }
     g_loaded = std::move(placed);
     return true;
@@ -139,8 +141,8 @@ extern "C" uint32_t openrac_guest_restore_executable(gaddr low, gaddr high) {
         if (from >= to) {
             continue;
         }
-        auto dst = Memory::get().bytes(from, to - from);
-        std::memcpy(dst.data(), seg.bytes.data() + (from - seg.address), to - from);
+        (void)Memory::get().bytes(from, to - from);  // ends the program where it is not mapped
+        openrac_guest_import(from, seg.bytes.data() + (from - seg.address), to - from);
         restored += to - from;
     }
     return restored;

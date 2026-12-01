@@ -24,6 +24,8 @@
 #include <utility>
 #include <vector>
 
+#include "common/byte_order.h"
+#include "common/guest_memory.h"
 #include "game/common/moby_proc.h"
 #include "openrac/guest.h"
 #include "renderer/math.h"
@@ -131,7 +133,7 @@ T at(std::span<const std::uint8_t> ram, std::uint32_t address) {
     T value{};
     address = openrac_guest_ram_address_for_size(address, static_cast<std::uint32_t>(ram.size()));
     if (address + sizeof(T) <= ram.size()) {
-        std::memcpy(&value, ram.data() + address, sizeof(T));
+        value = guest_memory::read<T>(ram, address);
     }
     return value;
 }
@@ -239,7 +241,7 @@ std::optional<host::LiveMoby> nanotech_anchor(
 // Reads a complete record's sphere in world units (seen in game code: func_002A4E68).
 std::array<float, 4> moby_sphere(std::span<const std::uint8_t> ram, std::uint32_t address) {
     std::array<float, 4> sphere;
-    std::memcpy(sphere.data(), ram.data() + address, sizeof(sphere));
+    guest_memory::read_numbers(sphere.data(), ram, address, sphere.size());
 
     // Invalid bounds must remain unknown rather than entering the renderer's visibility tests.
     if (!(sphere[3] > 0) || !std::all_of(sphere.begin(), sphere.end(), [](float value) {
@@ -449,9 +451,9 @@ public:
     // MobyProc leaves a moby past its draw distance (+0x32, at most the level's cap) undrawn and
     // fades it over the last 16 units, as Ratchet & Clank's does.
     std::optional<std::uint8_t> moby_distance_fade(
-        const std::uint8_t* moby, const host::GameState& state
+        std::span<const std::uint8_t> ram, std::uint32_t moby, const host::GameState& state
     ) const override {
-        return host::moby_proc_distance_fade(moby, state);
+        return host::moby_proc_distance_fade(ram, moby, state);
     }
 
     bool sends_display_list() const override { return true; }
@@ -477,13 +479,13 @@ public:
 
     std::uint32_t particle_attachment(std::span<const std::uint8_t> record) const override {
         // Type 62, subtype 2 uses owner +0x24 and world offset +0x30; +0x23 applies an optional warp
-        // (seen in game code: func_002C37E0 and func_002C36D0).
+        // (seen in game code: func_002C37E0 and func_002C36D0). The record is the console's bytes
+        // in a row.
         if (record.size() < 0x40 || record[0] != 62 || record[0x22] != 2 || record[0x23] != 0) {
             return 0;
         }
 
-        std::uint32_t owner = 0;
-        std::memcpy(&owner, record.data() + 0x24, sizeof(owner));
+        const auto owner = byte_order::read_little_endian<std::uint32_t>(record.data() + 0x24);
         // A complete moby must fit in the game's 32 MiB RAM, including its 0x100-byte record.
         if (owner > 0x01FFFF00u) {
             return 0;

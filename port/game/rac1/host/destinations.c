@@ -35,10 +35,10 @@ RAC1_SHIP_MENU_RESULT func_00222848(RAC1_SHIP_MENU_PARAMS) {
         indices = openrac_guest_static((count + (int)openrac_game_destination_count + 1) * 4);
         choices = openrac_guest_static((count + (int)openrac_game_destination_count + 1) * 4);
     }
-    memset(G(items), 0, (count + (int)openrac_game_destination_count + 1) * 12);
-    memset(G(indices), 0, (count + (int)openrac_game_destination_count + 1) * 4);
+    openrac_guest_fill(items, 0, (count + (int)openrac_game_destination_count + 1) * 12);
+    openrac_guest_fill(indices, 0, (count + (int)openrac_game_destination_count + 1) * 4);
     rows = 0;
-    memset(G(choices), 0xFF, (count + (int)openrac_game_destination_count + 1) * 4);
+    openrac_guest_fill(choices, 0xFF, (count + (int)openrac_game_destination_count + 1) * 4);
     for (int i = 0; i < count; ++i) {
         const int level = GREF(int, RAC1_ADDR(0x0013D618u) + 4u * i); /* gGalaxyList */
         if (level == 0) {
@@ -158,7 +158,9 @@ gaddr rac1_ship_destination_text(int id) {
     if (labels == 0) {
         labels = openrac_guest_static(openrac_game_destination_count * 128);
         for (unsigned i = 0; i < openrac_game_destination_count; ++i) {
-            snprintf((char*)G(labels + i * 128), 128, "%s", openrac_game_destinations[i].name);
+            char label[128];
+            snprintf(label, sizeof label, "%s", openrac_game_destinations[i].name);
+            openrac_guest_import(labels + i * 128, label, strlen(label) + 1);
         }
     }
     return labels + index * 128;

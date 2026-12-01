@@ -34,34 +34,55 @@ static unsigned append(
     return count + 1;
 }
 
-unsigned openrac_rac1_hero_attachments(
-    const uint8_t* ram, size_t size, uint32_t hero, uint32_t* addresses, unsigned capacity
+unsigned openrac_rac1_hero_attachment_list(
+    const openrac_rac1_hero_rig* rig, size_t size, uint32_t* addresses, unsigned capacity
 ) {
-    /* HeroAttachState ends its body pointer at 0x2084 (seen in game code: level_hero_attach.c). */
-    if (!ram || !addresses || !capacity || !hero || hero > size || size - hero < 0x2084) {
+    if (!rig || !addresses || !capacity) {
         return 0;
     }
 
-    unsigned count = append(addresses, 0, capacity, address_at(ram, hero + 0x2080), size);
+    unsigned count = append(addresses, 0, capacity, rig->body, size);
     /* Equipment without a live hero must not move the shadow projection to an unrelated object. */
     if (!count) {
         return 0;
     }
 
-    /* Seven 0x50-byte slots start at 0x1070; +0x3A marks detached equipment (seen in game code). */
-    for (unsigned slot = 0; slot < 7; ++slot) {
-        const size_t at = hero + 0x1070 + slot * 0x50;
+    for (unsigned slot = 0; slot < OPENRAC_RAC1_HERO_SLOTS; ++slot) {
         /* Thrown equipment resumes independent world casting until attached again. */
-        if (ram[at + 0x3A]) {
+        if (rig->detached[slot]) {
             continue;
         }
 
-        /* Primary, secondary and auxiliary are at +0x20, +0x24 and +0x2C (seen in game code). */
-        const unsigned offsets[] = {0x20, 0x24, 0x2C};
-        for (unsigned i = 0; i < 3; ++i) {
-            count = append(addresses, count, capacity, address_at(ram, at + offsets[i]), size);
+        for (unsigned i = 0; i < OPENRAC_RAC1_HERO_SLOT_MOBYS; ++i) {
+            count = append(addresses, count, capacity, rig->mobys[slot][i], size);
         }
     }
 
     return count;
+}
+
+unsigned openrac_rac1_hero_attachments(
+    const uint8_t* ram, size_t size, uint32_t hero, uint32_t* addresses, unsigned capacity
+) {
+    if (!ram || !addresses || !capacity || !hero || hero > size
+        || size - hero < OPENRAC_RAC1_HERO_STATE_SIZE) {
+        return 0;
+    }
+
+    static const unsigned mobys[OPENRAC_RAC1_HERO_SLOT_MOBYS] = {
+        OPENRAC_RAC1_HERO_SLOT_PRIMARY,
+        OPENRAC_RAC1_HERO_SLOT_SECONDARY,
+        OPENRAC_RAC1_HERO_SLOT_AUXILIARY
+    };
+    openrac_rac1_hero_rig rig;
+    rig.body = address_at(ram, hero + OPENRAC_RAC1_HERO_BODY);
+    for (unsigned slot = 0; slot < OPENRAC_RAC1_HERO_SLOTS; ++slot) {
+        const size_t at = hero + OPENRAC_RAC1_HERO_SLOT_FIRST + slot * OPENRAC_RAC1_HERO_SLOT_SIZE;
+        rig.detached[slot] = ram[at + OPENRAC_RAC1_HERO_SLOT_DETACHED];
+        for (unsigned i = 0; i < OPENRAC_RAC1_HERO_SLOT_MOBYS; ++i) {
+            rig.mobys[slot][i] = address_at(ram, at + mobys[i]);
+        }
+    }
+
+    return openrac_rac1_hero_attachment_list(&rig, size, addresses, capacity);
 }

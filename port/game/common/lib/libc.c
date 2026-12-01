@@ -2,66 +2,102 @@
  * Copyright (c) 2026 the OpenRAC contributors
  *
  * The C library's memory and string functions the game calls whose code is
- * still assembly in the decompilation (libraries.tsv): the host's own, on
- * game memory. */
+ * still assembly in the decompilation (libraries.tsv), on game memory a byte
+ * at a time (guest.h, GREF). */
 #include "openrac/game_host.h"
 #include "openrac/game_lib.h"
 
 /* memcmp */
 int openrac_lib_memcmp(gaddr a, gaddr b, unsigned int n) {
-    return memcmp(G(a), G(b), n);
+    for (unsigned int i = 0; i < n; i++) {
+        const int d = (int)GREF(unsigned char, a + i) - (int)GREF(unsigned char, b + i);
+        if (d != 0) {
+            return d;
+        }
+    }
+    return 0;
 }
 
 /* memcpy */
 gaddr openrac_lib_memcpy(gaddr dst, gaddr src, unsigned int n) {
-    memmove(G(dst), G(src), n);
+    openrac_guest_copy(dst, src, n);
     return dst;
 }
 
 /* memchr */
 gaddr openrac_lib_memchr(gaddr s, int c, unsigned int n) {
-    const unsigned char* host = (const unsigned char*)G(s);
-    const void* at = memchr(host, c & 0xFF, n);
-    return at == NULL ? 0 : s + (gaddr)((const unsigned char*)at - host);
+    for (unsigned int i = 0; i < n; i++) {
+        if (GREF(unsigned char, s + i) == (unsigned char)c) {
+            return s + i;
+        }
+    }
+    return 0;
 }
 
 /* memset */
 gaddr openrac_lib_memset(gaddr dst, int c, unsigned int n) {
-    memset(G(dst), c, n);
+    openrac_guest_fill(dst, c, n);
     return dst;
 }
 
 /* strchr */
 gaddr openrac_lib_strchr(gaddr s, int c) {
-    const char* host = (const char*)G(s);
-    const char* at = strchr(host, c);
-    return at == NULL ? 0 : s + (gaddr)(at - host);
+    for (;; s++) {
+        const char at = GREF(char, s);
+        if (at == (char)c) {
+            return s;
+        }
+        if (at == 0) {
+            return 0;
+        }
+    }
 }
 
 /* strcmp */
 int openrac_lib_strcmp(gaddr a, gaddr b) {
-    return strcmp((const char*)G(a), (const char*)G(b));
+    for (;; a++, b++) {
+        const unsigned char ca = GREF(unsigned char, a), cb = GREF(unsigned char, b);
+        if (ca != cb || ca == 0) {
+            return (int)ca - (int)cb;
+        }
+    }
 }
 
 /* strcpy */
 gaddr openrac_lib_strcpy(gaddr dst, gaddr src) {
-    memmove(G(dst), G(src), strlen((const char*)G(src)) + 1);
+    openrac_guest_copy(dst, src, openrac_guest_strlen(src) + 1);
     return dst;
 }
 
 /* strlen */
 int openrac_lib_strlen(gaddr s) {
-    return (int)strlen((const char*)G(s));
+    return (int)openrac_guest_strlen(s);
 }
 
 /* strncmp */
 int openrac_lib_strncmp(gaddr a, gaddr b, int n) {
-    return strncmp((const char*)G(a), (const char*)G(b), (size_t)n);
+    for (; n > 0; a++, b++, n--) {
+        const unsigned char ca = GREF(unsigned char, a), cb = GREF(unsigned char, b);
+        if (ca != cb || ca == 0) {
+            return (int)ca - (int)cb;
+        }
+    }
+    return 0;
 }
 
 /* strncpy */
 gaddr openrac_lib_strncpy(gaddr dst, gaddr src, int n) {
-    strncpy((char*)G(dst), (const char*)G(src), (size_t)n);
+    int i = 0;
+    for (; i < n; i++) {
+        const char c = GREF(char, src + (gaddr)i);
+        GREF(char, dst + (gaddr)i) = c;
+        if (c == 0) {
+            break;
+        }
+    }
+    for (; i < n; i++) {
+        GREF(char, dst + (gaddr)i) = 0;
+    }
     return dst;
 }
 

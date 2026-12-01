@@ -77,9 +77,22 @@ static void panel_animation(int slot, int seq, int last, float speed) {
 
 /* HeroAttachState is resident and uses the same slot layout in PAL and NTSC (level_hero_attach.c). */
 static unsigned hero_shadow_casters(gaddr* addresses, unsigned capacity) {
-    return openrac_rac1_hero_attachments(
-        openrac_guest_base, openrac_guest_ram_size, RAC1_ADDR(0x0013F450u), addresses, capacity
-    );
+    static const unsigned mobys[OPENRAC_RAC1_HERO_SLOT_MOBYS] = {
+        OPENRAC_RAC1_HERO_SLOT_PRIMARY,
+        OPENRAC_RAC1_HERO_SLOT_SECONDARY,
+        OPENRAC_RAC1_HERO_SLOT_AUXILIARY
+    };
+    const gaddr hero = RAC1_ADDR(0x0013F450u);
+    openrac_rac1_hero_rig rig;
+    rig.body = GREF(gaddr, hero + OPENRAC_RAC1_HERO_BODY);
+    for (unsigned slot = 0; slot < OPENRAC_RAC1_HERO_SLOTS; ++slot) {
+        const gaddr at = hero + OPENRAC_RAC1_HERO_SLOT_FIRST + slot * OPENRAC_RAC1_HERO_SLOT_SIZE;
+        rig.detached[slot] = GREF(uint8_t, at + OPENRAC_RAC1_HERO_SLOT_DETACHED);
+        for (unsigned i = 0; i < OPENRAC_RAC1_HERO_SLOT_MOBYS; ++i) {
+            rig.mobys[slot][i] = GREF(gaddr, at + mobys[i]);
+        }
+    }
+    return openrac_rac1_hero_attachment_list(&rig, openrac_guest_ram_size, addresses, capacity);
 }
 
 _Static_assert(

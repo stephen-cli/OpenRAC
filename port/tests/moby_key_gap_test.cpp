@@ -8,9 +8,9 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <vector>
 
+#include "common/guest_memory.h"
 #include "scene/moby_pose.h"
 #include "tests/check.h"
 
@@ -23,7 +23,7 @@ constexpr std::int16_t kOne = 0x7FFF;
 
 template <typename T>
 void put(std::vector<std::uint8_t>& ram, std::uint32_t at, T value) {
-    std::memcpy(ram.data() + at, &value, sizeof value);
+    openrac::guest_memory::write(ram, at, value);
 }
 
 // A frame of two joints, their quaternions `q`, and a translation of joint 0 by `x` when `moved`.
@@ -56,7 +56,7 @@ void frame(
 
 int main() {
     std::vector<std::uint8_t> ram(0x4000, 0);
-    ram[kClass + 0x08] = 2;
+    put<std::uint8_t>(ram, kClass + 0x08, 2);
     put<std::uint32_t>(ram, kClass + 0x18, kRest);  // rest translations: joint 0 at x 4
     put<float>(ram, kRest, 4.0f);
     const std::array<std::int16_t, 4> rest{0, 0, 0, kOne};

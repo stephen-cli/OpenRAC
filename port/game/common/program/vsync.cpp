@@ -105,7 +105,7 @@ void crash_test() {
     const std::string k = kind;
 
     if (k == "segv") {
-        *static_cast<volatile std::uint32_t*>(G(0x0F000000u)) = 1;
+        GREF(volatile std::uint32_t, 0x0F000000u) = 1;
     } else if (k == "host") {
         *reinterpret_cast<volatile std::uint32_t*>(static_cast<std::uintptr_t>(16)) = 1;
     } else if (k == "abort") {
@@ -434,19 +434,18 @@ int vsync() {
                 // h: a hash of COUNT words (no limit) from ADDRESS, to see where two runs'
                 // memory first differs without logging it: 64-bit lanes, xor and multiply.
                 std::uint64_t hash = 0xcbf29ce484222325ull;
-                const auto* lane = static_cast<const std::uint8_t*>(G(static_cast<gaddr>(address)));
+                gaddr lane = static_cast<gaddr>(address);
                 unsigned long n = count;
 
                 for (; n >= 2; n -= 2, lane += 8) {
-                    std::uint64_t v;
-                    std::memcpy(&v, lane, 8);
+                    const std::uint64_t v = openrac_guest_u32(lane)
+                                            | std::uint64_t{openrac_guest_u32(lane + 4)} << 32;
                     hash = (hash ^ v) * 0x100000001b3ull;
                     hash ^= hash >> 29;
                 }
 
                 if (n != 0) {
-                    std::uint32_t v;
-                    std::memcpy(&v, lane, 4);
+                    const std::uint32_t v = openrac_guest_u32(lane);
                     hash = (hash ^ v) * 0x100000001b3ull;
                 }
 

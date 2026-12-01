@@ -8,11 +8,11 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <optional>
 #include <span>
 #include <vector>
 
+#include "common/guest_memory.h"
 #include "game/common/frontend/sleeping_mobys.h"
 #include "tests/check.h"
 
@@ -31,33 +31,37 @@ const std::array<float, 3> kEye{0.0f, 0.0f, 0.0f};
 std::optional<openrac::scene::KeyGap> fake_gap(
     std::span<const std::uint8_t> ram, std::uint32_t, std::uint32_t a, std::uint32_t b
 ) {
-    float ta = 0.0f, tb = 0.0f;
-    std::memcpy(&ta, ram.data() + a + 4, 4);
-    std::memcpy(&tb, ram.data() + b + 4, 4);
+    const float ta = openrac::guest_memory::read<float>(ram, a + 4);
+    const float tb = openrac::guest_memory::read<float>(ram, b + 4);
     return openrac::scene::KeyGap{std::fabs(ta - tb), 0.0f};
 }
 
 template <typename T>
 void put(std::vector<std::uint8_t>& ram, std::uint32_t at, T value) {
-    std::memcpy(ram.data() + at, &value, sizeof value);
+    openrac::guest_memory::write(ram, at, value);
 }
 
 template <typename T>
 T get(const std::vector<std::uint8_t>& ram, std::uint32_t at) {
-    T value{};
-    std::memcpy(&value, ram.data() + at, sizeof value);
-    return value;
+    return openrac::guest_memory::read<T>(ram, at);
+}
+
+// The 0x100 bytes of the moby at `m`.
+std::array<std::uint8_t, 0x100> record(const std::vector<std::uint8_t>& ram, std::uint32_t m) {
+    std::array<std::uint8_t, 0x100> bytes;
+    openrac::guest_memory::read_bytes(bytes.data(), ram, m, bytes.size());
+    return bytes;
 }
 
 // A moby of the class at `x` (game units), range 10, not drawn, in no group, on frame 0 of seq 0.
 void place(std::vector<std::uint8_t>& ram, std::uint32_t m, float x) {
     put<float>(ram, m + 0x10, x);
-    ram[m + 0x21] = 0xFF;
+    put<std::uint8_t>(ram, m + 0x21, 0xFF);
     put<std::uint32_t>(ram, m + 0x24, kClass);
-    ram[m + 0x30] = 10;
-    ram[m + 0x31] = 0;
+    put<std::uint8_t>(ram, m + 0x30, 10);
+    put<std::uint8_t>(ram, m + 0x31, 0);
     put<std::uint16_t>(ram, m + 0x34, 0);
-    ram[m + kFields + 1] = 1;
+    put<std::uint8_t>(ram, m + kFields + 1, 1);
     put<float>(ram, m + kFields + 8, 1.0f);    // speed
     put<float>(ram, m + kFields + 0xC, 0.5f);  // frame rate: two ticks a frame
     put<std::uint32_t>(ram, m + kFields + 0x18, kFrames[0]);
@@ -66,9 +70,9 @@ void place(std::vector<std::uint8_t>& ram, std::uint32_t m, float x) {
 
 std::vector<std::uint8_t> level() {
     std::vector<std::uint8_t> ram(0x10000, 0);
-    ram[kClass + 0x0C] = 1;
+    put<std::uint8_t>(ram, kClass + 0x0C, 1);
     put<std::uint32_t>(ram, kClass + 0x48, kSeq);
-    ram[kSeq + 0x10] = 4;
+    put<std::uint8_t>(ram, kSeq + 0x10, 4);
     put<float>(ram, kSeq + 0x18, 0.5f);  // the sequence's rate
     // A loop: turns 0, 1, 2, 1, and back to 0.
     constexpr float kTurns[4] = {0.0f, 1.0f, 2.0f, 1.0f};
@@ -79,12 +83,12 @@ std::vector<std::uint8_t> level() {
     }
     place(ram, kAsleep, 100.0f);
     place(ram, kAwake, 0.0f);
-    ram[kAwake + 0x31] = 1;
+    put<std::uint8_t>(ram, kAwake + 0x31, 1);
     place(ram, kGrouped, 200.0f);
-    ram[kGrouped + 0x21] = 3;
+    put<std::uint8_t>(ram, kGrouped + 0x21, 3);
     place(ram, kGroupDrawn, 300.0f);
-    ram[kGroupDrawn + 0x21] = 3;
-    ram[kGroupDrawn + 0x31] = 1;
+    put<std::uint8_t>(ram, kGroupDrawn + 0x21, 3);
+    put<std::uint8_t>(ram, kGroupDrawn + 0x31, 1);
     return ram;
 }
 
@@ -101,12 +105,12 @@ int main() {
     // The game's own test: drawn, range 255, or the eye within range.
     {
         auto ram = level();
-        CHECK(!SleepingMobys::runs_itself(ram.data() + kAsleep, kEye));
-        CHECK(SleepingMobys::runs_itself(ram.data() + kAwake, kEye));
-        ram[kAsleep + 0x30] = 0xFF;
-        CHECK(SleepingMobys::runs_itself(ram.data() + kAsleep, kEye));
-        ram[kAsleep + 0x30] = 10;
-        CHECK(SleepingMobys::runs_itself(ram.data() + kAsleep, {95.0f, 0.0f, 0.0f}));
+        CHECK(!SleepingMobys::runs_itself(ram, kAsleep, kEye));
+        CHECK(SleepingMobys::runs_itself(ram, kAwake, kEye));
+        put<std::uint8_t>(ram, kAsleep + 0x30, 0xFF);
+        CHECK(SleepingMobys::runs_itself(ram, kAsleep, kEye));
+        put<std::uint8_t>(ram, kAsleep + 0x30, 10);
+        CHECK(SleepingMobys::runs_itself(ram, kAsleep, {95.0f, 0.0f, 0.0f}));
     }
 
     // A sleeping moby loops its sequence at its own speed; the game's memory is never written.
@@ -131,7 +135,7 @@ int main() {
         }
         k = sleeping.keys(ram, kAsleep);
         CHECK(k && k->a == kFrames[3] && k->b == kFrames[0] && !k->plain);
-        CHECK(std::memcmp(ram.data() + kAsleep, before.data() + kAsleep, 0x100) == 0);
+        CHECK(record(ram, kAsleep) == record(before, kAsleep));
 
         // The awake moby is the game's own, and so is a sleeping one's group mate woken by another.
         CHECK(!sleeping.keys(ram, kAwake));
@@ -157,8 +161,8 @@ int main() {
         auto ram = level();
         put<std::uint16_t>(ram, kAsleep + 0x34, 0x2);
         put<std::uint16_t>(ram, kGrouped + 0x34, 0x40);
-        ram[kGroupDrawn + 0x31] = 0;
-        ram[kGroupDrawn + kFields + 3] = 1;
+        put<std::uint8_t>(ram, kGroupDrawn + 0x31, 0);
+        put<std::uint8_t>(ram, kGroupDrawn + kFields + 3, 1);
         SleepingMobys sleeping(fake_gap);
         sleeping.tick(ram, mobys, kEye, kFields, true);
         run_awake(ram);
@@ -176,7 +180,7 @@ int main() {
         CHECK(!other.keys(still, kAsleep));
 
         auto single = level();
-        single[kSeq + 0x10] = 1;
+        put<std::uint8_t>(single, kSeq + 0x10, 1);
         SleepingMobys one(fake_gap);
         one.tick(single, mobys, kEye, kFields, true);
         run_awake(single);
@@ -204,7 +208,7 @@ int main() {
         CHECK(sleeping.keys(ram, kAsleep).has_value());
 
         auto two = level();
-        two[kSeq + 0x10] = 2;
+        put<std::uint8_t>(two, kSeq + 0x10, 2);
         SleepingMobys swing(fake_gap);
         swing.tick(two, mobys, kEye, kFields, true);
         run_awake(two);

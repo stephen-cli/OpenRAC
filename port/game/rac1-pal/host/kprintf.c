@@ -17,10 +17,12 @@
 /* kprintf: the format and its arguments, through the print hook of the moment. */
 void func_0011A690(gaddr format, ...) {
     char out[1024];
+    char text[1024];
     va_list args;
 
+    openrac_guest_text(format, text, sizeof text);
     va_start(args, format);
-    openrac_guest_vformat(out, sizeof(out), (const char*)G(format), args);
+    openrac_guest_vformat(out, sizeof(out), text, args);
     va_end(args);
     fprintf(stderr, "[game] %s", out);
 }
@@ -29,11 +31,13 @@ void func_0011A690(gaddr format, ...) {
  * call; the count the print core wrote. */
 int func_0011A6C8(gaddr format, ...) {
     char out[1024];
+    char text[1024];
     int n;
     va_list args;
 
+    openrac_guest_text(format, text, sizeof text);
     va_start(args, format);
-    n = openrac_guest_vformat(out, sizeof(out), (const char*)G(format), args);
+    n = openrac_guest_vformat(out, sizeof(out), text, args);
     va_end(args);
     fprintf(stderr, "[game] %s", out);
     return n;

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 the OpenRAC contributors
-#include <cstring>
 #include <limits>
 #include <vector>
 
+#include "common/guest_memory.h"
 #include "game/common/profile.h"
 #include "game/rac1/game_state.h"
 #include "scene/level.h"
@@ -12,7 +12,7 @@
 namespace {
 template <class T>
 void put(std::vector<std::uint8_t>& ram, std::uint32_t address, T value) {
-    std::memcpy(ram.data() + address, &value, sizeof(value));
+    openrac::guest_memory::write(ram, address, value);
 }
 
 void test_focus(const openrac::game::rac1::GameAddresses& addresses) {

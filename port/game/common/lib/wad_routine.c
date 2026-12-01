@@ -25,10 +25,10 @@ static const char kMagic[] = "WAD";
 static const size_t kSizeOffset = 3;
 static const uint32_t kHeaderBytes = 16u;
 
-/* Decodes the WAD stream at `source` into at most `capacity` bytes at
- * `destination` and returns how many it wrote; 0 for a malformed stream or
- * one whose output does not fit (wad.cpp). */
-uint32_t openrac_lib_wad_decompress(const uint8_t* source, uint8_t* destination, uint32_t capacity);
+/* Decodes the WAD stream of game memory at `source` into at most `capacity`
+ * bytes at `destination` and returns how many it wrote; 0 for a malformed
+ * stream or one whose output does not fit (wad.cpp). */
+uint32_t openrac_lib_wad_decompress(gaddr source, gaddr destination, uint32_t capacity);
 
 /* Ends the program with the crash message "<game> WAD <problem>". */
 static _Noreturn void crash(const char* game, const char* problem) {
@@ -48,9 +48,9 @@ int openrac_wad_routine(int source, int destination, const char* game) {
         crash(game, "buffer lies outside game RAM");
     }
 
-    const uint8_t* data = (const uint8_t*)G(from);
-    uint32_t compressed;
-    memcpy(&compressed, data + kSizeOffset, sizeof compressed);
+    uint8_t data[sizeof kMagic - 1];
+    openrac_guest_export(data, from, sizeof data);
+    const uint32_t compressed = openrac_guest_u32(from + (gaddr)kSizeOffset);
 
     /* The retail routine traps on a bad header; a size past RAM's end cannot be read. */
     if (memcmp(data, kMagic, sizeof kMagic - 1) != 0 || compressed < kHeaderBytes
@@ -58,7 +58,7 @@ int openrac_wad_routine(int source, int destination, const char* game) {
         crash(game, "header or compressed size is invalid");
     }
 
-    const uint32_t made = openrac_lib_wad_decompress(data, G(to), openrac_guest_ram_size - to);
+    const uint32_t made = openrac_lib_wad_decompress(from, to, openrac_guest_ram_size - to);
 
     /* The stream's packets did not decode, or would not fit in RAM after `to`. */
     if (made == 0) {

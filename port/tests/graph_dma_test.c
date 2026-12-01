@@ -31,16 +31,22 @@ static void *test_guest(gaddr address) {
 #define G(address) test_guest((gaddr)(address))
 #include "../game/common/lib/graph.c"
 
-/* The registers are game memory, in the console's order. */
-static uint32_t word(const uint8_t *bank, gaddr address) {
-    uint32_t value;
-    memcpy(&value, bank + address - FIRST_CHANNEL, sizeof value);
-    return openrac_le32(value);
+/* What guest.h's own copies of game memory are based on (the image transfers' records, which
+ * nothing here exercises): the registers are reached through G above alone. */
+uint8_t *openrac_guest_base;
+
+/* The registers are game memory: where a bank of them has the word of a register, as GREF has it
+ * in the registers themselves. */
+static uint32_t *word_at(uint8_t *bank, gaddr address) {
+    return (uint32_t *)(bank + ((uint8_t *)&GREF(uint32_t, address) - registers));
+}
+
+static uint32_t word(uint8_t *bank, gaddr address) {
+    return *word_at(bank, address);
 }
 
 static void set_word(uint8_t *bank, gaddr address, uint32_t value) {
-    const uint32_t stored = openrac_le32(value);
-    memcpy(bank + address - FIRST_CHANNEL, &stored, sizeof stored);
+    *word_at(bank, address) = value;
 }
 
 void openrac_game_dma_send(gaddr channel, gaddr tag) {

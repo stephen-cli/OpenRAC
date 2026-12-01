@@ -817,9 +817,9 @@ static void pose_into(gaddr m, int count, gaddr dest) {
         count = JOINT_MAX;
     }
     const gaddr spr = 0x70000000u;
-    memcpy(kept, G(spr), (size_t)count * 0x40);
+    openrac_guest_export(kept, spr, (size_t)count * 0x40);
     func_L00_00254218(m, count, (int)dest);
-    memcpy(G(spr), kept, (size_t)count * 0x40);
+    openrac_guest_import(spr, kept, (size_t)count * 0x40);
 }
 
 /* The moby's joints for a query that tests `count` of them (none: the buffer stays the last one's).
@@ -1612,7 +1612,7 @@ static void hit_record(const Ctx* x, gaddr moby, gaddr tmpl, V3 point, int32_t i
     S8(moby + 0xA4) = (int8_t)i;
     const gaddr r = x->hits + (i & 0x3F) * 64; /* the kernel does not mask the index it stores at */
     vstw(r, point, 0);
-    memmove(G(r + 0x10), G(tmpl), 0x24);
+    openrac_guest_copy(r + 0x10, tmpl, 0x24);
     U32(r + 0x34) = moby;
     S32(r + 0x38) = index;
     note_hit(moby);
@@ -2429,7 +2429,7 @@ static int host_sphere_mobys(float a0, gaddr a1, int a2, gaddr a3, gaddr a4) {
                 F32(rec + 8) = 0.0f;
                 F32(rec + 0xC) = 1.0f;
                 S32(rec + 0x38) = 0;
-                memmove(G(rec + 0x10), G(a4), 0x24);
+                openrac_guest_copy(rec + 0x10, a4, 0x24);
                 U32(rec + 0x34) = m;
                 S8(m + 0xA4) = (int8_t)i;
                 U32(out + 0x14) = (i + 1) & 0x3F;

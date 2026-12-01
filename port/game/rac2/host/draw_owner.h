@@ -31,9 +31,8 @@ static inline gaddr rac2_effect_attachment(gaddr owner) {
         return 0;
     }
 
-    uint16_t class_id;
     /* Non-moby callback arguments need not be aligned for a 16-bit load. */
-    memcpy(&class_id, G(owner + 0xAAu), sizeof(class_id));
+    const uint16_t class_id = openrac_guest_u16(owner + 0xAAu);
 
     /* Only nanotech balls emit the matching body and outline (seen in game code: func_003146C0). */
     if (class_id != 806) {

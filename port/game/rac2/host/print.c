@@ -18,10 +18,12 @@
 /* printf: to the log. */
 void func_00115D48(gaddr format, ...) {
     char out[1024];
+    char text[1024];
     va_list args;
 
+    openrac_guest_text(format, text, sizeof text);
     va_start(args, format);
-    openrac_guest_vformat(out, sizeof(out), (const char*)G(format), args);
+    openrac_guest_vformat(out, sizeof(out), text, args);
     va_end(args);
     fprintf(stderr, "[game] %s", out);
 }
@@ -29,23 +31,27 @@ void func_00115D48(gaddr format, ...) {
 /* sprintf: the text is written into game memory at BUFFER. */
 int func_00115DA8(gaddr buffer, gaddr format, ...) {
     char out[1024];
+    char text[1024];
     int n;
     va_list args;
 
+    openrac_guest_text(format, text, sizeof text);
     va_start(args, format);
-    n = openrac_guest_vformat(out, sizeof(out), (const char*)G(format), args);
+    n = openrac_guest_vformat(out, sizeof(out), text, args);
     va_end(args);
-    memcpy(G(buffer), out, (size_t)n + 1);
+    openrac_guest_import(buffer, out, (size_t)n + 1);
     return n;
 }
 
 /* kprintf: the kernel library's debug print. */
 void func_0011C7E8(gaddr format, ...) {
     char out[1024];
+    char text[1024];
     va_list args;
 
+    openrac_guest_text(format, text, sizeof text);
     va_start(args, format);
-    openrac_guest_vformat(out, sizeof(out), (const char*)G(format), args);
+    openrac_guest_vformat(out, sizeof(out), text, args);
     va_end(args);
     fprintf(stderr, "[game] %s", out);
 }
@@ -53,11 +59,13 @@ void func_0011C7E8(gaddr format, ...) {
 /* scePrintf: the same through the debugger's console; the count written. */
 int func_0011C820(gaddr format, ...) {
     char out[1024];
+    char text[1024];
     int n;
     va_list args;
 
+    openrac_guest_text(format, text, sizeof text);
     va_start(args, format);
-    n = openrac_guest_vformat(out, sizeof(out), (const char*)G(format), args);
+    n = openrac_guest_vformat(out, sizeof(out), text, args);
     va_end(args);
     fprintf(stderr, "[game] %s", out);
     return n;

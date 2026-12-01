@@ -4,6 +4,9 @@
  * Going Commando: which program is loaded (libraries.tsv, port = wrap; rac1's is rac1/host/boot.c).
  * main (0x00131D98) runs a program's loop, then ParseBin installs the next program over the
  * executable and returns its entry, and the loop goes round. */
+#include <stdint.h>
+#include <stdlib.h>
+
 #include "openrac/game_host.h"
 #include "openrac/guest.h"
 #include "rac2.h"
@@ -44,9 +47,15 @@ gaddr func_00131CB8(void) {
     static int relocation_set;
     if (!relocation_set) {
         relocation_set = 1;
-        openrac_guest_set_relocation(
-            RELOCATE_LOW, RELOCATE_HIGH, GP, (const uint8_t*)G(EXE_BASE), EXE_BASE, EXE_SIZE
-        );
+        /* The runtime keeps its own copy of the code, which it reads as the console's bytes. */
+        uint8_t* code = malloc(EXE_SIZE);
+        if (code != NULL) {
+            openrac_guest_export(code, EXE_BASE, EXE_SIZE);
+            openrac_guest_set_relocation(
+                RELOCATE_LOW, RELOCATE_HIGH, GP, code, EXE_BASE, EXE_SIZE
+            );
+            free(code);
+        }
         openrac_guest_set_level_range(RELOCATE_LOW, RELOCATE_HIGH);
     }
     const gaddr entry = func_00131CB8__game();

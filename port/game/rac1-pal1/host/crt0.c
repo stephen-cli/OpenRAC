@@ -30,7 +30,7 @@
 void func_0012D728(void) {
     gaddr p = CRT0_BSS_START;
     for (;;) {
-        memset(G(p), 0, 16);
+        openrac_guest_fill(p, 0, 16);
         if (!(p < CRT0_BSS_END)) {
             break;
         }

@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "check.h"
+#include "common/guest_memory.h"
 #include "common/json.h"
 #include "enhanced/viewer/scene_lighting.h"
 #include "game/rac1/game_state.h"
@@ -1205,7 +1206,7 @@ void background_colour() {
     std::vector<std::uint8_t> ram(32u * 1024 * 1024);
     const auto& a = game::rac1::kRac1PalLevels[1];
     const auto word = [&](std::uint32_t at, std::uint32_t v) {
-        std::memcpy(ram.data() + at, &v, sizeof(v));
+        guest_memory::write(ram, at, v);
     };
     word(a.view_context + 0x230, 105);
     word(a.view_context + 0x23C, 100);
@@ -1231,9 +1232,11 @@ void moby_world_sphere() {
     std::vector<std::uint8_t> ram(0x200);
     constexpr unsigned address = 0x100;
     const float scale = 2;
-    std::memcpy(ram.data() + address + 0x2c, &scale, sizeof(scale));
+    guest_memory::write(ram, address + 0x2c, scale);
     const auto set = [&](std::array<float, 4> sphere) {
-        std::memcpy(ram.data() + address, sphere.data(), sizeof(sphere));
+        for (unsigned i = 0; i < 4; ++i) {
+            guest_memory::write(ram, address + 4 * i, sphere[i]);
+        }
         return game::rac1::read_live_moby(ram, address);
     };
     auto live = set({10240, -20480, 30720, 4096});

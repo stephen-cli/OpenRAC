@@ -48,10 +48,16 @@ static void moby(gaddr m, gaddr parts, unsigned char used, unsigned char flag) {
     GREF(unsigned char, parts + 0x6) = flag;
 }
 
+/* Whether the bottom of game memory, where a null moby's fields would be, is as it was filled. */
+static int low_untouched(void) {
+    unsigned char low[0x200], filled[sizeof low];
+    openrac_guest_export(low, 0, sizeof low);
+    memset(filled, 0xEE, sizeof filled);
+    return memcmp(low, filled, sizeof low) == 0;
+}
+
 int main(void) {
-    unsigned char low[0x200];
-    memset(ram, 0xEE, sizeof low);
-    memcpy(low, ram, sizeof low);
+    openrac_guest_fill(0, 0xEE, 0x200);
 
     GREF(unsigned short, REC + 0x0) = 0x1234;
     GREF(int, REC + 0x4) = 0x10;
@@ -73,7 +79,7 @@ int main(void) {
     func_00204FC0(0);
     CHECK(creates == 2 && warnings == 1);
     CHECK(strcmp(warning, "scene actor skipped: moby pool full (class 1290)") == 0);
-    CHECK(memcmp(low, ram, sizeof low) == 0); /* nothing written through the null moby */
+    CHECK(low_untouched()); /* nothing written through the null moby */
     CHECK(GREF(gaddr, STATE + 0x178) == MOBY_A && GREF(gaddr, STATE + 0x17C) == 0);
     CHECK(GREF(unsigned short, STATE + 0x40) == 0x1234 && GREF(unsigned short, STATE + 0x46) == 0x55AA);
     CHECK(GREF(short, STATE + 0x44) == 2 && GREF(int, STATE + 0x54) == REC + 0x40 && GREF(int, STATE + 0x4C) == 0);
@@ -96,7 +102,7 @@ int main(void) {
     CHECK(GREF(unsigned char, PARTS_B + 0xC) == 1 && GREF(unsigned char, MOBY_B + 0x52) == 0);
     CHECK(GREF(unsigned char, MOBY_B + 0x73) == 0 && GREF(int, MOBY_B + 0x78) == REC + 0x400);
     CHECK(GREF(int, PARTS_B + 0x48) == REC + 0x210);
-    CHECK(memcmp(low, ram, sizeof low) == 0);
+    CHECK(low_untouched());
 
     /* Flight update: an empty slot is hidden, then restored. */
     const gaddr slots = STATE + 0x178;
@@ -173,6 +179,6 @@ int main(void) {
         GREF(short, STATE + 0x44) == 2 && GREF(gaddr, slots) == MOBY_A
         && GREF(gaddr, slots + 4) == 0
     );
-    CHECK(memcmp(low, ram, sizeof low) == 0);
+    CHECK(low_untouched());
     return 0;
 }

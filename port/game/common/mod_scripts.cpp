@@ -228,41 +228,30 @@ void check_address(lua_State* L, std::uint64_t address, std::size_t size) {
 
 void push_memory(lua_State* L, std::uint8_t kind, std::uint32_t address) {
     check_address(L, address, kind_size(kind));
-    const std::uint8_t* p = openrac_guest_base + address;
+    // A script's address need not be aligned.
     switch (kind) {
         case OPENRAC_SV_U8:
-            lua_pushnumber(L, *p);
+            lua_pushnumber(L, GREF(std::uint8_t, address));
             break;
         case OPENRAC_SV_I8:
-            lua_pushnumber(L, static_cast<std::int8_t>(*p));
+            lua_pushnumber(L, GREF(std::int8_t, address));
             break;
-        case OPENRAC_SV_U16: {
-            std::uint16_t v;
-            std::memcpy(&v, p, 2);
-            lua_pushnumber(L, v);
+        case OPENRAC_SV_U16:
+            lua_pushnumber(L, openrac_guest_u16(address));
             break;
-        }
-        case OPENRAC_SV_I16: {
-            std::int16_t v;
-            std::memcpy(&v, p, 2);
-            lua_pushnumber(L, v);
+        case OPENRAC_SV_I16:
+            lua_pushnumber(L, static_cast<std::int16_t>(openrac_guest_u16(address)));
             break;
-        }
-        case OPENRAC_SV_U32: {
-            std::uint32_t v;
-            std::memcpy(&v, p, 4);
-            lua_pushnumber(L, v);
+        case OPENRAC_SV_U32:
+            lua_pushnumber(L, openrac_guest_u32(address));
             break;
-        }
-        case OPENRAC_SV_I32: {
-            std::int32_t v;
-            std::memcpy(&v, p, 4);
-            lua_pushnumber(L, v);
+        case OPENRAC_SV_I32:
+            lua_pushnumber(L, static_cast<std::int32_t>(openrac_guest_u32(address)));
             break;
-        }
         default: {
+            const std::uint32_t word = openrac_guest_u32(address);
             float v;
-            std::memcpy(&v, p, 4);
+            std::memcpy(&v, &word, 4);
             lua_pushnumber(L, v);
             break;
         }
@@ -271,15 +260,27 @@ void push_memory(lua_State* L, std::uint8_t kind, std::uint32_t address) {
 
 void write_memory(lua_State* L, std::uint8_t kind, std::uint32_t address, double value) {
     check_address(L, address, kind_size(kind));
-    std::uint8_t* p = openrac_guest_base + address;
     if (kind == OPENRAC_SV_F32) {
         const float v = static_cast<float>(value);
-        std::memcpy(p, &v, 4);
+        std::uint32_t word;
+        std::memcpy(&word, &v, 4);
+        openrac_guest_set_u32(address, word);
         return;
     }
     const auto n = static_cast<std::int64_t>(value);
     const auto u = static_cast<std::uint32_t>(n);
-    std::memcpy(p, &u, kind_size(kind));  // little-endian, as the console and every host of the port
+    // The number's low bytes, as many as the kind has.
+    switch (kind_size(kind)) {
+        case 1:
+            GREF(std::uint8_t, address) = static_cast<std::uint8_t>(u);
+            break;
+        case 2:
+            openrac_guest_set_u16(address, static_cast<std::uint16_t>(u));
+            break;
+        default:
+            openrac_guest_set_u32(address, u);
+            break;
+    }
 }
 
 // ---- openrac.fields and openrac.pvars ----
@@ -416,8 +417,7 @@ int api_pvars(lua_State* L) {
     lua_pop(L, 1);
     for (int i = 0; i < m->class_count; ++i) {
         if (m->classes[i].number == number) {
-            std::uint32_t base;
-            std::memcpy(&base, openrac_guest_base + moby + m->pvars_offset, 4);
+            const std::uint32_t base = openrac_guest_u32(moby + m->pvars_offset);
             auto* p = static_cast<Pvars*>(lua_newuserdata(L, sizeof(Pvars)));
             *p = {&m->classes[i], base};
             luaL_getmetatable(L, "openrac.pvars");

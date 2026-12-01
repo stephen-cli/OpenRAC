@@ -247,6 +247,160 @@ double milliseconds_now() {
         .count();
 }
 
+// A measurement, not a check: what the processor takes to read and write the game's memory in
+// the console's order (little-endian, runtime/include/openrac/guest.h) against the host's own.
+#define KERNEL __attribute__((noinline, optimize("no-tree-vectorize")))
+constexpr int kGuestCount = 4096;  // 16 KB: in the first-level cache
+constexpr int kGuestRounds = 1000;
+std::uintptr_t g_fold[256];
+
+inline std::uint32_t swapped_u32(const void* at) {
+    std::uint32_t word = 0;
+    __builtin_memcpy(&word, at, 4);
+    return __builtin_bswap32(word);
+}
+
+inline float swapped_float(const void* at) {
+    const std::uint32_t word = swapped_u32(at);
+    float value = 0;
+    __builtin_memcpy(&value, &word, 4);
+    return value;
+}
+
+inline void put_swapped_float(void* at, float value) {
+    std::uint32_t word = 0;
+    __builtin_memcpy(&word, &value, 4);
+    word = __builtin_bswap32(word);
+    __builtin_memcpy(at, &word, 4);
+}
+
+KERNEL float float_sum_native(const float* p) {
+    float sum = 0;
+    for (int i = 0; i < kGuestCount; ++i) {
+        sum += p[i];
+    }
+    return sum;
+}
+
+KERNEL float float_sum_swapped(const float* p) {
+    float sum = 0;
+    for (int i = 0; i < kGuestCount; ++i) {
+        sum += swapped_float(p + i);
+    }
+    return sum;
+}
+
+KERNEL std::uint32_t int_sum_native(const std::uint32_t* p) {
+    std::uint32_t sum = 0;
+    for (int i = 0; i < kGuestCount; ++i) {
+        sum += p[i];
+    }
+    return sum;
+}
+
+KERNEL std::uint32_t int_sum_swapped(const std::uint32_t* p) {
+    std::uint32_t sum = 0;
+    for (int i = 0; i < kGuestCount; ++i) {
+        sum += swapped_u32(p + i);
+    }
+    return sum;
+}
+
+// As G() with the packed memory: the address's fold looked up for each read.
+KERNEL std::uint32_t int_sum_folded(std::uint32_t address) {
+    std::uint32_t sum = 0;
+    for (int i = 0; i < kGuestCount; ++i) {
+        const std::uint32_t a = address + static_cast<std::uint32_t>(i) * 4;
+        sum += swapped_u32(reinterpret_cast<const void*>(g_fold[a >> 24] + a));
+    }
+    return sum;
+}
+
+KERNEL void float_fill_native(float* p, float step) {
+    float value = 0;
+    for (int i = 0; i < kGuestCount; ++i) {
+        p[i] = value;
+        value += step;
+    }
+}
+
+KERNEL void float_fill_swapped(float* p, float step) {
+    float value = 0;
+    for (int i = 0; i < kGuestCount; ++i) {
+        put_swapped_float(p + i, value);
+        value += step;
+    }
+}
+
+KERNEL void matrices_native(float* out, const float* a, const float* b) {
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            float sum = 0;
+            for (int k = 0; k < 4; ++k) {
+                sum += a[r * 4 + k] * b[k * 4 + c];
+            }
+            out[r * 4 + c] = sum;
+        }
+    }
+}
+
+KERNEL void matrices_swapped(float* out, const float* a, const float* b) {
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            float sum = 0;
+            for (int k = 0; k < 4; ++k) {
+                sum += swapped_float(a + r * 4 + k) * swapped_float(b + k * 4 + c);
+            }
+            put_swapped_float(out + r * 4 + c, sum);
+        }
+    }
+}
+
+void guest_order_benchmark() {
+    static float floats[kGuestCount];
+    static std::uint32_t words[kGuestCount];
+    for (int i = 0; i < kGuestCount; ++i) {
+        put_swapped_float(floats + i, 0.0f);
+        words[i] = static_cast<std::uint32_t>(i);
+    }
+    for (auto& fold : g_fold) {
+        fold = reinterpret_cast<std::uintptr_t>(words) - 0x01000000u;
+    }
+    volatile float sink_f = 0;
+    volatile std::uint32_t sink_i = 0;
+    const double each = 1.0e6 / (static_cast<double>(kGuestCount) * kGuestRounds);  // ms to ns
+    const auto timed = [&](const char* what, auto&& kernel) {
+        const double began = milliseconds_now();
+        for (int round = 0; round < kGuestRounds; ++round) {
+            kernel();
+        }
+        say("guest order: %s: %.2f ns each\n", what, (milliseconds_now() - began) * each);
+    };
+    timed("a float read, the host's order", [&] { sink_f = float_sum_native(floats); });
+    timed("a float read, swapped", [&] { sink_f = float_sum_swapped(floats); });
+    timed("an integer read, the host's order", [&] { sink_i = int_sum_native(words); });
+    timed("an integer read, swapped", [&] { sink_i = int_sum_swapped(words); });
+    timed("an integer read, swapped, its fold looked up", [&] {
+        sink_i = int_sum_folded(0x01000000u);
+    });
+    timed("a float written, the host's order", [&] { float_fill_native(floats, 0.0f); });
+    timed("a float written, swapped", [&] { float_fill_swapped(floats, 0.0f); });
+    static float a[16], b[16], out[16];
+    const double began_native = milliseconds_now();
+    for (int i = 0; i < 1000000; ++i) {
+        matrices_native(out, a, b);
+    }
+    const double native = milliseconds_now() - began_native;
+    const double began_swapped = milliseconds_now();
+    for (int i = 0; i < 1000000; ++i) {
+        matrices_swapped(out, a, b);
+    }
+    const double swapped = milliseconds_now() - began_swapped;
+    say("guest order: a 4 by 4 matrix product: %.0f ns the host's order, %.0f ns swapped\n",
+        native,
+        swapped);
+}
+
 void fill_benchmark() {
     constexpr int kWide = 1440;
     constexpr int kHigh = 1080;
@@ -1678,6 +1832,7 @@ int run() {
     rectangle(-1.0f, -1.0f, 1.0f, 1.0f, kWhite);
     expect_quarters("copied texture", 0, wide, high, kRed, green, green, green);
 
+    guest_order_benchmark();
     zcull_checks();
     fill_benchmark();
     glViewport(0, 0, wide, high);

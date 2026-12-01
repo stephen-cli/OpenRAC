@@ -121,7 +121,8 @@ OPENRAC_HOST_ORDER
 void openrac_lib_sceGsSetDefLoadImage(
     gaddr transfer, short base, short width, short psm, short x, short y, short w, short h
 ) {
-    image_transfer* t = (image_transfer*)G(transfer);
+    image_transfer built;
+    image_transfer* t = &built;
     /* NLOOP 4, PACKED, 1 reg; the IMAGE tag follows in the same packet (retail's
      * sceGsSetDefLoadImage leaves EOP to it). */
     t->tag[0] = bits(4, 0, 15) | bits(0, 58, 2) | bits(1, 60, 4);
@@ -143,6 +144,7 @@ void openrac_lib_sceGsSetDefLoadImage(
     const uint64_t qwords = ((uint64_t)w * (uint64_t)h * (uint64_t)bpp / 8 + 15) / 16;
     t->image_tag[0] = bits(qwords > 0x7FFF ? 0x7FFF : qwords, 0, 15) | bits(1, 15, 1) | bits(2, 58, 2);
     t->image_tag[1] = 0;
+    openrac_guest_import(transfer, &built, sizeof built);
 }
 
 /* A read back, as the game keeps it (sceGsSetDefStoreImage's layout, which is
@@ -169,7 +171,8 @@ OPENRAC_HOST_ORDER
 int openrac_lib_sceGsSetDefStoreImage(
     gaddr transfer, short base, short width, short psm, short x, short y, short w, short h
 ) {
-    image_readback* t = (image_readback*)G(transfer);
+    image_readback built;
+    image_readback* t = &built;
     t->vifcode[0] = 0;
     t->vifcode[1] = 0x06008000u; /* MSKPATH3 1 */
     t->vifcode[2] = 0x13000000u; /* FLUSHA */
@@ -187,6 +190,7 @@ int openrac_lib_sceGsSetDefStoreImage(
     t->finish_reg = 0x61;
     t->trxdir = 1; /* local to host */
     t->trxdir_reg = 0x53;
+    openrac_guest_import(transfer, &built, sizeof built);
     return 7;
 }
 
@@ -197,7 +201,9 @@ int openrac_lib_sceGsExecLoadImage(gaddr transfer, gaddr pixels) {
     if (openrac_lib_gs_images_parked) {
         return 0;
     }
-    const image_transfer* t = (const image_transfer*)G(transfer);
+    image_transfer kept;
+    openrac_guest_export(&kept, transfer, sizeof kept);
+    const image_transfer* t = &kept;
     openrac_game_image image;
     image.base = (int)((t->bitbltbuf >> 32) & 0x3FFF);
     image.width_units = (int)((t->bitbltbuf >> 48) & 0x3F);
@@ -221,7 +227,9 @@ int openrac_lib_sceGsExecStoreImage(gaddr transfer, gaddr destination) {
     if (openrac_lib_gs_images_parked) {
         return 0;
     }
-    image_readback* t = (image_readback*)G(transfer);
+    image_readback kept;
+    openrac_guest_export(&kept, transfer, sizeof kept);
+    image_readback* t = &kept;
     openrac_game_image image;
     const int w = (int)(t->trxreg & 0xFFF), h = (int)((t->trxreg >> 32) & 0xFFF);
     const int psm = (int)((t->bitbltbuf >> 24) & 0x3F);
@@ -252,6 +260,7 @@ int openrac_lib_sceGsExecStoreImage(gaddr transfer, gaddr destination) {
     }
     if ((bytes & 0xF) != 0) {
         t->trxreg = (uint64_t)w | (uint64_t)rows << 32;
+        GREF(uint64_t, transfer + (gaddr)offsetof(image_readback, trxreg)) = t->trxreg;
     }
     image.base = (int)(t->bitbltbuf & 0x3FFF);
     image.width_units = (int)((t->bitbltbuf >> 16) & 0x3F);

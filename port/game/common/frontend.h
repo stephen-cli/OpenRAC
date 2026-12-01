@@ -89,10 +89,12 @@ float picture_wider();
 float view_opened();
 void set_view_opened(float opened);
 
-// A sky sprite the game drew this frame (openrac_game_sky_sprite).
+// A sky sprite the game drew this frame (openrac_game_sky_sprite): `record`, its 0x20 bytes as the
+// console's bytes in a row.
 void sky_sprite(const std::uint8_t* record, std::uint64_t tex0);
 
-// A live particle the game drew this frame (openrac_game_particle).
+// A live particle the game drew this frame (openrac_game_particle): `record`, its 0x40 bytes as
+// the console's bytes in a row; `pixels` and `clut`, game addresses read from `ram`.
 void particle(
     std::span<const std::uint8_t> ram,
     const std::uint8_t* record,

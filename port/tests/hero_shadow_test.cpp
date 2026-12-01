@@ -3,6 +3,7 @@
 #include <cstring>
 #include <numbers>
 
+#include "common/guest_memory.h"
 #include "enhanced/tests/gpu_probe_fixture.h"
 #include "enhanced/tests/probe_fixture.h"
 #include "enhanced/viewer/scene_lighting.h"
@@ -61,29 +62,29 @@ void cpu() {
     CHECK(!scene::hero_airborne(ram, 0xf00));
     CHECK(scene::hero_airborne(ram, 0x100) == false);
     // A special ground-moby hit must not select the airborne projection.
-    ram[0x100 + 0x30a] = 1;
+    guest_memory::write<std::uint8_t>(ram, 0x100 + 0x30a, 1);
     CHECK(scene::hero_airborne(ram, 0x100) == false);
-    ram[0x100 + 0x30a] = 0;
+    guest_memory::write<std::uint8_t>(ram, 0x100 + 0x30a, 0);
     // A one- or two-update gap in ground contact must not start a take-off transition.
-    ram[0x100 + 0x30e] = 1;
+    guest_memory::write<std::uint8_t>(ram, 0x100 + 0x30e, 1);
     CHECK(scene::hero_airborne(ram, 0x100) == false);
-    ram[0x100 + 0x30e] = 2;
+    guest_memory::write<std::uint8_t>(ram, 0x100 + 0x30e, 2);
     CHECK(scene::hero_airborne(ram, 0x100) == false);
-    ram[0x100 + 0x30e] = 3;
+    guest_memory::write<std::uint8_t>(ram, 0x100 + 0x30e, 3);
     CHECK(scene::hero_airborne(ram, 0x100) == true);
-    ram[0x100 + 0x30e] = 22;
+    guest_memory::write<std::uint8_t>(ram, 0x100 + 0x30e, 22);
     CHECK(scene::hero_airborne(ram, 0x100) == true);
     // Zero vertical velocity at the apex must remain airborne.
     std::fill(ram.begin() + 0x100 + 0xe0, ram.begin() + 0x100 + 0xf0, 0);
     CHECK(scene::hero_airborne(ram, 0x100) == true);
-    ram[0x100 + 0x30e] = 0;
+    guest_memory::write<std::uint8_t>(ram, 0x100 + 0x30e, 0);
     CHECK(scene::hero_airborne(ram, 0x100) == false);  // landing
     CHECK(!scene::hero_airborne(std::span(ram).first(0x40f), 0x100));
     // Going Commando's counter is at +0x34E of its record.
-    ram[0x100 + 0x34e] = 3;
+    guest_memory::write<std::uint8_t>(ram, 0x100 + 0x34e, 3);
     CHECK(scene::hero_airborne(ram, 0x100, 0x34e) == true);
     CHECK(scene::hero_airborne(ram, 0x100) == false);
-    ram[0x100 + 0x34e] = 0;
+    guest_memory::write<std::uint8_t>(ram, 0x100 + 0x34e, 0);
     CHECK(scene::hero_airborne(ram, 0x100, 0x34e) == false);
     const auto ground = scene::hero_shadow_projection({0, 0, 2}, {1, 0, -1}, false);
     const auto air = scene::hero_shadow_projection({0, 0, 2}, {1, 0, -1}, true);

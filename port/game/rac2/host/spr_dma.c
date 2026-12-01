@@ -59,9 +59,9 @@ void openrac_ee_sw_dma(openrac_u32 address, openrac_u64 value) {
         }
 
         if (address == D9_CHCR) {
-            memmove(G(GUEST_SCRATCHPAD + offset), G(memory), bytes);
+            openrac_guest_copy(GUEST_SCRATCHPAD + offset, memory, bytes);
         } else {
-            memmove(G(memory), G(GUEST_SCRATCHPAD + offset), bytes);
+            openrac_guest_copy(memory, GUEST_SCRATCHPAD + offset, bytes);
         }
 
         GREF(volatile uint32_t, MADR(address)) = madr + qwc * QUADWORD;

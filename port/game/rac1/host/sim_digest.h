@@ -38,10 +38,16 @@ static inline uint32_t sim_digest_word(const uint8_t* bytes) {
            | (uint32_t)bytes[3] << 24;
 }
 
-/* The digest of `count` records from `records`, `size` bytes of them there. 0 stands for "not
- * known" and is never a digest: a table that does not read as records gives 0, a digest of 0 gives
- * 1. */
-static inline uint32_t sim_digest_records(const uint8_t* records, int32_t count, uint32_t size) {
+/* Where the records are read from: `size` of their bytes from offset `at` on, in the file's order,
+ * copied to `to`. */
+typedef void (*sim_digest_reader)(void* from, uint8_t* to, uint32_t at, uint32_t size);
+
+/* The digest of `count` records, `size` bytes of them there, read through `read` from `from`. 0
+ * stands for "not known" and is never a digest: a table that does not read as records gives 0, a
+ * digest of 0 gives 1. */
+static inline uint32_t sim_digest_records_from(
+    sim_digest_reader read, void* from, int32_t count, uint32_t size
+) {
     if (count < 0 || count > SIM_MOBYS_MAX) {
         return 0;
     }
@@ -54,16 +60,30 @@ static inline uint32_t sim_digest_records(const uint8_t* records, int32_t count,
         if (size - at < SIM_RECORD_MIN) {
             return 0;
         }
-        const uint32_t record = sim_digest_word(records + at);
+        uint8_t head[SIM_RECORD_MIN];
+        read(from, head, at, SIM_RECORD_MIN);
+        const uint32_t record = sim_digest_word(head);
         if (record < SIM_RECORD_MIN || record > SIM_RECORD_MAX || (record & 3u) != 0
             || record > size - at) {
             return 0;
         }
-        hash = sim_digest_mix(hash, records + at + SIM_RECORD_KEYS, SIM_RECORD_KEYS_SIZE);
-        hash = sim_digest_mix(hash, records + at + SIM_RECORD_PLACE, SIM_RECORD_PLACE_SIZE);
+        hash = sim_digest_mix(hash, head + SIM_RECORD_KEYS, SIM_RECORD_KEYS_SIZE);
+        hash = sim_digest_mix(hash, head + SIM_RECORD_PLACE, SIM_RECORD_PLACE_SIZE);
         at += record;
     }
     return hash != 0 ? hash : 1;
+}
+
+static inline void sim_digest_read_bytes(void* from, uint8_t* to, uint32_t at, uint32_t size) {
+    const uint8_t* bytes = (const uint8_t*)from + at;
+    for (uint32_t i = 0; i < size; ++i) {
+        to[i] = bytes[i];
+    }
+}
+
+/* The same of records that lie as plain bytes at `records`. */
+static inline uint32_t sim_digest_records(const uint8_t* records, int32_t count, uint32_t size) {
+    return sim_digest_records_from(sim_digest_read_bytes, (void*)records, count, size);
 }
 
 #endif /* RAC1_SIM_DIGEST_H */

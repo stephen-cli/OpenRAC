@@ -512,7 +512,7 @@ void rac1_world_stand_in(const float position[3], gaddr moby) {
         step[c] = position[c] - GREF(float, HERO + 0x80u + 4u * c);
     }
     for (unsigned i = 0; i < 3; ++i) {
-        memcpy(stand.motion[i], G(HERO + offsets[i]), 16);
+        openrac_guest_export(stand.motion[i], HERO + offsets[i], 16);
         for (unsigned c = 0; c < 3; ++c) {
             GREF(float, HERO + offsets[i] + 4u * c) += step[c];
         }
@@ -550,7 +550,7 @@ void rac1_stand_in_end(gaddr updated) {
     rac1_hero_guard_end(updated);
     static const unsigned offsets[3] = {0x80u, 0xC0u, 0xD0u};
     for (unsigned i = 0; i < 3; ++i) {
-        memcpy(G(HERO + offsets[i]), stand.motion[i], 16);
+        openrac_guest_import(HERO + offsets[i], stand.motion[i], 16);
     }
     GREF(gaddr, HERO_MOBY) = stand.moby;
     if (stand.solid != 0) {
@@ -644,7 +644,7 @@ static void trigger_sees_the_party(gaddr moby) {
     const int use_camera = GREF(int8_t, vars + TRIGGER_USE_CAMERA) != 0;
     const gaddr own = use_camera ? TRIGGER_CAMERA : HERO + 0x80u;
     float place[3];
-    memcpy(place, G(own), sizeof place);
+    openrac_guest_read_words(place, own, 3);
     if (in_trigger_zone(moby, vars, place)) {
         return;
     }
@@ -654,8 +654,8 @@ static void trigger_sees_the_party(gaddr moby) {
             continue;
         }
         if (use_camera) {
-            memcpy(trigger.camera, G(TRIGGER_CAMERA), sizeof trigger.camera);
-            memcpy(G(TRIGGER_CAMERA), eye, 3 * sizeof(float));
+            openrac_guest_read_words(trigger.camera, TRIGGER_CAMERA, 4);
+            openrac_guest_write_words(TRIGGER_CAMERA, eye, 3);
             trigger.moved = 1;
         } else {
             rac1_world_stand_in(eye, 0);
@@ -666,7 +666,7 @@ static void trigger_sees_the_party(gaddr moby) {
 
 static void trigger_done(void) {
     if (trigger.moved) {
-        memcpy(G(TRIGGER_CAMERA), trigger.camera, sizeof trigger.camera);
+        openrac_guest_write_words(TRIGGER_CAMERA, trigger.camera, 4);
         trigger.moved = 0;
     }
 }
@@ -714,7 +714,9 @@ static void hit_written(gaddr victim, uint8_t before, const uint8_t* old) {
         return;
     }
     const gaddr record = HIT_RING + (gaddr)index * HIT_SIZE;
-    if (index == before && memcmp(old, G(record), HIT_SIZE) == 0) {
+    uint8_t written[HIT_SIZE];
+    openrac_guest_export(written, record, HIT_SIZE);
+    if (index == before && memcmp(old, written, HIT_SIZE) == 0) {
         return; /* refused: a fresher hit stands */
     }
     hit_tell(victim, record);
@@ -763,7 +765,7 @@ static void hit_tell(gaddr victim, gaddr record) {
 static uint8_t hit_before(gaddr victim, uint8_t old[HIT_SIZE]) {
     const uint8_t index = GREF(uint8_t, victim + MOBY_HIT);
     if (index < 64) {
-        memcpy(old, G(HIT_RING + (gaddr)index * HIT_SIZE), HIT_SIZE);
+        openrac_guest_export(old, HIT_RING + (gaddr)index * HIT_SIZE, HIT_SIZE);
     }
     return index;
 }
@@ -889,11 +891,11 @@ static struct {
 
 static void swap_view(void) {
     uint8_t held[CAMERA_BYTES];
-    memcpy(held, G(OPENRAC_DATA(CAMERA_BLOCK)), CAMERA_BYTES);
-    memcpy(G(OPENRAC_DATA(CAMERA_BLOCK)), level_view.camera, CAMERA_BYTES);
+    openrac_guest_export(held, OPENRAC_DATA(CAMERA_BLOCK), CAMERA_BYTES);
+    openrac_guest_import(OPENRAC_DATA(CAMERA_BLOCK), level_view.camera, CAMERA_BYTES);
     memcpy(level_view.camera, held, CAMERA_BYTES);
-    memcpy(held, G(OPENRAC_DATA(VIEW_CONTEXT)), VIEW_BYTES);
-    memcpy(G(OPENRAC_DATA(VIEW_CONTEXT)), level_view.view, VIEW_BYTES);
+    openrac_guest_export(held, OPENRAC_DATA(VIEW_CONTEXT), VIEW_BYTES);
+    openrac_guest_import(OPENRAC_DATA(VIEW_CONTEXT), level_view.view, VIEW_BYTES);
     memcpy(level_view.view, held, VIEW_BYTES);
 }
 
@@ -938,8 +940,8 @@ static void run_world_under_menu(int pause_menu) {
     const uint32_t load = rac1_moby_generation();
     int swapped = 0;
     if (pause_menu && first) {
-        memcpy(level_view.camera, G(OPENRAC_DATA(CAMERA_BLOCK)), CAMERA_BYTES);
-        memcpy(level_view.view, G(OPENRAC_DATA(VIEW_CONTEXT)), VIEW_BYTES);
+        openrac_guest_export(level_view.camera, OPENRAC_DATA(CAMERA_BLOCK), CAMERA_BYTES);
+        openrac_guest_export(level_view.view, OPENRAC_DATA(VIEW_CONTEXT), VIEW_BYTES);
         level_view.load = load;
     } else if (pause_menu && level_view.load == load) {
         swap_view();

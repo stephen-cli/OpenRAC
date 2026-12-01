@@ -121,9 +121,16 @@ static gaddr page_text;
 static gaddr page_buffers(void) {
     if (page_text == 0) {
         page_text = openrac_guest_static(5 * TEXT_BYTES);
-        memset(G(page_text), 0, 5 * TEXT_BYTES);
+        openrac_guest_fill(page_text, 0, 5 * TEXT_BYTES);
     }
     return page_text;
+}
+
+/* The port's word for "Video", in game memory at `name`. */
+static void video_word(gaddr name) {
+    char word[TEXT_BYTES] = "";
+    openrac_game_option_word("Video", word, TEXT_BYTES);
+    rac2_put_text(name, TEXT_BYTES, word);
 }
 
 /* The game's text lookup: the 16:9 page's name is the port page's in the boot program, whose
@@ -148,22 +155,22 @@ gaddr func_00288FB8(int id) {
     }
     if (id == TEXT_VIDEO_HELP) {
         const gaddr help = page_buffers() + 3 * TEXT_BYTES;
-        snprintf((char*)G(help), TEXT_BYTES, "Display, picture and frame rate settings.");
+        rac2_put_text(help, TEXT_BYTES, "Display, picture and frame rate settings.");
         return help;
     }
     if (id == TEXT_PLANETS) {
         const gaddr name = page_buffers() + 2 * TEXT_BYTES;
-        snprintf((char*)G(name), TEXT_BYTES, "Planets");
+        rac2_put_text(name, TEXT_BYTES, "Planets");
         return name;
     }
     if (id == TEXT_VIDEO) {
         const gaddr name = page_buffers();
-        openrac_game_option_word("Video", (char*)G(name), TEXT_BYTES);
+        video_word(name);
         return name;
     }
     if (id == TEXT_WIDESCREEN && openrac_game_loaded_overlay() == OPENRAC_OVERLAY_EXE) {
         const gaddr name = page_buffers();
-        openrac_game_option_word("Video", (char*)G(name), TEXT_BYTES);
+        video_word(name);
         return name;
     }
     /* The port's slots for a mod's own texts (rac2.text.by_id): a mod writes its text into one and
@@ -171,7 +178,7 @@ gaddr func_00288FB8(int id) {
     if (id >= TEXT_MOD_SLOT && id < TEXT_MOD_SLOT + TEXT_MOD_SLOTS) {
         if (mod_slots == 0) {
             mod_slots = openrac_guest_static(TEXT_MOD_SLOTS * TEXT_BYTES);
-            memset(G(mod_slots), 0, TEXT_MOD_SLOTS * TEXT_BYTES);
+            openrac_guest_fill(mod_slots, 0, TEXT_MOD_SLOTS * TEXT_BYTES);
         }
         return mod_slots + (gaddr)(id - TEXT_MOD_SLOT) * TEXT_BYTES;
     }
@@ -218,10 +225,12 @@ static void video_rows_draw(void) {
     const gaddr line = page_buffers() + TEXT_BYTES;
     char label[TEXT_BYTES];
     char value[TEXT_BYTES];
+    char text[TEXT_BYTES];
     for (int i = 0; i < PAGE_ROWS && page_top + i < rows; ++i) {
         const int row = page_top + i;
         openrac_game_option_row_text(row, label, value, TEXT_BYTES);
-        snprintf((char*)G(line), TEXT_BYTES, value[0] != 0 ? "%s: %s" : "%s", label, value);
+        snprintf(text, sizeof text, value[0] != 0 ? "%s: %s" : "%s", label, value);
+        rac2_put_text(line, TEXT_BYTES, text);
         func_0027FAA8(
             PAGE_MIDDLE,
             PAGE_TOP + PAGE_STEP * i,
@@ -310,15 +319,15 @@ static void planets_build(void) {
         return;
     }
     planets_page = openrac_guest_static(PAGE_BYTES);
-    memcpy(G(planets_page), G(GREF(gaddr, OPTIONS_ITEMS + ITEM_ARGUMENT)), PAGE_BYTES);
+    openrac_guest_copy(planets_page, GREF(gaddr, OPTIONS_ITEMS + ITEM_ARGUMENT), PAGE_BYTES);
     planets_items = openrac_guest_static(ITEM_BYTES * (count + 2));
-    memcpy(G(planets_items), G(OPTIONS_ITEMS), ITEM_BYTES * (count + 1));
+    openrac_guest_copy(planets_items, OPTIONS_ITEMS, ITEM_BYTES * (count + 1));
     const gaddr item = planets_items + ITEM_BYTES * count;
-    memcpy(G(item), G(item - ITEM_BYTES), ITEM_BYTES); /* the last item's scale */
+    openrac_guest_copy(item, item - ITEM_BYTES, ITEM_BYTES); /* the last item's scale */
     GREF(int32_t, item + ITEM_TEXT) = TEXT_PLANETS;
     GREF(int32_t, item + ITEM_ACTION) = ACTION_PAGE;
     GREF(gaddr, item + ITEM_ARGUMENT) = planets_page;
-    memset(G(item + ITEM_BYTES), 0, ITEM_BYTES);
+    openrac_guest_fill(item + ITEM_BYTES, 0, ITEM_BYTES);
 }
 
 int func_002D58A0(void) {
@@ -374,10 +383,12 @@ static void planets_draw(void) {
     const openrac_front_end* fe = openrac_game_front_end;
     const gaddr line = page_buffers() + TEXT_BYTES;
     const int rows = planets_count();
+    char text[TEXT_BYTES];
     for (int i = 0; fe != NULL && i < PAGE_ROWS && planets_top + i < rows; ++i) {
         const int row = planets_top + i;
         const int level = planets_nth(row);
-        snprintf((char*)G(line), TEXT_BYTES, "%d  %s", level, fe->level_names[level]);
+        snprintf(text, sizeof text, "%d  %s", level, fe->level_names[level]);
+        rac2_put_text(line, TEXT_BYTES, text);
         func_0027FAA8(
             PAGE_MIDDLE,
             PAGE_TOP + PAGE_STEP * i,
@@ -434,15 +445,15 @@ void func_0033C378(gaddr object) {
      * page_buffers(): the Planets page is a copy of this one, so the name is put there each frame. */
     const gaddr name = page_buffers();
     title_hints(object, rac2_mod_pages_tick());
-    if (rac2_mod_pages_draw((char*)G(name), TEXT_BYTES)) {
+    if (rac2_mod_pages_draw(name, TEXT_BYTES)) {
         return;
     }
     if (planets_shown()) {
-        snprintf((char*)G(name), TEXT_BYTES, "Planets");
+        rac2_put_text(name, TEXT_BYTES, "Planets");
         planets_draw();
         return;
     }
-    openrac_game_option_word("Video", (char*)G(name), TEXT_BYTES);
+    video_word(name);
     video_rows_draw();
 }
 
@@ -574,24 +585,24 @@ static gaddr video_items_of(gaddr items) {
     }
     const gaddr camera = items + ITEM_BYTES * VIDEO_ROW_AFTER;
     const gaddr camera_page = GREF(gaddr, camera + ITEM_ARGUMENT);
-    memcpy(G(video_page), G(camera_page), PAGE_BYTES);
+    openrac_guest_copy(video_page, camera_page, PAGE_BYTES);
     const unsigned before = VIDEO_ROW_AFTER + 1;
-    memcpy(G(video_items), G(items), ITEM_BYTES * before);
+    openrac_guest_copy(video_items, items, ITEM_BYTES * before);
     gaddr row = video_items + ITEM_BYTES * before;
-    memcpy(G(row), G(camera), ITEM_BYTES);
+    openrac_guest_copy(row, camera, ITEM_BYTES);
     GREF(int32_t, row + ITEM_TEXT) = TEXT_VIDEO;
     GREF(gaddr, row + ITEM_ARGUMENT) = video_page;
     /* The mods' rows: each a copy of this level's Camera page. */
     for (int i = 0; i < mod_rows; ++i) {
         row += ITEM_BYTES;
-        memcpy(G(mod_pages[i]), G(camera_page), PAGE_BYTES);
-        memcpy(G(row), G(camera), ITEM_BYTES);
+        openrac_guest_copy(mod_pages[i], camera_page, PAGE_BYTES);
+        openrac_guest_copy(row, camera, ITEM_BYTES);
         GREF(int32_t, row + ITEM_TEXT) = rac2_mod_pause_label_text(i);
         GREF(gaddr, row + ITEM_ARGUMENT) = mod_pages[i];
     }
     /* The rest and the zero item that ends the table. */
-    memcpy(
-        G(row + ITEM_BYTES), G(camera + ITEM_BYTES), ITEM_BYTES * (PAUSE_OPTIONS_ROWS - before + 1)
+    openrac_guest_copy(
+        row + ITEM_BYTES, camera + ITEM_BYTES, ITEM_BYTES * (PAUSE_OPTIONS_ROWS - before + 1)
     );
     return video_items;
 }
@@ -622,16 +633,14 @@ void func_00341610(gaddr list, int which) {
     }
     const gaddr icons = GREF(gaddr, list + PAUSE_LIST_ICONS);
     const unsigned before = VIDEO_ROW_AFTER + 1;
-    memcpy(G(video_icons), G(icons), 4u * before);
+    openrac_guest_copy(video_icons, icons, 4u * before);
     /* The title list's first icon, the Video row's and the mods' rows' (list_icons draws it from
      * that list's sheet). */
     for (unsigned i = 0; i < extra; ++i) {
         GREF(int32_t, video_icons + 4u * (before + i)) = GREF(int32_t, TITLE_ICONS);
     }
-    memcpy(
-        G(video_icons + 4u * (before + extra)),
-        G(icons + 4u * before),
-        4u * (PAUSE_OPTIONS_ROWS - before)
+    openrac_guest_copy(
+        video_icons + 4u * (before + extra), icons + 4u * before, 4u * (PAUSE_OPTIONS_ROWS - before)
     );
     GREF(gaddr, list + PAUSE_LIST_ICONS) = video_icons;
     GREF(int, list + PAUSE_LIST_COUNT) = PAUSE_OPTIONS_ROWS + (int)extra;
@@ -806,11 +815,17 @@ int func_0033C590(gaddr object, int buttons) {
 /* One of the camera's lines, as func_0033C738 prints it ("name: value", the menus' second font). */
 static void camera_line(gaddr object, int row, gaddr name, gaddr value) {
     const gaddr line = page_buffers() + TEXT_BYTES;
+    char name_text[TEXT_BYTES];
+    char value_text[TEXT_BYTES];
+    char text[TEXT_BYTES];
+    openrac_guest_text(name, name_text, sizeof name_text);
     if (value != 0) {
-        snprintf((char*)G(line), TEXT_BYTES, "%s: %s", (const char*)G(name), (const char*)G(value));
+        openrac_guest_text(value, value_text, sizeof value_text);
+        snprintf(text, sizeof text, "%s: %s", name_text, value_text);
     } else {
-        snprintf((char*)G(line), TEXT_BYTES, "%s", (const char*)G(name));
+        snprintf(text, sizeof text, "%s", name_text);
     }
+    rac2_put_text(line, TEXT_BYTES, text);
     func_0027FB40(
         GREF(int, CAMERA_LINES + 8u * (unsigned)row),
         GREF(int, CAMERA_LINES + 8u * (unsigned)row + 4u),
@@ -848,7 +863,7 @@ void func_0033C738(gaddr object) {
     camera_title(object);
     if (mod_page_shown() >= 0) {
         func_0033AF48(object + 8);
-        rac2_mod_pages_draw((char*)G(rac2_mod_pause_title()), 48u);
+        rac2_mod_pages_draw(rac2_mod_pause_title(), 48u);
         return;
     }
     if (video_shown()) {

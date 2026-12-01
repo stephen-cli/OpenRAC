@@ -23,7 +23,7 @@
 #include <string>
 #include <string_view>
 
-#include "common/byte_order.h"
+#include "common/guest_memory.h"
 #include "game/rac1/game_state.h"
 #include "game/rac1/gameplay_lighting.h"
 #include "game/rac1/host/collision_notes.h"
@@ -74,11 +74,11 @@ std::string notes(
         if (at + 4 > ram.size()) {
             return 0;
         }
-        return byte_order::read_little_endian<std::uint32_t>(ram.data() + at);
+        return guest_memory::read<std::uint32_t>(ram, at);
     };
     const auto byte = [&](std::uint32_t at) -> unsigned {
         at = openrac_guest_ram_address_for_size(at, static_cast<std::uint32_t>(ram.size()));
-        return at < ram.size() ? ram[at] : 0u;
+        return at < ram.size() ? guest_memory::read<std::uint8_t>(ram, at) : 0u;
     };
     const auto number = [](float v) {
         return std::isfinite(v) ? std::format("{:.6g}", v) : std::string("null");
@@ -208,9 +208,9 @@ public:
     }
 
     std::optional<std::uint8_t> moby_distance_fade(
-        const std::uint8_t* moby, const host::GameState& state
+        std::span<const std::uint8_t> ram, std::uint32_t moby, const host::GameState& state
     ) const override {
-        return rac1::moby_distance_fade(moby, state);
+        return rac1::moby_distance_fade(ram, moby, state);
     }
 
     std::vector<host::ShrubDraw> shrub_draws(

@@ -36,6 +36,9 @@ void scan_ram() {
     for (std::size_t cell = 0; cell < cells; ++cell) {
         std::uint16_t used = 0;
         std::uint64_t sum = 0;
+        // The cell's memory as the host holds it: whether a page is all zeros, and whether the
+        // cell's sum is the last scan's, are the same whatever order its bytes lie in
+        // (common/guest_memory.h; a cell is whole 16-byte blocks).
         const std::uint8_t* base = s.ram.data() + cell * kCellBytes;
 
         for (std::uint32_t page = 0; page < kCellBytes / 4096; ++page) {
@@ -133,7 +136,15 @@ void memory_section() {
         const std::string path = std::format("ram_{}.bin", s.tick);
 
         if (std::FILE* f = std::fopen(path.c_str(), "wb")) {
-            std::fwrite(s.ram.data(), 1, s.ram.size(), f);
+            // The file is the console's bytes in a row.
+            std::vector<std::uint8_t> piece(0x10000);
+
+            for (std::size_t at = 0; at < s.ram.size(); at += piece.size()) {
+                const std::size_t size = std::min(piece.size(), s.ram.size() - at);
+                guest_memory::read_bytes(piece.data(), s.ram, at, size);
+                std::fwrite(piece.data(), 1, size, f);
+            }
+
             std::fclose(f);
             s.message = "main memory written to " + path;
             log::info("{}", s.message);

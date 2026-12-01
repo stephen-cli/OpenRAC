@@ -6,9 +6,9 @@
 
 #include <array>
 #include <cstdint>
-#include <cstring>
 #include <vector>
 
+#include "common/guest_memory.h"
 #include "game/common/frontend/scenery_capture.h"
 #include "openrac/guest.h"
 #include "tests/check.h"
@@ -31,10 +31,18 @@ struct Fixture {
     std::vector<std::uint8_t> ram = std::vector<std::uint8_t>(4096);  // Synthetic guest memory.
     openrac::host::GameState state;  // Camera used by the far cull.
 
-    // Writes a synthetic field without aliasing the byte buffer.
+    // Writes a synthetic number where the capture reads it.
     template <typename T>
     void put(std::size_t offset, const T& value) {
-        std::memcpy(ram.data() + offset, &value, sizeof(value));
+        openrac::guest_memory::write(ram, offset, value);
+    }
+
+    // Writes synthetic numbers in a row.
+    template <typename T, std::size_t N>
+    void put(std::size_t offset, const std::array<T, N>& values) {
+        for (std::size_t i = 0; i < N; ++i) {
+            put(offset + i * sizeof(T), values[i]);
+        }
     }
 
     // Populates the existing capture layout with arithmetic values and no game bytes.
@@ -57,12 +65,12 @@ struct Fixture {
             const std::size_t shrub = kShrubRecords + i * 0x20;
             put(tie, sphere);
             put(shrub, sphere);
-            ram[tie + 0x1C] = 6;  // Six 16-unit distance steps.
+            put(tie + 0x1C, std::uint8_t{6});  // Six 16-unit distance steps.
             put(shrub + 0x10, 96.0f);
         }
 
-        ram[kTieRecords + 0x20 + 0x1E] = 4;    // Persistent tie hiding bit.
-        ram[kShrubRecords + 0x20 + 0x16] = 1;  // Persistent shrub hiding bit.
+        put(kTieRecords + 0x20 + 0x1E, std::uint8_t{4});    // Persistent tie hiding bit.
+        put(kShrubRecords + 0x20 + 0x16, std::uint8_t{1});  // Persistent shrub hiding bit.
     }
 
     // Captures owned records using a selectable draw-distance multiplier.
@@ -122,10 +130,10 @@ void test_terrain_capture_and_distance_units() {
     fixture.put(kWords[2] - 0x14, 96.0f * 1024.0f);  // Same world-space cap as the other layers.
     fixture.put(kTerrain, std::array<float, 4>{-10 * 1024, 0, 0, 1024});
     fixture.put(kTerrain + 0x40, std::array<float, 4>{200 * 1024, 0, 0, 1024});
-    fixture.ram[kTerrain + 0x3A] = 0x12;  // Occlusion bit byte.
-    fixture.ram[kTerrain + 0x3B] = 0x34;  // Occlusion mask-byte index.
-    fixture.ram[kTerrain + 0x40 + 0x3A] = 0x56;
-    fixture.ram[kTerrain + 0x40 + 0x3B] = 0x78;
+    fixture.put(kTerrain + 0x3A, std::uint8_t{0x12});  // Occlusion bit byte.
+    fixture.put(kTerrain + 0x3B, std::uint8_t{0x34});  // Occlusion mask-byte index.
+    fixture.put(kTerrain + 0x40 + 0x3A, std::uint8_t{0x56});
+    fixture.put(kTerrain + 0x40 + 0x3B, std::uint8_t{0x78});
     const auto captured = fixture.capture();
     CHECK(captured.scenery.terrain_occlusion == std::vector<std::uint16_t>({0x3412, 0x7856}));
     CHECK(captured.scenery.terrain_far == std::vector<std::uint8_t>({0, 1}));

@@ -61,12 +61,10 @@ int func_00131AE8(void) {
     /* The game reports what it draws (host/render.c), so the window draws no world until a pass
      * of DrawWorld runs: none at the title and the main menu, which are the 2D path alone. */
     openrac_game_draw(0);
-    uint32_t argc;
-
     rac2_install_tools();
     rac2_install_camera_latch();
     func_0011F828(); /* _InitSys */
     func_0011AEA0(0); /* FlushCache(0) */
-    memcpy(&argc, G(RAC2_ADDR(0x00146B40u)), sizeof argc);
+    const uint32_t argc = openrac_guest_u32(RAC2_ADDR(0x00146B40u));
     return func_00131D98((int)argc, RAC2_ADDR(0x00146B44u));
 }

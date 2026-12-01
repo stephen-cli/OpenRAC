@@ -21,7 +21,10 @@
 static uint8_t save[RAC2_SAVE_SIZE + 16];
 
 static void put_u32(uint8_t* at, uint32_t v) {
-    memcpy(at, &v, sizeof v);
+    /* The save's order, on any host. */
+    for (int i = 0; i < 4; ++i) {
+        at[i] = (uint8_t)(v >> (8 * i));
+    }
 }
 
 int main(void) {

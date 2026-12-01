@@ -188,7 +188,8 @@ int func_00132028(void) {
     return batch_out;
 }
 
-/* Queues one command (its bytes copied now, as retail copies them into the ring) and commits it. */
+/* Queues one command (its bytes, the console's in a row, copied now, as retail copies them into the
+ * ring) and commits it. */
 static void queue_command(
     unsigned int command, const uint8_t* data, int bytes, gaddr callback, long long callback_data
 ) {
@@ -241,9 +242,13 @@ int func_00132DF0(int command_arg, int bytes, int data_arg, int callback, long l
         (void)command_answer(command, NULL, 0);
         return 1;
     }
+    uint8_t copy[0xFFC];
+    if (bytes > 0) {
+        openrac_guest_export(copy, data, (size_t)bytes);
+    }
     queue_command(
         command,
-        bytes > 0 ? (const uint8_t*)G(data) : NULL,
+        bytes > 0 ? copy : NULL,
         bytes,
         (gaddr)callback,
         (long long)(unsigned int)callback_data
@@ -267,7 +272,10 @@ int func_00132C48(int command_arg, int bytes, int data_arg) {
         answer = openrac_lib_snd_StartSoundSystem();
     } else if (command == OPENRAC_SND_PLAY_VOL_PAN_PMPB
                || command == OPENRAC_SND_SET_SOUND_PARAMS) {
-        answer = (int)openrac_sound_command(command, G(data), (uint32_t)bytes);
+        /* The engine reads the command's data as the console's bytes in a row. */
+        uint8_t copy[0xFFC];
+        openrac_guest_export(copy, data, (size_t)bytes);
+        answer = (int)openrac_sound_command(command, copy, (uint32_t)bytes);
     } else {
         static unsigned int last_reported = 0xFFFFFFFFu;
         if (last_reported != command) {
@@ -310,10 +318,10 @@ int func_001326D8(int bank) {
             stderr,
             "[debug] sound bank from the IOP at %#x: %#x %#x %#x %#x\n",
             (unsigned)bank,
-            w[0],
-            w[1],
-            w[2],
-            w[3]
+            openrac_le32(w[0]),
+            openrac_le32(w[1]),
+            openrac_le32(w[2]),
+            openrac_le32(w[3])
         );
     }
     return bank != 0 && at != NULL ? (int)openrac_sound_load_bank(at, available) : 0;
@@ -341,16 +349,16 @@ int func_00133350(
     (void)a2;
     (void)a3;
     /* The command 0x2C the C wrappers queue (func_00133340's): right, left, volume << 16, pan << 16,
-     * group, queue on, 0, flags. */
+     * group, queue on, 0, flags, as the console's bytes. */
     const uint32_t words[8] =
-        {(uint32_t)right,
-         (uint32_t)left,
-         (uint32_t)volume << 16,
-         (uint32_t)pan << 16,
-         (uint32_t)group,
-         (uint32_t)queue_on,
-         (uint32_t)a8,
-         (uint32_t)flags};
+        {openrac_le32((uint32_t)right),
+         openrac_le32((uint32_t)left),
+         openrac_le32((uint32_t)volume << 16),
+         openrac_le32((uint32_t)pan << 16),
+         openrac_le32((uint32_t)group),
+         openrac_le32((uint32_t)queue_on),
+         openrac_le32((uint32_t)a8),
+         openrac_le32((uint32_t)flags)};
     queue_command(0x2C, (const uint8_t*)words, (int)sizeof(words), (gaddr)callback, argument);
     return 0;
 }

@@ -4,13 +4,14 @@
 #include "scene/moby_pose.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
-#include <cstring>
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <vector>
 
-#include "common/byte_order.h"
+#include "common/guest_memory.h"
 
 namespace openrac::scene {
 
@@ -46,7 +47,7 @@ T at(std::span<const std::uint8_t> ram, std::uint32_t address) {
     T value{};
     address = ram_address(address, ram.size());
     if (address + sizeof(T) <= ram.size()) {
-        value = byte_order::read_little_endian<T>(ram.data() + address);
+        value = guest_memory::read<T>(ram, address);
     }
     return value;
 }
@@ -64,13 +65,30 @@ std::optional<rac1::MobyFrame> key_at(
     if (!inside(ram, address, 0x10)) {
         return std::nullopt;
     }
+    // The header's quaternion bytes (+8) tell a frame from what is not one before any of it is
+    // copied.
+    const std::uint32_t frame = ram_address(address, ram.size());
+    const auto quat_bytes = guest_memory::read<std::uint16_t>(ram, frame + 8);
+    if (quat_bytes == 0 || quat_bytes > 8 * kMaxJoints || joints == 0) {
+        return std::nullopt;
+    }
+    // The parser reads the console's bytes in a row: the header and the payload its quadword
+    // count (+6) gives are copied out for it, some hundreds of bytes for a class's joints; a frame
+    // that runs past the memory's end is cut there, which the parser refuses.
+    const std::size_t bytes = std::min<std::size_t>(
+        0x10 + 16 * std::size_t{guest_memory::read<std::uint16_t>(ram, frame + 6)},
+        ram.size() - frame
+    );
+    std::array<std::uint8_t, 0x1000> small;
+    std::vector<std::uint8_t> large;
+    std::uint8_t* copy = small.data();
+    if (bytes > small.size()) {
+        large.resize(bytes);
+        copy = large.data();
+    }
+    guest_memory::read_bytes(copy, ram, frame, bytes);
     try {
-        rac1::MobyFrame f =
-            rac1::parse_frame(assets::ByteView(ram), ram_address(address, ram.size()));
-        if (f.header.quat_bytes == 0 || f.header.quat_bytes > 8 * kMaxJoints || joints == 0) {
-            return std::nullopt;
-        }
-        return f;
+        return rac1::parse_frame(assets::ByteView(copy, bytes), 0);
     } catch (const assets::AssetError&) {
         return std::nullopt;
     }
@@ -293,7 +311,8 @@ std::vector<rac1::JointMatrix> evaluate_moby(
             continue;
         }
         rac1::PoseLayer l;
-        l.joints.assign(ram.begin() + list, ram.begin() + list + count);
+        l.joints.resize(count);
+        guest_memory::read_bytes(l.joints.data(), ram, ram_address(list, ram.size()), count);
         l.weight = at<float>(ram, node + 0x08);
         if (g_layer_records) {
             const auto buffer = at<std::uint32_t>(ram, node + 0x10);

@@ -7,6 +7,7 @@
 #include <random>
 #include <vector>
 
+#include "common/guest_memory.h"
 #include "game/common/profile.h"
 #include "game/rac1/game_state.h"
 #include "game/rac1/shrub_proc.h"
@@ -51,14 +52,12 @@ struct Ram {
 
     template <class T>
     void put(u32 at, T v) {
-        std::memcpy(bytes.data() + at, &v, sizeof(v));
+        guest_memory::write(bytes, at, v);
     }
 
     template <class T>
     T get(u32 at) const {
-        T v;
-        std::memcpy(&v, bytes.data() + at, sizeof(v));
-        return v;
+        return guest_memory::read<T>(bytes, at);
     }
 };
 
@@ -361,7 +360,9 @@ void billboard_corners() {
     ram.put<float>(cls + 0x88, 4096.0f);  // height
     ram.put<float>(cls + 0x8C, 512.0f);   // bottom offset
     const float sphere[4] = {100.0f, 0.0f, 0.0f, 1.0f};
-    std::memcpy(ram.bytes.data() + inst, sphere, sizeof(sphere));
+    for (u32 i = 0; i < 4; ++i) {
+        ram.put<float>(inst + 4 * i, sphere[i]);
+    }
     ram.put<float>(inst + 16, 200.0f);
     ram.put<std::uint8_t>(inst + 0x17, 8);
     ram.put<u32>(block + 0x2C, 0x10001000u);  // column lengths 1.0

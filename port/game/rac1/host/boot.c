@@ -118,8 +118,14 @@ RAC1_TYPE_func_0012DA38_result func_0012DA38(void) {
      * the same in every version. */
     if (!relocation_set) {
         relocation_set = 1;
-        openrac_guest_set_relocation(RAC1_ADDR(0x0015F000u), 0x250000u, RAC1_ADDR(0x00166D00u),
-                                     (const uint8_t *)G(0x100000u), 0x100000u, 0x140000u);
+        /* The runtime keeps its own copy of the code, which it reads as the console's bytes. */
+        uint8_t *code = malloc(0x140000u);
+        if (code != NULL) {
+            openrac_guest_export(code, 0x100000u, 0x140000u);
+            openrac_guest_set_relocation(RAC1_ADDR(0x0015F000u), 0x250000u, RAC1_ADDR(0x00166D00u),
+                                         code, 0x100000u, 0x140000u);
+            free(code);
+        }
     }
     const RAC1_TYPE_func_0012DA38_result entry = func_0012DA38__game();
     loaded_level = GREF(int, CURRENT_LEVEL);

@@ -9,7 +9,9 @@
 /* The real rac1.h, which shared.c names beside itself, stays out. */
 #define OPENRAC_RAC1_H
 
+#include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 typedef uint32_t gaddr;
 
@@ -23,7 +25,14 @@ extern int test_level_running;
 
 #define RAC1_ADDR(a) (a)
 #define OPENRAC_DATA(a) (a)
-#define G(a) ((void*)(test_memory + (a)))
+
+/* guest.h's vocabulary as shared.c uses it. shared.c reads and writes bytes alone, so the array
+ * holds the console's bytes in a row on every host. */
+#define GREF(T, a) (*(T*)(test_memory + (a)))
+
+static inline void openrac_guest_export(void* host, gaddr a, size_t size) {
+    memcpy(host, test_memory + a, size);
+}
 
 static inline int rac1_level_running(void) {
     return test_level_running;

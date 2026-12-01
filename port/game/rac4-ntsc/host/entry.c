@@ -48,8 +48,6 @@ int func_001275F0(void) {
 }
 
 int func_001574E8(void) {
-    uint32_t argc;
-
     trace_boot("func_0012D690");
     func_0012D690();
     trace_boot("func_00126E20");
@@ -57,6 +55,6 @@ int func_001574E8(void) {
     trace_boot("func_0011EAD0");
     func_0011EAD0(0x00131960);
 
-    memcpy(&argc, G(0x001CD300u), sizeof argc);
+    const uint32_t argc = GREF(uint32_t, 0x001CD300u);
     return func_00157C58((int)argc, 0x001CD304);
 }

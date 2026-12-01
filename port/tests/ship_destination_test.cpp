@@ -71,7 +71,13 @@ int main() {
     CHECK(static_cast<short>(openrac_guest_u16(rows + 18 * 12)) == 0x7B00);
     CHECK(static_cast<short>(openrac_guest_u16(rows + 19 * 12)) == 0x7B01);
     CHECK(static_cast<short>(openrac_guest_u16(rows + 20 * 12)) == 0);
-    CHECK(std::strcmp(static_cast<char*>(G(rac1_ship_destination_text(0x7B00))), "Harbor") == 0);
+    char text[16];
+    CHECK(
+        std::strcmp(
+            openrac_guest_text(rac1_ship_destination_text(0x7B00), text, sizeof text), "Harbor"
+        )
+        == 0
+    );
     CHECK(rac1_ship_destination_text(20001) == 0);
     openrac_guest_set_u32(menu + 0x40, 18);
     openrac_guest_set_u32(0x0013CC04, 0x40);
@@ -84,7 +90,12 @@ int main() {
     func_0021BB90(menu);
     func_L00_00290030(1);
     CHECK(mount == 1 && requested == 1);  // destination 20 shares code, not its world, with 19
-    CHECK(std::strcmp(static_cast<char*>(G(rac1_ship_destination_text(0x7B01))), "Arena") == 0);
+    CHECK(
+        std::strcmp(
+            openrac_guest_text(rac1_ship_destination_text(0x7B01), text, sizeof text), "Arena"
+        )
+        == 0
+    );
     func_00222848(menu);
     openrac_guest_set_u32(menu + 0x40, 0);
     func_0021BB90(menu);

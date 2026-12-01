@@ -10,25 +10,34 @@
 
 #include "assets/disc/wad.h"
 #include "common/log.h"
+#include "openrac/guest.h"
 
-// Decompresses the WAD stream at src into dst (at most capacity bytes) and
-// returns how many bytes it wrote; 0 when src holds no WAD stream or a
-// malformed one.
-extern "C" uint32_t openrac_lib_wad_decompress(const uint8_t* src, uint8_t* dst,
-                                                uint32_t capacity) {
+// Decompresses the WAD stream of game memory at src into game memory at dst (at
+// most capacity bytes) and returns how many bytes it wrote; 0 when src holds no
+// WAD stream or a malformed one.
+extern "C" uint32_t openrac_lib_wad_decompress(gaddr src, gaddr dst, uint32_t capacity) {
     using namespace openrac::assets;
-    const ByteView header(src, disc::kWadHeaderSize);
+    u8 head[disc::kWadHeaderSize];
+    openrac_guest_export(head, src, sizeof head);
+    const ByteView header(head, sizeof head);
     if (!disc::is_wad(header)) {
         return 0;
     }
     try {
-        const ByteView stream(src, disc::wad_compressed_size(header));
+#if defined(OPENRAC_MIRRORED_MEMORY)
+        // The stream's bytes in a row, which mirrored game memory does not hold (guest.h).
+        std::vector<u8> kept(disc::wad_compressed_size(header));
+        openrac_guest_export(kept.data(), src, kept.size());
+        const ByteView stream(kept.data(), kept.size());
+#else
+        const ByteView stream(static_cast<const u8*>(G(src)), disc::wad_compressed_size(header));
+#endif
         const std::vector<u8> out = disc::wad_decompress(stream);
         if (out.size() > capacity) {
             openrac::log::warn("a WAD output needs {} bytes but its buffer holds {}", out.size(), capacity);
             return 0;
         }
-        std::memcpy(dst, out.data(), out.size());
+        openrac_guest_import(dst, out.data(), out.size());
         return static_cast<uint32_t>(out.size());
     } catch (const AssetError& error) {
         openrac::log::warn("a WAD stream the game decompresses is malformed: {}", error.what());

@@ -309,6 +309,13 @@ void put_word(gaddr at, std::uint32_t value) {
     GREF(std::uint32_t, at) = value;
 }
 
+// Writes `text` at `at` as a C string of the game's, cut to `room` bytes with its end.
+void put_string(gaddr at, const std::string& text, gaddr room) {
+    const std::size_t length = std::min<std::size_t>(text.size(), room - 1);
+    openrac_guest_import(at, text.data(), length);
+    GREF(char, at + static_cast<gaddr>(length)) = 0;
+}
+
 gaddr text_at(int id) {
     return s.texts + kTextBytes * static_cast<gaddr>(id - kTextFirst);
 }
@@ -331,7 +338,7 @@ std::string game_line(const std::string& utf8) {
 }
 
 void put_text(int id, const std::string& utf8) {
-    std::snprintf(static_cast<char*>(G(text_at(id))), kTextBytes, "%s", game_line(utf8).c_str());
+    put_string(text_at(id), game_line(utf8), kTextBytes);
 }
 
 void put_item(gaddr at, int text, std::int16_t action, std::uint32_t arg) {
@@ -349,8 +356,8 @@ int page_text(int game, int index) {
 // A copy of `from`'s `bytes` in a new widget.
 gaddr copy_widget(gaddr from, gaddr bytes) {
     const gaddr to = openrac_guest_static(kWidgetBytes);
-    std::memset(G(to), 0, kWidgetBytes);
-    std::memcpy(G(to), G(from), bytes);
+    openrac_guest_fill(to, 0, kWidgetBytes);
+    openrac_guest_copy(to, from, bytes);
     return to;
 }
 
@@ -359,14 +366,14 @@ gaddr copy_widget(gaddr from, gaddr bytes) {
 // update (the port moves its cursor), its footer the page's own hints with items of the mod's.
 void make_page(GamePage& g, int game, const openrac_front_end& fe, gaddr page) {
     g.page = openrac_guest_static(kPageBytes);
-    std::memcpy(G(g.page), G(page), kPageBytes);
+    openrac_guest_copy(g.page, page, kPageBytes);
     g.title = copy_widget(fe.language_title, kWidgetBytes);
     g.list = copy_widget(fe.language_list, kListBytes);
     g.footer = copy_widget(word(page + kScreens + 4 * kFooterSlot), kListBytes);
     g.items = openrac_guest_static(kItemBytes * (OPENRAC_UI_ITEMS_MAX + 1));
     g.footer_items = openrac_guest_static(kItemBytes * (OPENRAC_UI_FOOTER_MAX + 1));
-    std::memset(G(g.items), 0, kItemBytes * (OPENRAC_UI_ITEMS_MAX + 1));
-    std::memset(G(g.footer_items), 0, kItemBytes * (OPENRAC_UI_FOOTER_MAX + 1));
+    openrac_guest_fill(g.items, 0, kItemBytes * (OPENRAC_UI_ITEMS_MAX + 1));
+    openrac_guest_fill(g.footer_items, 0, kItemBytes * (OPENRAC_UI_FOOTER_MAX + 1));
     g.game_footer_items = word(g.footer + kListItems);
     g.footer_flags = word(g.footer + kListFlags) | kFooterShrinks;
     put_word(g.title + kLabelText, static_cast<std::uint32_t>(page_text(game, 0)));
@@ -401,8 +408,8 @@ void build(const openrac_front_end& fe) {
 
     s.texts = openrac_guest_static(kTextBytes * kTexts);
     s.question = openrac_guest_static(kTextBytes * 4);
-    std::memset(G(s.texts), 0, kTextBytes * kTexts);
-    std::memset(G(s.question), 0, kTextBytes * 4);
+    openrac_guest_fill(s.texts, 0, kTextBytes * kTexts);
+    openrac_guest_fill(s.question, 0, kTextBytes * 4);
 
     for (int i = 0; i < kFirstLevels; ++i) {
         make_page(s.pages[static_cast<std::size_t>(i)], i, fe, fe.options_page);
@@ -460,7 +467,7 @@ void put_rows(gaddr page) {
 // opens the question page (exit_menu.h), as a mod's item opens its page.
 gaddr make_exit_row(const openrac_front_end& fe, gaddr options) {
     s.exit_item = openrac_guest_static(kItemBytes * 2);
-    std::memset(G(s.exit_item), 0, kItemBytes * 2);
+    openrac_guest_fill(s.exit_item, 0, kItemBytes * 2);
     put_item(
         s.exit_item, exit_menu::text_id(exit_menu::kExit), kActionPage, exit_menu::title_page(fe)
     );
@@ -509,7 +516,7 @@ void patch_main(const openrac_front_end& fe) {
         const mods::UiMainItem& item = *mods::ui_main_item(i);
         const auto index = static_cast<std::size_t>(i);
         s.main_items[index] = openrac_guest_static(kItemBytes * 2);
-        std::memset(G(s.main_items[index]), 0, kItemBytes * 2);
+        openrac_guest_fill(s.main_items[index], 0, kItemBytes * 2);
         put_text(kMainTexts + i, item.label);
         put_item(s.main_items[index], kMainTexts + i, kActionPage, s.pages[index].page);
         s.main_widgets[index] = copy_widget(options, kListBytes);
@@ -689,7 +696,7 @@ void show(int game, int page) {
         put_item(g.items + kItemBytes * static_cast<gaddr>(i), id, action, 0);
     }
 
-    std::memset(G(g.items + kItemBytes * static_cast<gaddr>(count)), 0, kItemBytes);
+    openrac_guest_fill(g.items + kItemBytes * static_cast<gaddr>(count), 0, kItemBytes);
     put_word(
         g.list + kListCursor,
         static_cast<std::uint32_t>(std::clamp(content.cursor, 0, std::max(count - 1, 0)))
@@ -721,12 +728,15 @@ void show(int game, int page) {
         put_item(g.footer_items + kItemBytes * static_cast<gaddr>(i), ids[i], kActionNone, 0);
     }
 
-    std::memset(G(g.footer_items + kItemBytes * static_cast<gaddr>(ids.size())), 0, kItemBytes);
+    openrac_guest_fill(g.footer_items + kItemBytes * static_cast<gaddr>(ids.size()), 0, kItemBytes);
     put_word(g.footer + kListItems, ids.empty() ? g.game_footer_items : g.footer_items);
 }
 
-std::span<const std::uint8_t> glyphs(const openrac_front_end& fe, int font) {
-    return {static_cast<const std::uint8_t*>(G(fe.fonts[font])), kGlyphBytes};
+// The glyph table of the game's font `font`, its bytes as the game keeps them.
+std::vector<std::uint8_t> glyphs(const openrac_front_end& fe, int font) {
+    std::vector<std::uint8_t> table(kGlyphBytes);
+    openrac_guest_export(table.data(), fe.fonts[font], table.size());
+    return table;
 }
 
 // The widths mod page `page`'s texts need: its title in the large font (the label's), its items in
@@ -1213,7 +1223,7 @@ void ask(const openrac_front_end& fe, const std::string& question, std::uint32_t
     // A newline is the game's (0x01).
     std::string text = options_menu::game_text(question);
     std::replace(text.begin(), text.end(), '\n', '\x01');
-    std::snprintf(static_cast<char*>(G(s.question)), kTextBytes * 4, "%s", text.c_str());
+    put_string(s.question, text, kTextBytes * 4);
     s.asking = true;
     s.tag = tag;
     s.kind = GREF(std::int32_t, fe.page_menu + kPromptKind);
@@ -1480,7 +1490,7 @@ gaddr text_at(int id) {
 }
 
 void put(int id, const std::string& utf8) {
-    std::snprintf(static_cast<char*>(G(text_at(id))), kTextBytes, "%s", game_line(utf8).c_str());
+    put_string(text_at(id), game_line(utf8), kTextBytes);
 }
 
 void tell(std::uint32_t kind, int item = -1, int value = 0, std::uint32_t tag = 0) {
@@ -1672,7 +1682,7 @@ void update(const openrac_front_end& fe) {
     }
     if (p.texts == 0) {
         p.texts = openrac_guest_static(kTextBytes * kAllTexts);
-        std::memset(G(p.texts), 0, kTextBytes * kAllTexts);
+        openrac_guest_fill(p.texts, 0, kTextBytes * kAllTexts);
     }
     for (int i = 0; i < count; ++i) {
         put(kItemText + i, mods::ui_pause_item(i)->label);

@@ -13,8 +13,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <span>
 
-#include "common/byte_order.h"
+#include "common/guest_memory.h"
 #include "common/ps2_float.h"
 
 namespace openrac::host {
@@ -42,7 +43,10 @@ constexpr float kUnlimitedReach = 4096.0f;
 // The moby's vertex alpha is fade * alpha (+0x23) >> 7, and below 0x80 it is drawn with the fading
 // TEST_1 (slti 0x80; sll 3 into the mode bits).
 std::optional<std::uint8_t> moby_proc_distance(
-    const std::uint8_t* moby, const renderer::Vec3& eye, const GameState::MobyView& view
+    std::span<const std::uint8_t> ram,
+    std::uint32_t moby,
+    const renderer::Vec3& eye,
+    const GameState::MobyView& view
 ) {
     using namespace openrac::ps2;
     if (view.scale != 1.0f) {
@@ -50,8 +54,8 @@ std::optional<std::uint8_t> moby_proc_distance(
         // the reach scaled (none when Unlimited), and the fade over the scaled reach's last 16
         // units.
         float s[4];
-        byte_order::copy_little_endian(s, moby, 4);
-        const auto dd = byte_order::read_little_endian<std::int16_t>(moby + 0x32);
+        guest_memory::read_numbers(s, ram, moby, 4);
+        const auto dd = guest_memory::read<std::int16_t>(ram, moby + 0x32);
         const float z = view.depth_axis[0] * (s[0] - eye[0] * 1024.0f)
                         + view.depth_axis[1] * (s[1] - eye[1] * 1024.0f)
                         + view.depth_axis[2] * (s[2] - eye[2] * 1024.0f);
@@ -77,8 +81,8 @@ std::optional<std::uint8_t> moby_proc_distance(
         return static_cast<std::uint8_t>(std::min(static_cast<long>(far) >> 7, 0x80L));
     }
     u32 sphere[4];
-    byte_order::copy_little_endian(sphere, moby, 4);
-    const auto distance = byte_order::read_little_endian<std::int16_t>(moby + 0x32);
+    guest_memory::read_numbers(sphere, ram, moby, 4);
+    const auto distance = guest_memory::read<std::int16_t>(ram, moby + 0x32);
     const u32 units = bits(1024.0f);
     u32 v[3];
     for (int i = 0; i < 3; ++i) {
@@ -123,11 +127,11 @@ bool beyond_the_sides(
 }  // namespace
 
 std::optional<std::uint8_t> moby_free_camera_reach(
-    const std::uint8_t* moby, const GameState& state
+    std::span<const std::uint8_t> ram, std::uint32_t moby, const GameState& state
 ) {
     float s[4];
-    byte_order::copy_little_endian(s, moby, 4);
-    const auto dd = byte_order::read_little_endian<std::int16_t>(moby + 0x32);
+    guest_memory::read_numbers(s, ram, moby, 4);
+    const auto dd = guest_memory::read<std::int16_t>(ram, moby + 0x32);
     if (!std::isfinite(s[0]) || !std::isfinite(s[1]) || !std::isfinite(s[2]) || !std::isfinite(s[3])
         || dd <= 0) {
         return std::nullopt;
@@ -150,11 +154,11 @@ std::optional<std::uint8_t> moby_free_camera_reach(
 }
 
 std::optional<std::uint8_t> moby_proc_distance_fade(
-    const std::uint8_t* moby, const GameState& state
+    std::span<const std::uint8_t> ram, std::uint32_t moby, const GameState& state
 ) {
     float sphere[4];
-    byte_order::copy_little_endian(sphere, moby, 4);
-    const auto distance = byte_order::read_little_endian<std::int16_t>(moby + 0x32);
+    guest_memory::read_numbers(sphere, ram, moby, 4);
+    const auto distance = guest_memory::read<std::int16_t>(ram, moby + 0x32);
     if (!std::isfinite(sphere[0]) || !std::isfinite(sphere[1]) || !std::isfinite(sphere[2])
         || !std::isfinite(sphere[3])) {
         return std::nullopt;
@@ -167,7 +171,7 @@ std::optional<std::uint8_t> moby_proc_distance_fade(
     // giant orange boxes turning with the turrets.
     const auto& eye = state.camera_position;
     if (state.moby_view) {
-        const auto pass = moby_proc_distance(moby, eye, *state.moby_view);
+        const auto pass = moby_proc_distance(ram, moby, eye, *state.moby_view);
         if (!pass) {
             return std::nullopt;
         }

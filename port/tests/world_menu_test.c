@@ -107,7 +107,7 @@ gaddr func_0020D348(int oclass) {
     const gaddr base = GREF(gaddr, MOBY_ARRAY);
     created_in = base;
     const gaddr m = base + 300u * MOBY_SIZE;
-    memset(G(m), 0, MOBY_SIZE);
+    openrac_guest_fill(m, 0, MOBY_SIZE);
     GREF(int16_t, m + MOBY_OCLASS) = (int16_t)oclass;
     /* A class the level has (a bolt's) has its class header. */
     GREF(gaddr, m + MOBY_CLASS) = oclass == 13 ? 0x00300000u : 0u;

@@ -67,10 +67,10 @@ static uint32_t section(int tag, gaddr* at) {
 }
 
 /* What was not set and `from` has, set: `value` for a flag of the levels', 1 for the others'. */
-static void merge(uint8_t* to, const uint8_t* from, uint32_t size, uint8_t value) {
+static void merge(gaddr to, const uint8_t* from, uint32_t size, uint8_t value) {
     for (uint32_t i = 0; i < size; ++i) {
-        if (from[i] != 0 && to[i] == 0) {
-            to[i] = value;
+        if (from[i] != 0 && GREF(uint8_t, to + i) == 0) {
+            GREF(uint8_t, to + i) = value;
         }
     }
 }
@@ -81,7 +81,7 @@ int rac1_shared_read(int tag, void* out, uint32_t size) {
     if (bytes == 0 || size < bytes || !rac1_level_running()) {
         return -1;
     }
-    memcpy(out, G(at), bytes);
+    openrac_guest_export(out, at, bytes);
     return (int)bytes;
 }
 
@@ -92,7 +92,7 @@ int rac1_shared_give(int tag, const void* data, uint32_t size) {
     if (bytes == 0 || size != bytes || !rac1_level_running()) {
         return 0;
     }
-    merge(G(at), data, bytes, tag == OPENRAC_GAME_SHARED_LEVEL_FLAGS ? DONE : 1);
+    merge(at, data, bytes, tag == OPENRAC_GAME_SHARED_LEVEL_FLAGS ? DONE : 1);
     return 1;
 }
 
@@ -100,7 +100,7 @@ int rac1_mission_state_read(int level, uint8_t* out) {
     if (level < 0 || level >= LEVELS || !rac1_level_running()) {
         return 0;
     }
-    memcpy(out, (uint8_t*)G(LEVEL_FLAGS) + level * LEVEL_FLAG_BYTES, LEVEL_FLAG_BYTES);
+    openrac_guest_export(out, LEVEL_FLAGS + (gaddr)level * LEVEL_FLAG_BYTES, LEVEL_FLAG_BYTES);
     return 1;
 }
 
@@ -108,7 +108,7 @@ int rac1_mission_state_write(int level, const uint8_t* in) {
     if (level < 0 || level >= LEVELS || !rac1_level_running()) {
         return 0;
     }
-    merge((uint8_t*)G(LEVEL_FLAGS) + level * LEVEL_FLAG_BYTES, in, LEVEL_FLAG_BYTES, DONE);
+    merge(LEVEL_FLAGS + (gaddr)level * LEVEL_FLAG_BYTES, in, LEVEL_FLAG_BYTES, DONE);
     return 1;
 }
 
@@ -116,10 +116,10 @@ int rac1_mission_state_clear(int level, const uint8_t* flags) {
     if (level < 0 || level >= LEVELS || !rac1_level_running()) {
         return 0;
     }
-    uint8_t* row = (uint8_t*)G(LEVEL_FLAGS) + level * LEVEL_FLAG_BYTES;
+    const gaddr row = LEVEL_FLAGS + (gaddr)level * LEVEL_FLAG_BYTES;
     for (unsigned i = 0; i < LEVEL_FLAG_BYTES; ++i) {
         if (flags[i] != 0) {
-            row[i] = 0;
+            GREF(uint8_t, row + i) = 0;
         }
     }
     return 1;

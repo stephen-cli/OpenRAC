@@ -140,12 +140,18 @@ int rac1_moby_pool_room(int want) {
 static uint32_t sim_digest;
 static int sim_digest_level = -1;
 
+/* The digest's reader of records in game memory: `from` is their address. */
+static void read_sim_records(void* from, uint8_t* to, uint32_t at, uint32_t size) {
+    openrac_guest_export(to, *(const gaddr*)from + at, size);
+}
+
 static void read_sim_digest(gaddr header) {
     const gaddr mobys = header + (gaddr)GREF(int, header + HEADER_MOBYS);
     const int32_t count = GREF(int32_t, mobys);
     const gaddr records = mobys + MOBYS_RECORDS;
     const uint32_t room = openrac_guest_ram_size > records ? openrac_guest_ram_size - records : 0;
-    sim_digest = sim_digest_records(G(records), count, room);
+    gaddr from = records;
+    sim_digest = sim_digest_records_from(read_sim_records, &from, count, room);
     sim_digest_level = GREF(int, OPENRAC_DATA(CURRENT_LEVEL));
 }
 

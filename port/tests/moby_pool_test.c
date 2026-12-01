@@ -122,7 +122,7 @@ static void check_map_spawn(void) {
     const gaddr first = HEADER + SECTION + 0x10;
     const gaddr hero = first + 0x78;
     header(HEADER, 2, 256);
-    memset(G(first), 0, 2 * 0x78);
+    openrac_guest_fill(first, 0, 2 * 0x78);
     GREF(int, first) = 0x78;
     GREF(int, hero) = 0x78;
     GREF(int, first + 0x18) = 500;
@@ -177,7 +177,7 @@ enum {
 };
 
 static gaddr run(int count) {
-    memset(G(ARRAY), 0, (size_t)(count + 1) * 0x100u);
+    openrac_guest_fill(ARRAY, 0, (size_t)(count + 1) * 0x100u);
     for (int i = 0; i < count; ++i) {
         const gaddr m = ARRAY + (gaddr)i * 0x100u;
         GREF(signed char, m + 0x21) = -1;

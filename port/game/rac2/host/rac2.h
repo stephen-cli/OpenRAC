@@ -43,11 +43,14 @@ void rac2_install_play(void);
 /* The mods' pages in the title's main menu (mod_pages.c): the table installed (from
  * rac2_install_tools); the label of a text id of theirs, or 0; whether one of them is drawn by the
  * 16:9 page's object now (its update then only moves the panel), and its draw, the page's title put
- * in `title` (options.c's wraps). */
+ * in game memory at `title` (options.c's wraps). */
 void rac2_install_mod_pages(void);
 uint32_t rac2_mod_pages_text(int id);
 int rac2_mod_pages_tick(void);
-int rac2_mod_pages_draw(char* title, unsigned title_bytes);
+int rac2_mod_pages_draw(uint32_t title, unsigned title_bytes);
+/* A host string put in game memory at `at`, cut to fit `capacity` bytes with its end
+ * (mod_pages.c). */
+void rac2_put_text(uint32_t at, unsigned capacity, const char* text);
 /* The pause menu's (options.c's Options list, after Video): the mods' items shown (at most
  * OPENRAC_UI_PAUSE_ITEMS_MAX), item `index`'s label's and description's text ids, its page (a copy
  * of the Camera page's description) made known, and the text a pause page's title is drawn from. */

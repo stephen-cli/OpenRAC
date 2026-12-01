@@ -96,14 +96,12 @@ void func_00280270(int x, int y, gaddr text, int length) {
 
 static float f32_at(gaddr a) {
     float v;
-    memcpy(&v, G(a), sizeof v);
+    openrac_guest_read_words(&v, a, 1);
     return v;
 }
 
 static int32_t s32_at(gaddr a) {
-    int32_t v;
-    memcpy(&v, G(a), sizeof v);
-    return v;
+    return (int32_t)openrac_guest_u32(a);
 }
 
 /* The GUI's text element draw (0x00336A78, the decompilation's C with the

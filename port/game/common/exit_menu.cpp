@@ -5,8 +5,7 @@
 
 #include "exit_menu.h"
 
-#include <cstdio>
-#include <cstring>
+#include <algorithm>
 #include <string>
 
 #include <SDL3/SDL.h>
@@ -180,7 +179,9 @@ std::uint32_t text(int id) {
     const gaddr at = s.texts + kTextBytes * static_cast<gaddr>(index);
     // Written at each lookup: the player may have changed the language since.
     const std::string shown = options_menu::game_text(kWords[index].text[options_menu::language()]);
-    std::snprintf(static_cast<char*>(G(at)), kTextBytes, "%s", shown.c_str());
+    const std::size_t length = std::min<std::size_t>(shown.size(), kTextBytes - 1);
+    openrac_guest_import(at, shown.data(), length);
+    GREF(char, at + static_cast<gaddr>(length)) = 0;
     return at;
 }
 
@@ -195,10 +196,10 @@ gaddr title_page(const openrac_front_end& fe) {
     s.title = openrac_guest_static(kWidgetCopy);
     s.list = openrac_guest_static(kWidgetCopy);
     s.items = openrac_guest_static(kItemBytes * 3);
-    std::memcpy(G(s.page), G(fe.options_page), kPageCopy);
-    std::memcpy(G(s.title), G(fe.language_title), kWidgetCopy);
-    std::memcpy(G(s.list), G(fe.language_list), kWidgetCopy);
-    std::memset(G(s.items), 0, kItemBytes * 3);
+    openrac_guest_copy(s.page, fe.options_page, kPageCopy);
+    openrac_guest_copy(s.title, fe.language_title, kWidgetCopy);
+    openrac_guest_copy(s.list, fe.language_list, kWidgetCopy);
+    openrac_guest_fill(s.items, 0, kItemBytes * 3);
     put_item(s.items, kYes);
     put_item(s.items + kItemBytes, kNo);
     GREF(std::int32_t, s.title + kLabelText) = text_id(kAsk);

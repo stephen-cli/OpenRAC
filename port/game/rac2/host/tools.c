@@ -181,12 +181,11 @@ static int game_mode(uint32_t* mode);
 static uint32_t map_list_length(gaddr list) {
     uint32_t total = 0;
     for (uint32_t at = 0; at + 2 <= MAP_LIST_MAX && list + at + 2 <= 0x02000000u; at += 2) {
-        const uint8_t* pair = G(list + at);
-        total += pair[0];
+        total += GREF(uint8_t, list + at);
         if (total == MAP_RUNS) {
             return at + 2;
         }
-        total += pair[1];
+        total += GREF(uint8_t, list + at + 1u);
     }
     return 0;
 }
@@ -197,6 +196,7 @@ static void map_watch(unsigned frame) {
     static int list_level = -1;
     static uint32_t length;
     static uint8_t copy[MAP_LIST_MAX];
+    static uint8_t current[MAP_LIST_MAX]; /* the list as game memory has it this frame */
     if (mode < 0) {
         const char* value = openrac_env_string("OPENRAC_MAP_WATCH");
         mode = value != NULL && *value != '\0';
@@ -215,12 +215,13 @@ static void map_watch(unsigned frame) {
     }
     const uint32_t now_length = map_list_length(now);
     if (now_length != 0) {
+        openrac_guest_export(current, now, now_length);
         if (now != list || now_length != length || level != list_level
-            || memcmp(copy, G(now), now_length) != 0) {
+            || memcmp(copy, current, now_length) != 0) {
             list = now;
             length = now_length;
             list_level = level;
-            memcpy(copy, G(now), now_length);
+            memcpy(copy, current, now_length);
             fprintf(stderr, "[map watch] frame %u: level %d's map list at %08x, %u bytes\n", frame,
                     level, list, length);
         }
@@ -233,7 +234,7 @@ static void map_watch(unsigned frame) {
     uint32_t first = length, changed = 0;
     if (now == list) {
         for (uint32_t i = 0; i < length; ++i) {
-            if (((const uint8_t*)G(now))[i] != copy[i]) {
+            if (GREF(uint8_t, now + i) != copy[i]) {
                 first = i < first ? i : first;
                 ++changed;
             }
@@ -255,7 +256,7 @@ static void map_watch(unsigned frame) {
         }
         fprintf(stderr, "\n[map watch] +%x now:", from);
         for (uint32_t i = from; i < to; ++i) {
-            fprintf(stderr, " %02x", ((const uint8_t*)G(now))[i]);
+            fprintf(stderr, " %02x", GREF(uint8_t, now + i));
         }
         fprintf(stderr, "\n");
     }
@@ -326,7 +327,7 @@ static int hero_position(float xyz[3]) {
     if (!in_level()) {
         return 0;
     }
-    memcpy(xyz, G(RAC2_g_heroPos), 12);
+    openrac_guest_read_words(xyz, RAC2_g_heroPos, 3);
     return 1;
 }
 
@@ -334,8 +335,8 @@ static int hero(float position[3], float rotation[3], int32_t* state) {
     if (!in_level()) {
         return 0;
     }
-    memcpy(position, G(RAC2_g_heroPos), 12);
-    memcpy(rotation, G(RAC2_g_heroOrientVec), 12);
+    openrac_guest_read_words(position, RAC2_g_heroPos, 3);
+    openrac_guest_read_words(rotation, RAC2_g_heroOrientVec, 3);
     *state = GREF(int32_t, RAC2_g_heroState);
     return 1;
 }
@@ -533,7 +534,7 @@ static int teleport(const float xyz[3]) {
     if (!in_level()) {
         return 0;
     }
-    memcpy(G(RAC2_g_heroPos), xyz, 12);
+    openrac_guest_write_words(RAC2_g_heroPos, xyz, 3);
     return 1;
 }
 
@@ -605,11 +606,29 @@ static void front_end_start_level(int level) {
     rac2_start_level(level, 1);
 }
 
+/* The moby a pointer field of the hero state names, 0 for none that is whole and live. */
+static gaddr hero_moby_at(gaddr field) {
+    const gaddr moby = openrac_guest_u32(field);
+    if (!rac2_hero_moby_whole(moby, openrac_guest_ram_size)
+        || GREF(uint8_t, moby + RAC2_HERO_MOBY_STATE) >= 0x80u) {
+        return 0;
+    }
+    return moby;
+}
+
 /* Reads the resident hero state for the shared shadow rig; position is at +0x80 (play.c). */
 static unsigned hero_shadow_casters(gaddr* addresses, unsigned capacity) {
-    return rac2_hero_attachments(
-        openrac_guest_base, openrac_guest_ram_size, RAC2_g_heroPos - 0x80u, addresses, capacity
-    );
+    const gaddr hero = RAC2_g_heroPos - 0x80u;
+    rac2_hero_rig rig;
+    rig.body = hero_moby_at(hero + RAC2_HERO_BODY);
+    for (unsigned slot = 0; slot < RAC2_HERO_SLOTS; ++slot) {
+        const gaddr at = hero + RAC2_HERO_SLOT_FIRST + slot * RAC2_HERO_SLOT_SIZE;
+        rig.detached[slot] = GREF(uint8_t, at + RAC2_HERO_SLOT_DETACHED);
+        for (unsigned part = 0; part < RAC2_HERO_SLOT_MOBYS; ++part) {
+            rig.mobys[slot][part] = hero_moby_at(at + part * 4u);
+        }
+    }
+    return rac2_hero_attachment_list(&rig, addresses, capacity);
 }
 
 static const openrac_front_end front_end = {

@@ -8,11 +8,11 @@
 #include "game/common/frontend/scenery_capture.h"
 
 #include <algorithm>
-#include <cstring>
+#include <bit>
 #include <optional>
 #include <utility>
 
-#include "common/byte_order.h"
+#include "common/guest_memory.h"
 #include "openrac/guest.h"
 
 namespace openrac::frontend {
@@ -41,7 +41,7 @@ struct Capture {
             return 0;
         }
 
-        const auto at = byte_order::read_little_endian<gaddr>(ram.data() + word);
+        const auto at = guest_memory::read<gaddr>(ram, word);
         return at != 0 && at % 16 == 0 && at + count * size <= ram.size() ? at : 0;
     }
 
@@ -54,7 +54,7 @@ struct Capture {
             return std::nullopt;
         }
 
-        return byte_order::read_little_endian<std::uint32_t>(ram.data() + at);
+        return guest_memory::read<std::uint32_t>(ram, at);
     }
 
     // Measures a sphere centre along the captured game view, in world units.
@@ -93,11 +93,11 @@ struct Capture {
 
             // Each record stores four padded columns; capture only their three affine lanes.
             for (std::size_t i = 0; i < count; ++i) {
-                const std::uint8_t* m = ram.data() + at + i * 0x40;
+                const std::size_t m = at + i * 0x40;
 
                 // Padding lanes do not form part of the scene's affine matrix.
                 for (std::size_t c = 0; c < 4; ++c) {
-                    byte_order::copy_little_endian(&out[i][c * 3], m + c * 0x10, 3);
+                    guest_memory::read_numbers(&out[i][c * 3], ram, m + c * 0x10, 3);
                 }
             }
         }
@@ -118,14 +118,17 @@ struct Capture {
 
             // Persistent hiding and far distance apply to both visible geometry and shadow casters.
             for (std::size_t i = 0; i < counts[0]; ++i) {
-                const std::uint8_t* r = ram.data() + at + i * 0x20;
-                byte_order::copy_little_endian(output.scenery.tie_spheres[i].data(), r, 4);
-                byte_order::copy_little_endian(&output.scenery.tie_lights[i], r + 0x1A, 1);
-                const std::uint32_t steps = std::min<std::uint32_t>(r[0x1C], cap_steps);
+                const std::size_t r = at + i * 0x20;
+                guest_memory::read_numbers(output.scenery.tie_spheres[i].data(), ram, r, 4);
+                output.scenery.tie_lights[i] = guest_memory::read<std::uint16_t>(ram, r + 0x1A);
+                const std::uint32_t steps = std::min<std::uint32_t>(
+                    guest_memory::read<std::uint8_t>(ram, r + 0x1C), cap_steps
+                );
                 const bool far =
                     cap_steps != 0
                     && beyond(output.scenery.tie_spheres[i].data(), static_cast<float>(steps << 4));
-                output.scenery.tie_hidden[i] = (r[0x1E] & 4) || far;
+                output.scenery.tie_hidden[i] =
+                    (guest_memory::read<std::uint8_t>(ram, r + 0x1E) & 4) || far;
             }
         }
     }
@@ -158,7 +161,7 @@ struct Capture {
         float far_cull = 0.0f;
 
         if (const auto bits = word_at_address(words[2] - 0x14)) {
-            std::memcpy(&far_cull, &*bits, 4);
+            far_cull = std::bit_cast<float>(*bits);
         }
 
         output.scenery.terrain_occlusion.resize(*count);
@@ -166,11 +169,10 @@ struct Capture {
 
         // Copy the occlusion word and compare each sphere's near side with the scaled far cap.
         for (std::size_t i = 0; i < *count; ++i) {
-            const std::uint8_t* r = ram.data() + at + i * 0x40;
-            output.scenery.terrain_occlusion[i] =
-                static_cast<std::uint16_t>(r[0x3B] << 8 | r[0x3A]);
+            const std::size_t r = at + i * 0x40;
+            output.scenery.terrain_occlusion[i] = guest_memory::read<std::uint16_t>(ram, r + 0x3A);
             float sphere_units[4];
-            byte_order::copy_little_endian(sphere_units, r, 4);
+            guest_memory::read_numbers(sphere_units, ram, r, 4);
             const float sphere[4] =
                 {sphere_units[0] / 1024.0f,
                  sphere_units[1] / 1024.0f,
@@ -194,21 +196,22 @@ struct Capture {
             float cap = 0.0f;
 
             if (const auto bits = words[3] != 0 ? word_at_address(words[3] + 0x10) : std::nullopt) {
-                std::memcpy(&cap, &*bits, 4);
+                cap = std::bit_cast<float>(*bits);
             }
 
             output.shrub_cap = cap;
 
             // Keep offscreen shrubs resident while respecting authored hiding and far distance.
             for (std::size_t i = 0; i < counts[1]; ++i) {
-                const std::uint8_t* r = ram.data() + at + i * 0x20;
-                byte_order::copy_little_endian(output.scenery.shrub_spheres[i].data(), r, 4);
-                byte_order::copy_little_endian(&output.scenery.shrub_lights[i], r + 0x1E, 1);
-                const auto own = byte_order::read_little_endian<float>(r + 0x10);
+                const std::size_t r = at + i * 0x20;
+                guest_memory::read_numbers(output.scenery.shrub_spheres[i].data(), ram, r, 4);
+                output.scenery.shrub_lights[i] = guest_memory::read<std::uint16_t>(ram, r + 0x1E);
+                const auto own = guest_memory::read<float>(ram, r + 0x10);
                 const float reach = std::min(own, cap);
                 const bool far =
                     cap > 0.0f && beyond(output.scenery.shrub_spheres[i].data(), reach);
-                output.scenery.shrub_hidden[i] = (r[0x16] & 1) || far;
+                output.scenery.shrub_hidden[i] =
+                    (guest_memory::read<std::uint8_t>(ram, r + 0x16) & 1) || far;
             }
         }
     }

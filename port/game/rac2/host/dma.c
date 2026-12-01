@@ -14,13 +14,11 @@
 #include "rac2.h"
 
 static uint32_t reg(gaddr at) {
-    uint32_t v;
-    memcpy(&v, G(at), sizeof v);
-    return v;
+    return openrac_guest_u32(at);
 }
 
 static void set_reg(gaddr at, uint32_t v) {
-    memcpy(G(at), &v, sizeof v);
+    openrac_guest_set_u32(at, v);
 }
 
 /* sceDmaSend (0x00127220, the same instructions as rac1-pal's): as the shared

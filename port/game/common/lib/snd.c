@@ -9,6 +9,7 @@
  * engine; movie sound is the movie player's. Disc reads made through the library's
  * stream-safe calls go to the disc replacement. */
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "openrac/game_host.h"
 #include "openrac/game_lib.h"
@@ -52,10 +53,43 @@ unsigned int openrac_lib_snd_BankLoadByLoc(int sector, int offset) { /* snd_Bank
 
 /* snd_BankLoadFromEE_CB(bank, callback, argument): a bank in EE memory, loaded at once; the
  * callback is told, as the IOP's answer would: callback(handle, argument). */
+#if defined(OPENRAC_MIRRORED_MEMORY)
+/* The bank file at `at`, `available` bytes of memory from there on, loaded: game memory is not the
+ * file's bytes in a row (guest.h), so the file is copied out, as long as its header says
+ * ({u32 type, u32 count, {u32 offset, u32 size}[count]}; the engine checks the header itself). */
+static unsigned int load_bank_at(gaddr at, uint32_t available) {
+    uint32_t count = available >= 8 ? openrac_guest_u32(at + 4) : 0;
+    if (count > 8 || available < 8 + count * 8) {
+        count = 0;
+    }
+    uint64_t end = 8;
+    for (uint32_t i = 0; i < count; i++) {
+        const uint64_t part = (uint64_t)openrac_guest_u32(at + 8 + i * 8)
+                              + openrac_guest_u32(at + 12 + i * 8);
+        end = part > end ? part : end;
+    }
+    if (end > available) {
+        end = available;
+    }
+    void* file = malloc((size_t)end);
+    if (file == NULL) {
+        return 0;
+    }
+    openrac_guest_export(file, at, (size_t)end);
+    const unsigned int handle = openrac_sound_load_bank(file, (size_t)end);
+    free(file);
+    return handle;
+}
+#else
+static unsigned int load_bank_at(gaddr at, uint32_t available) {
+    return openrac_sound_load_bank(G(at), available);
+}
+#endif
+
 void openrac_lib_snd_BankLoadFromEE_CB(int bank, int callback, long long argument) {
     const gaddr at = openrac_guest_ram_address((gaddr)bank);
     const unsigned int handle = bank != 0 && at < openrac_guest_ram_size
-                                    ? openrac_sound_load_bank(G(at), openrac_guest_ram_size - at)
+                                    ? load_bank_at(at, openrac_guest_ram_size - at)
                                     : 0;
     if (callback != 0) {
         GFN(void (*)(int, long long), (gaddr)callback)((int)handle, argument);

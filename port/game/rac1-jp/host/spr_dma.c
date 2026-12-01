@@ -30,7 +30,7 @@ static void spr_from_memory(uint32_t madr, uint32_t sadr, uint32_t qwc) {
     if (to + bytes > GUEST_SCRATCHPAD_SIZE) {
         bytes = GUEST_SCRATCHPAD_SIZE - to;
     }
-    memmove(G(GUEST_SCRATCHPAD + to), G(from), bytes);
+    openrac_guest_copy(GUEST_SCRATCHPAD + to, from, bytes);
     GREF(volatile uint32_t, D9_MADR) = madr + qwc * 16u;
     GREF(volatile uint32_t, D9_SADR) = sadr + qwc * 16u;
     GREF(volatile uint32_t, D9_QWC) = 0;

@@ -131,8 +131,8 @@ void rac1_hero_guard_begin(void) {
     guard.air = GREF(int16_t, HERO_AIR_FRAMES);
     guard.camera_stopped = GREF(uint8_t, HERO_CAMERA_STOPPED);
     guard.fade_pending = GREF(uint8_t, HERO_FADE_PENDING);
-    memcpy(guard.rotation, G(HERO_ROTATION), sizeof guard.rotation);
-    memcpy(guard.hand, G(HERO_HAND), sizeof guard.hand);
+    openrac_guest_export(guard.rotation, HERO_ROTATION, sizeof guard.rotation);
+    openrac_guest_export(guard.hand, HERO_HAND, sizeof guard.hand);
 }
 
 void rac1_hero_guard_show(int32_t state, int32_t health, uint32_t flags) {
@@ -149,7 +149,7 @@ int rac1_hero_guard_read(
     if (!guard.on) {
         return 0;
     }
-    memcpy(position, G(HERO_POSITION), 3 * sizeof(float));
+    openrac_guest_read_words(position, HERO_POSITION, 3);
     *yaw = GREF(float, HERO_ROTATION + 8u);
     *state = GREF(int32_t, HERO_STATE);
     *health = GREF(int32_t, HERO_HEALTH);
@@ -168,8 +168,8 @@ void rac1_hero_guard_end(gaddr moby) {
     GREF(int16_t, HERO_AIR_FRAMES) = guard.air;
     GREF(uint8_t, HERO_CAMERA_STOPPED) = guard.camera_stopped;
     GREF(uint8_t, HERO_FADE_PENDING) = guard.fade_pending;
-    memcpy(G(HERO_ROTATION), guard.rotation, sizeof guard.rotation);
-    memcpy(G(HERO_HAND), guard.hand, sizeof guard.hand);
+    openrac_guest_import(HERO_ROTATION, guard.rotation, sizeof guard.rotation);
+    openrac_guest_import(HERO_HAND, guard.hand, sizeof guard.hand);
     /* Its meal was another game's hero, so no respawn of this game's will end the copy to his
      * position: without this it would carry this game's hero off at its next update with no
      * stand-in. */
@@ -268,8 +268,8 @@ static gaddr vectors(void) {
 /* Hero_ResetToPosition where he is, in `state`, the camera left alone. */
 static void reset_in_state(int state) {
     const gaddr room = vectors();
-    memcpy(G(room), G(HERO_POSITION), 16);
-    memcpy(G(room + 16u), G(HERO_ROTATION), 16);
+    openrac_guest_copy(room, HERO_POSITION, 16);
+    openrac_guest_copy(room + 16u, HERO_ROTATION, 16);
     func_L00_00217718(room, room + 16u, state, 0);
 }
 
@@ -295,7 +295,7 @@ static void hold(void) {
     }
     float was[3];
     float at[3];
-    memcpy(was, G(HERO_POSITION), sizeof was);
+    openrac_guest_read_words(was, HERO_POSITION, 3);
     memcpy(at, was, sizeof at);
     grab_step(at, grab.wanted);
     for (unsigned c = 0; c < 3; ++c) {

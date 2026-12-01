@@ -354,7 +354,7 @@ gaddr openrac_guest_string(const char* s, size_t size) {
     if (at + size > GUEST_STRINGS + GUEST_STRINGS_SIZE) {
         fatalf("the string region is full");
     }
-    std::memcpy(G(at), s, size);
+    openrac_guest_import(at, s, size);
     g_strings_next = (at + static_cast<gaddr>(size) + 3) & ~3u;
     g_strings.emplace(std::move(key), at);
     g_allocation_generation.fetch_add(1, std::memory_order_relaxed);
@@ -597,7 +597,7 @@ openrac_host_fn openrac_guest_function(gaddr address) {
         // place's own target, read from the program in memory.
         for (int depth = 0; depth < 4 && g_ambiguous.count(e->fn) != 0; ++depth) {
             std::uint32_t w[7];
-            words_at(w, G(address), 7);
+            openrac_guest_read_words(w, address, 7);
             if (w[0] != 0x27BDFFF0u || w[1] != 0x7FBF0000u || (w[2] >> 26) != 3 || w[3] != 0
                 || w[4] != 0x7BBF0000u || w[5] != 0x03E00008u || w[6] != 0x27BD0010u) {
                 break;
@@ -618,7 +618,7 @@ openrac_host_fn openrac_guest_function(gaddr address) {
     // another function, which the game points at as a callback that does nothing.
     if (address + 8 <= 0x02000000u && (address & 3) == 0) {
         std::uint32_t w[2];
-        words_at(w, G(address), 2);
+        openrac_guest_read_words(w, address, 2);
         const bool returns_zero = w[1] == 0 || w[1] == 0x0000102Du || w[1] == 0x00001025u || w[1] == 0x00001021u;
         if (w[0] == 0x03E00008u && returns_zero) {
             return reinterpret_cast<openrac_host_fn>(&returns_nothing);
@@ -676,7 +676,7 @@ static gaddr folded_call(const uint32_t* places, int count, gaddr caller, uint32
     bool several = false;
     for (std::uint32_t i = 0; i * 4 < size && result == 0; ++i) {
         std::uint32_t w;
-        w = word_at(G(caller + i * 4));
+        w = openrac_guest_u32(caller + i * 4);
         if ((w >> 26) != 3) {
             continue;
         }
@@ -729,7 +729,7 @@ static gaddr folded_address(
     int seen = 0;
     for (std::uint32_t i = 0; i * 4 < size && result == 0; ++i) {
         std::uint32_t w;
-        w = word_at(G(caller + i * 4));
+        w = openrac_guest_u32(caller + i * 4);
         const std::uint32_t op = w >> 26;
         const std::uint32_t rs = (w >> 21) & 31;
         const std::uint32_t rt = (w >> 16) & 31;
@@ -1108,7 +1108,7 @@ std::uint32_t exe_word(gaddr at) {
 
 std::uint32_t game_word(gaddr at) {
     std::uint32_t w;
-    w = word_at(G(at));
+    w = openrac_guest_u32(at);
     return w;
 }
 
@@ -1855,7 +1855,7 @@ int openrac_guest_restore_level_program(int level) {
         if (!openrac::runtime::Memory::get().mapped(chunk.base, chunk.bytes.size())) {
             return -1;
         }
-        std::memcpy(G(chunk.base), chunk.bytes.data(), chunk.bytes.size());
+        openrac_guest_import(chunk.base, chunk.bytes.data(), chunk.bytes.size());
     }
     g_overlay = level;
     return 0;
@@ -1970,14 +1970,14 @@ static gaddr data_in_copy(int from, gaddr canon, uint32_t size, gaddr self, gadd
         }
         if (overlay == from) {
             std::uint32_t w;
-            w = word_at(G(at));
+            w = openrac_guest_u32(at);
             return w;
         }
         return level_reader(from, at);
     };
     const auto self_word = [&](gaddr at) {
         std::uint32_t w;
-        w = word_at(G(at));
+        w = openrac_guest_u32(at);
         return w;
     };
     // addiu, ori, and the loads and stores (lb .. sw, lwc1, swc1, ld, sd, lq, sq) that take %lo.
@@ -2044,14 +2044,14 @@ static gaddr code_in_copy_at(int from, int overlay, gaddr canon, uint32_t size, 
     const auto canon_word = [&](gaddr at) -> std::uint32_t {
         if (overlay == from) {
             std::uint32_t w;
-            w = word_at(G(at));
+            w = openrac_guest_u32(at);
             return w;
         }
         return level_reader(from, at);
     };
     const auto self_word = [&](gaddr at) {
         std::uint32_t w;
-        w = word_at(G(at));
+        w = openrac_guest_u32(at);
         return w;
     };
     const auto formed = [](std::uint32_t hi, std::uint32_t lo) -> gaddr {
@@ -2169,7 +2169,7 @@ static gaddr call_in_copy(int from, gaddr canon, uint32_t size, gaddr self, gadd
         }
         if (overlay == from) {
             std::uint32_t w;
-            w = word_at(G(at));
+            w = openrac_guest_u32(at);
             return w;
         }
         return level_reader(from, at);
@@ -2178,7 +2178,7 @@ static gaddr call_in_copy(int from, gaddr canon, uint32_t size, gaddr self, gadd
     for (std::uint32_t i = 0; i * 4 < size; ++i) {
         const std::uint32_t w = canon_word(canon + i * 4);
         if ((w >> 26) == 3 && ((w & 0x03FFFFFFu) << 2) == (target & 0x0FFFFFFFu)) {
-            const std::uint32_t mine = word_at(G(self + i * 4));
+            const std::uint32_t mine = openrac_guest_u32(self + i * 4);
             if ((mine >> 26) == 3) {
                 result = (self & 0xF0000000u) | ((mine & 0x03FFFFFFu) << 2);
             }
@@ -2222,7 +2222,7 @@ static gaddr hook_in_copy(
         if ((w >> 26) != 3 || ((w & 0x03FFFFFFu) << 2) != (stub & 0x0FFFFFFFu)) {
             continue;
         }
-        const std::uint32_t mine = word_at(G(self + i * 4));
+        const std::uint32_t mine = openrac_guest_u32(self + i * 4);
         const gaddr target = (mine >> 26) == 3 ? (self & 0xF0000000u) | ((mine & 0x03FFFFFFu) << 2) : fallback;
         if (seen == 0) {
             first = target;
@@ -2275,7 +2275,7 @@ static gaddr relocate_level_code(int from, gaddr address) {
             bool same = size >= 8;
             for (std::uint32_t off = 0; same && off < size; off += 4) {
                 std::uint32_t w;
-                w = word_at(G(place + off));
+                w = openrac_guest_u32(place + off);
                 same = without_addresses(w) == without_addresses(level_reader(from, address + off));
             }
             if (same) {

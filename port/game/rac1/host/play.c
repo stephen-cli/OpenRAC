@@ -470,11 +470,11 @@ static gaddr figure_spawn(void) {
     GREF(float, moby + MOBY_SCALE) = GREF(float, hero + MOBY_SCALE);
     GREF(uint8_t, moby + MOBY_UPDATE_DIST) = 0xFF;
     GREF(int16_t, moby + MOBY_DRAW_DIST) = FIGURE_DRAW_DIST;
-    memcpy(G(moby + MOBY_COLOUR), G(hero + MOBY_COLOUR), 8);
+    openrac_guest_copy(moby + MOBY_COLOUR, hero + MOBY_COLOUR, 8);
     GREF(uint32_t, moby + MOBY_LIGHT) = GREF(uint32_t, hero + MOBY_LIGHT);
     /* Where the hero is until the mod poses it. */
-    memcpy(G(moby + MOBY_POS), G(hero + MOBY_POS), 16);
-    memcpy(G(moby + MOBY_ROT), G(hero + MOBY_ROT), 16);
+    openrac_guest_copy(moby + MOBY_POS, hero + MOBY_POS, 16);
+    openrac_guest_copy(moby + MOBY_ROT, hero + MOBY_ROT, 16);
     const gaddr pvars = GREF(gaddr, moby + MOBY_PVARS);
     if (pvars != 0) {
         GREF(uint32_t, pvars) = FIGURE_MARK;
@@ -689,7 +689,7 @@ static int start(int level, const uint8_t* save, uint32_t size) {
         return 0;
     }
     const gaddr room = save_room();
-    memcpy(G(room), save, size);
+    openrac_guest_import(room, save, size);
     /* A fresh state under the save (NewGameInit, its level the game's own 0). */
     const int kept = openrac_game_start_level;
     openrac_game_start_level = -1;
@@ -728,7 +728,7 @@ static uint32_t save_capture(uint8_t* out, uint32_t size) {
         return 0;
     }
     if (out != NULL && size >= total) {
-        memcpy(out, G(room), (size_t)total);
+        openrac_guest_export(out, room, (size_t)total);
     }
     return (uint32_t)total;
 }

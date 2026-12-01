@@ -31,12 +31,19 @@ cmake --build build/be-ppc && (cd build/be-ppc && OPENRAC_SCRIPT_BUDGET_MS=100 c
 The build's `-k 0` keeps it going past errors so one build lists every
 file that does not compile.
 
-The game's own memory keeps the console's byte order on every host. On
-the big-endian build the translated C and the hand-written C read and
-write it through GCC's `scalar_storage_order` (`guest.h`: `GREF` and
-`OPENRAC_GUEST_ORDER`), the runtime and the libraries through
-`openrac_le32` and the `openrac_guest_*` accessors, and the asset readers
-through `common/byte_order.h`, which swaps a record field by field. The
+The game's numbers are little-endian on every host. On the big-endian
+build game memory is mirrored: each 16 bytes of game addresses are kept
+in reverse, so a number lies in the host's own order and `GREF`
+(`guest.h`) reads and writes it without a swap. Only a number has a host
+address there: a record or an array is reached a number at a time, and
+bytes that enter or leave game memory go through `openrac_guest_import`
+and `openrac_guest_export`. A record's value held in the host is the
+console's bytes, declared under GCC's `scalar_storage_order`
+(`OPENRAC_GUEST_ORDER`); the window's readers go through
+`common/guest_memory.h`, and the asset readers through
+`common/byte_order.h`, which swaps a record field by field. The
+test programs that own a flat block of game memory link only without
+`OPENRAC_PACKED_MEMORY`. The
 port's tests, run under QEMU with the toolchain file's emulator, are the
 readers' check: they read synthetic data through the same readers.
 QEMU runs the mods' Luau scripts some ten times slower than the host, so the

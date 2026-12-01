@@ -35,7 +35,10 @@ enum {
 };
 
 static void put(uint8_t* table, int record, int offset, uint32_t word) {
-    memcpy(table + record * RECORD + offset, &word, 4);
+    /* The file's order, on any host. */
+    for (int i = 0; i < 4; ++i) {
+        table[record * RECORD + offset + i] = (uint8_t)(word >> (8 * i));
+    }
 }
 
 /* Six spawn points in the manner of Hoven's 561 to 566. */

@@ -8,13 +8,12 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <format>
 #include <fstream>
 #include <iterator>
 #include <string_view>
 
-#include "common/byte_order.h"
+#include "common/guest_memory.h"
 #include "common/ps2_float.h"
 #include "game/common/moby_proc.h"
 #include "openrac/guest.h"
@@ -68,9 +67,9 @@ T at(std::span<const std::uint8_t> ram, std::uint32_t address) {
     T value{};
     address = openrac_guest_ram_address_for_size(address, static_cast<std::uint32_t>(ram.size()));
     if (address + sizeof(T) <= ram.size()) {
-        std::memcpy(&value, ram.data() + address, sizeof(T));
+        value = guest_memory::read<T>(ram, address);
     }
-    return byte_order::from_little_endian(value);  // the game's memory is the console's
+    return value;
 }
 
 renderer::Vec3 vec3(std::span<const std::uint8_t> ram, std::uint32_t address) {
@@ -137,7 +136,7 @@ std::optional<host::LiveMoby> read_live_moby(std::span<const std::uint8_t> ram, 
     live.occlusion = at<std::uint16_t>(ram, m + 0x36);
     // The animation code maintains this world-space sphere in packed units.
     std::array<float, 4> sphere;
-    byte_order::copy_little_endian(sphere.data(), ram.data() + m, sphere.size());
+    guest_memory::read_numbers(sphere.data(), ram, m, sphere.size());
     if (sphere[3] > 0
         && std::all_of(sphere.begin(), sphere.end(), [](float x) { return std::isfinite(x); })) {
         for (std::size_t i = 0; i < sphere.size(); ++i) {
@@ -178,9 +177,9 @@ std::optional<host::LiveMoby> read_live_moby(std::span<const std::uint8_t> ram, 
 }
 
 std::optional<std::uint8_t> moby_distance_fade(
-    const std::uint8_t* moby, const host::GameState& state
+    std::span<const std::uint8_t> ram, std::uint32_t moby, const host::GameState& state
 ) {
-    return host::moby_proc_distance_fade(moby, state);
+    return host::moby_proc_distance_fade(ram, moby, state);
 }
 
 host::GameState read_game_state(std::span<const std::uint8_t> ram, const GameAddresses& a) {

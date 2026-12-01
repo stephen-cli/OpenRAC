@@ -49,7 +49,13 @@ int openrac_guest_vformat(char* out, size_t size, const char* f, va_list args) {
                 break;
             case 's': {
                 const gaddr s = (gaddr)va_arg(args, int);
-                made = snprintf(piece, sizeof(piece), spec, s != 0 ? (const char*)G(s) : "(null)");
+                char text[512];
+                made = snprintf(
+                    piece,
+                    sizeof(piece),
+                    spec,
+                    s != 0 ? openrac_guest_text(s, text, sizeof text) : "(null)"
+                );
                 break;
             }
             case 'f':

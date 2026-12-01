@@ -36,10 +36,9 @@
 #define RAC2_SAVE_CHUNK_PROGRESS 39
 #define RAC2_SAVE_CHUNK_PLATINUM 3003
 
+/* A word of the save, which holds the console's bytes (little-endian) on every host. */
 static inline uint32_t rac2_save_u32(const uint8_t* at) {
-    uint32_t v;
-    memcpy(&v, at, sizeof v);
-    return v;
+    return (uint32_t)at[0] | (uint32_t)at[1] << 8 | (uint32_t)at[2] << 16 | (uint32_t)at[3] << 24;
 }
 
 /* SaveChecksum: the register seeded with 0xEDB88320, polynomial 0x1F45, the high bit first, the low

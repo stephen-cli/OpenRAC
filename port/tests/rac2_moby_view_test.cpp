@@ -7,21 +7,24 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <vector>
 
+#include "common/byte_order.h"
+#include "common/guest_memory.h"
 #include "game/common/profile.h"
 #include "tests/check.h"
 
 namespace {
 using namespace openrac;
 
-void put_float(std::vector<std::uint8_t>& ram, std::uint32_t address, float value) {
-    std::memcpy(ram.data() + address, &value, sizeof(value));
+void put_float(std::span<std::uint8_t> ram, std::uint32_t address, float value) {
+    guest_memory::write(ram, address, value);
 }
 
-void put_word(std::vector<std::uint8_t>& ram, std::uint32_t address, std::int32_t value) {
-    std::memcpy(ram.data() + address, &value, sizeof(value));
+void put_word(std::span<std::uint8_t> ram, std::uint32_t address, std::int32_t value) {
+    guest_memory::write(ram, address, value);
 }
 
 // One program's globals, USA v1.01's (game/rac2/profile.cpp kNtsc): BuildViewMatrices's rows,
@@ -47,15 +50,15 @@ std::vector<std::uint8_t> memory(const Program& p, std::int32_t cap) {
     return ram;
 }
 
-// A moby `depth` units ahead of the camera, of draw distance `dd`.
+// A moby `depth` units ahead of the camera, of draw distance `dd`, alone in its game memory.
 std::optional<std::uint8_t> fade_at(
     const host::GameProfile& profile, const host::GameState& state, float depth, std::int16_t dd
 ) {
-    std::uint8_t moby[0x100] = {};
-    const float sphere[4] = {(100.0f + depth) * 1024.0f, 0.0f, 0.0f, 0.0f};
-    std::memcpy(moby, sphere, sizeof(sphere));
-    std::memcpy(moby + 0x32, &dd, sizeof(dd));
-    return profile.moby_distance_fade(moby, state);
+    std::array<std::uint8_t, 0x100> ram{};
+    constexpr std::uint32_t kMoby = 0;
+    put_float(ram, kMoby, (100.0f + depth) * 1024.0f);
+    guest_memory::write(ram, kMoby + 0x32, dd);
+    return profile.moby_distance_fade(ram, kMoby, state);
 }
 
 void reads_each_programs_view() {
@@ -101,10 +104,11 @@ void test_nanotech_keeps_its_position_without_a_mesh() {
     std::array<std::uint8_t, 0x200> ram{};
     constexpr std::uint32_t kMoby = 0x100;
     constexpr std::uint16_t kNanotechClass = 806;
-    std::memcpy(ram.data() + kMoby + 0xAA, &kNanotechClass, sizeof(kNanotechClass));
-    ram[kMoby + 0x20] = 2;
-    const renderer::Vec3 position{10, 20, 30};
-    std::memcpy(ram.data() + kMoby + 0x10, position.data(), sizeof(position));
+    guest_memory::write(ram, kMoby + 0xAA, kNanotechClass);
+    guest_memory::write<std::uint8_t>(ram, kMoby + 0x20, 2);
+    put_float(ram, kMoby + 0x10, 10.0f);
+    put_float(ram, kMoby + 0x14, 20.0f);
+    put_float(ram, kMoby + 0x18, 30.0f);
 
     // All releases share the callback-only nanotech layout.
     for (const std::string_view game : {"rac2-ntsc", "rac2-ntsc2", "rac2-pal"}) {
@@ -122,11 +126,16 @@ void test_nanotech_keeps_its_position_without_a_mesh() {
 
 // Identifies position-attached nanotech sparks without attaching free-moving or warped particles.
 void test_nanotech_sparks_name_their_position_anchor() {
+    // A particle's record: the console's bytes in a row.
     std::array<std::uint8_t, 0x40> record{};
     record[0] = 62;
     record[0x22] = 2;
     std::uint32_t owner = 0x100;
-    std::memcpy(record.data() + 0x24, &owner, sizeof(owner));
+    const auto put_owner = [&] {
+        const std::uint32_t bytes = byte_order::from_little_endian(owner);
+        std::memcpy(record.data() + 0x24, &bytes, sizeof(bytes));
+    };
+    put_owner();
 
     // The particle update's layout is shared by all three releases.
     for (const std::string_view game : {"rac2-ntsc", "rac2-ntsc2", "rac2-pal"}) {
@@ -146,7 +155,7 @@ void test_nanotech_sparks_name_their_position_anchor() {
     CHECK(profile.particle_attachment(record) == 0);
     record[0] = 62;
     owner = 0xFFFFFFFFu;
-    std::memcpy(record.data() + 0x24, &owner, sizeof(owner));
+    put_owner();
     CHECK(profile.particle_attachment(record) == 0);
     CHECK(profile.particle_attachment({}) == 0);
 }
@@ -157,7 +166,7 @@ void test_extra_moby_keeps_its_bangles() {
     std::vector<std::uint8_t> ram(0x200);
     constexpr std::uint32_t kMoby = 0x100;
     constexpr std::int16_t kAmmoPreview = 3291;
-    std::memcpy(ram.data() + kMoby + 0xAA, &kAmmoPreview, sizeof(kAmmoPreview));
+    guest_memory::write(ram, kMoby + 0xAA, kAmmoPreview);
     put_float(ram, kMoby + 0x2C, 1.0f);
     put_float(ram, kMoby + 0xC0, 1.0f);
     put_float(ram, kMoby + 0xD4, 1.0f);
@@ -166,7 +175,7 @@ void test_extra_moby_keeps_its_bangles() {
     for (const std::string_view game : {"rac2-ntsc", "rac2-ntsc2", "rac2-pal"}) {
         const host::GameProfile& profile = host::game_profile(game);
         for (const std::int16_t word : {std::int16_t{1}, std::int16_t(0x8001)}) {
-            std::memcpy(ram.data() + kMoby + 0x7C, &word, sizeof(word));
+            guest_memory::write(ram, kMoby + 0x7C, word);
             std::vector<host::LiveMoby> mobys;
             profile.add_moby(ram, kMoby, mobys);
             // Bit 15 clear: the mesh and bangle 0; set: bangle 0 alone.

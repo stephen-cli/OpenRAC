@@ -31,14 +31,8 @@
 
 /* The game's memory: a small fixture at guest addresses 0 up. */
 static uint8_t memory[0x10000];
+uint8_t* openrac_guest_base = memory;
 
-static void* test_guest(gaddr address) {
-    CHECK(address < sizeof memory);
-    return memory + address;
-}
-
-#undef G
-#define G(address) test_guest((gaddr)(address))
 #include "../game/common/lib/mc.c"
 
 #if defined(_WIN32)
@@ -70,7 +64,8 @@ static int result(int expected_cmd) {
 }
 
 static gaddr name(const char* text) {
-    snprintf((char*)G(NAME), 0x100, "%s", text);
+    CHECK(strlen(text) < 0x100);
+    openrac_guest_import(NAME, text, strlen(text) + 1);
     return NAME;
 }
 
@@ -78,7 +73,7 @@ static void write_file(const char* path, const uint8_t* bytes, int size, int clo
     CHECK(openrac_lib_sceMcOpen(0, 0, name(path), 0x203) == 0);
     const int fd = result(MC_OPEN);
     CHECK(fd >= 0);
-    memcpy(G(DATA), bytes, (size_t)size);
+    openrac_guest_import(DATA, bytes, (size_t)size);
     CHECK(openrac_lib_sceMcWrite(fd, DATA, size) == 0);
     CHECK(result(MC_WRITE) == size);
     if (close) {
@@ -164,11 +159,12 @@ int main(void) {
     CHECK(count == 9);
     int seen_files = 0;
     for (int i = 0; i < count; i++) {
-        const mc_entry* e = (const mc_entry*)G(TABLE + (gaddr)i * sizeof(mc_entry));
-        CHECK(e->name[0] != '.' || strcmp(e->name, ".") == 0 || strcmp(e->name, "..") == 0);
-        CHECK(strcmp(e->name, "Thumbs.db") != 0 && strcmp(e->name, "DESKTOP.INI") != 0);
-        if (e->attributes == MC_ATTR_FILE) {
-            CHECK(e->size == sizeof save);
+        mc_entry e;
+        openrac_guest_export(&e, TABLE + (gaddr)i * sizeof(mc_entry), sizeof e);
+        CHECK(e.name[0] != '.' || strcmp(e.name, ".") == 0 || strcmp(e.name, "..") == 0);
+        CHECK(strcmp(e.name, "Thumbs.db") != 0 && strcmp(e.name, "DESKTOP.INI") != 0);
+        if (e.attributes == MC_ATTR_FILE) {
+            CHECK(e.size == sizeof save);
             seen_files++;
         }
     }
@@ -193,10 +189,12 @@ int main(void) {
     CHECK(openrac_lib_sceMcOpen(0, 0, name("/BASCUS-97268RATCHET/save2.bin"), 1) == 0);
     const int fd = result(MC_OPEN);
     CHECK(fd >= 0);
-    memset(G(DATA), 0, sizeof later);
+    openrac_guest_fill(DATA, 0, sizeof later);
     CHECK(openrac_lib_sceMcRead(fd, DATA, (int)sizeof later) == 0);
     CHECK(result(MC_READ) == (int)sizeof later);
-    CHECK(memcmp(G(DATA), later, sizeof later) == 0);
+    static uint8_t read_back[sizeof later];
+    openrac_guest_export(read_back, DATA, sizeof read_back);
+    CHECK(memcmp(read_back, later, sizeof later) == 0);
     CHECK(openrac_lib_sceMcClose(fd) == 0);
     CHECK(result(MC_CLOSE) == 0);
 #endif

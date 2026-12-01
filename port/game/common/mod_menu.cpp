@@ -6,8 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <cstdio>
-#include <cstring>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -90,7 +88,9 @@ const openrac_front_end* front_end() {
 void put_label(gaddr at, const std::string& label) {
     std::string ascii = label;
     std::replace_if(ascii.begin(), ascii.end(), [](char c) { return c < ' ' || c > '~'; }, '?');
-    std::snprintf(static_cast<char*>(G(at)), kTextBytes, "%s", ascii.c_str());
+    const std::size_t length = std::min<std::size_t>(ascii.size(), kTextBytes - 1);
+    openrac_guest_import(at, ascii.data(), length);
+    GREF(char, at + static_cast<gaddr>(length)) = 0;
 }
 
 void put_item(gaddr at, std::int16_t label, std::int16_t action, std::uint32_t arg) {
@@ -115,10 +115,10 @@ void build(const openrac_front_end& fe) {
         p.item = openrac_guest_static(kItemBytes * 2);
         p.label = openrac_guest_static(kTextBytes);
         put_label(p.label, mods::menu_entry_label(s.made));
-        std::memcpy(G(p.page), G(fe.language_page), kPageBytes);
-        std::memcpy(G(p.title), G(fe.language_title), kWidgetBytes);
-        std::memcpy(G(p.list), G(fe.language_list), kWidgetBytes);
-        std::memset(G(p.item), 0, kItemBytes * 2);
+        openrac_guest_copy(p.page, fe.language_page, kPageBytes);
+        openrac_guest_copy(p.title, fe.language_title, kWidgetBytes);
+        openrac_guest_copy(p.list, fe.language_list, kWidgetBytes);
+        openrac_guest_fill(p.item, 0, kItemBytes * 2);
         put_item(p.item, id, kIgnoredAction, 0);
         GREF(std::int32_t, p.title + kTitleText) = id;
         GREF(std::uint32_t, p.list + kListFlags) = kListRows;
@@ -176,7 +176,7 @@ void list_entries(const openrac_front_end& fe) {
         const gaddr own = kItemBytes * static_cast<gaddr>(count);
         s.items_for = shown;
         s.items = openrac_guest_static(own + kItemBytes * static_cast<gaddr>(s.made + 1));
-        std::memcpy(G(s.items), G(shown), own);
+        openrac_guest_copy(s.items, shown, own);
 
         for (int i = 0; i < s.made; ++i) {
             const Page& p = s.pages[static_cast<std::size_t>(i)];
@@ -188,7 +188,7 @@ void list_entries(const openrac_front_end& fe) {
             );
         }
 
-        std::memset(G(s.items + own + kItemBytes * static_cast<gaddr>(s.made)), 0, kItemBytes);
+        openrac_guest_fill(s.items + own + kItemBytes * static_cast<gaddr>(s.made), 0, kItemBytes);
     }
 
     GREF(std::uint32_t, fe.options_list + kListItems) = s.items;

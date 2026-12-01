@@ -270,7 +270,7 @@ unsigned int openrac_lib_sceSifSetDma(gaddr transfers, int count) { /* sceSifSet
             t[k] = GREF(uint32_t, transfers + (gaddr)i * 16u + (gaddr)k * 4u);
         }
         if (t[1] < IOP_BYTES && t[2] <= IOP_BYTES - t[1]) {
-            memcpy(iop_memory + t[1], G(t[0]), t[2]);
+            openrac_guest_export(iop_memory + t[1], t[0], t[2]);
         }
     }
     return 1;
@@ -460,7 +460,7 @@ int openrac_lib_sceSifCallRpc(
             uint32_t from;
             from = GREF(uint32_t, send);
             if (from < IOP_BYTES && (uint32_t)rsize <= IOP_BYTES - from) {
-                memcpy(G(receive), iop_memory + from, (size_t)rsize);
+                openrac_guest_import(receive, iop_memory + from, (size_t)rsize);
             }
         }
         if (end != 0) {
@@ -515,7 +515,12 @@ int openrac_lib_sceFsReset(void) {
 
 int openrac_lib_sceOpen(gaddr name, int flags, ...) { /* sceOpen */
     (void)flags;
-    fprintf(stderr, "[game] sceOpen(\"%s\"): no files in the port\n", (const char*)G(name));
+    char text[256];
+    fprintf(
+        stderr,
+        "[game] sceOpen(\"%s\"): no files in the port\n",
+        openrac_guest_text(name, text, sizeof text)
+    );
     return -1;
 }
 
@@ -540,7 +545,9 @@ int openrac_lib_sceRead(int fd, gaddr buf, int size) { /* sceRead */
 
 int openrac_lib_sceWrite(int fd, gaddr buf, int size) { /* sceWrite */
     if (fd == 1 || fd == 2) {
-        fprintf(stderr, "[game] %.*s", size, (const char*)G(buf));
+        for (int i = 0; i < size; i++) {
+            fputc(GREF(char, buf + (gaddr)i), stderr);
+        }
         return size;
     }
     return -1;
@@ -702,7 +709,7 @@ void openrac_lib_GetOsdConfigParam(gaddr config) { /* GetOsdConfigParam */
 void openrac_lib_GetOsdConfigParam2(gaddr config, int size, int offset) { /* GetOsdConfigParam2 */
     (void)offset;
     if (config != 0 && size > 0) {
-        memset(G(config), 0, (size_t)size);
+        openrac_guest_fill(config, 0, (size_t)size);
     }
 }
 
@@ -747,7 +754,7 @@ gaddr openrac_lib_GetEntryAddress(int number) { /* GetEntryAddress */
 int openrac_lib_Copy(gaddr dest, gaddr src, int size) { /* Copy */
     if (size > 0 && dest < openrac_guest_ram_size && (uint32_t)size <= openrac_guest_ram_size - dest
         && src < openrac_guest_ram_size && (uint32_t)size <= openrac_guest_ram_size - src) {
-        memmove(G(dest), G(src), (size_t)size);
+        openrac_guest_copy(dest, src, (size_t)size);
     }
     return 0;
 }
@@ -829,7 +836,8 @@ int openrac_lib_Deci2Call(int function, gaddr args) { /* Deci2Call */
         uint32_t text;
         text = GREF(uint32_t, args);
         if (text != 0) {
-            fprintf(stderr, "[game] %s", (const char*)G(text));
+            char line[512];
+            fprintf(stderr, "[game] %s", openrac_guest_text(text, line, sizeof line));
         }
         return 0;
     }
