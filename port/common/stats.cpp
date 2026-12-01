@@ -65,6 +65,17 @@ struct State {
     Clock::time_point game_since{};
     bool game_running = false;
     double game_ms = 0.0;
+    // The game's parts timed since the last tick's frame (game_part).
+    struct GamePart {
+        const char* name = nullptr;
+        std::uint64_t units = 0;  // of the parts' clock
+    };
+    std::array<GamePart, 32> game_parts{};
+    std::size_t game_part_count = 0;
+    // The parts' clock when it was first read and the time then: what one of its units lasts
+    // comes from how far both have moved since.
+    std::uint64_t part_clock_origin = 0;
+    Clock::time_point part_clock_started{};
     GpuHooks gpu;
     std::FILE* dump = nullptr;
     std::uint64_t dump_next = 0;  // the serial of the next frame to write
@@ -386,12 +397,33 @@ double Frame::gpu_ms() const {
     return any ? total : -1.0;
 }
 
+// The parts' clock: read hundreds of times a tick (a moby's turn reads it four times), so on
+// PowerPC it is the processor's time base register, a few cycles, where the system's clock is a
+// system call of about a microsecond on the PS3. Never 0, which says that nothing measures.
+static std::uint64_t part_clock() {
+#if defined(__powerpc64__)
+    return __builtin_ppc_get_timebase() | 1u;
+#else
+    return static_cast<std::uint64_t>(
+               std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count()
+           )
+           | 1u;
+#endif
+}
+
+// What one unit of the parts' clock lasts, in milliseconds.
+static double part_clock_ms(const State& s, Clock::time_point now) {
+    const std::uint64_t units = part_clock() - s.part_clock_origin;
+    return units == 0 ? 0.0 : ms_between(s.part_clock_started, now) / static_cast<double>(units);
+}
+
 void begin_frame(FrameKind kind, std::uint64_t tick, float alpha) {
     State& s = state();
     if (!g_enabled) {
         g_counters.fill(0);
         if (kind == FrameKind::Tick) {
             s.game_ms = 0.0;
+            s.game_part_count = 0;
         }
         return;
     }
@@ -428,6 +460,13 @@ void begin_frame(FrameKind kind, std::uint64_t tick, float alpha) {
     s.open = &f;
     s.open_started = now;
     s.top_ended = now;
+    if (kind == FrameKind::Tick) {
+        for (std::size_t index = 0; index < s.game_part_count; ++index) {
+            const State::GamePart& part = s.game_parts[index];
+            gauge(std::string("game: ") + part.name, static_cast<double>(part.units) * part_clock_ms(s, now));
+        }
+        s.game_part_count = 0;
+    }
 }
 
 void set_frame(std::uint64_t tick, float alpha) {
@@ -446,6 +485,37 @@ void game_yielded() {
     if (s.game_running) {
         s.game_ms += ms_between(s.game_since, Clock::now());
         s.game_running = false;
+    }
+}
+
+std::uint64_t game_part_clock() {
+    if (!g_enabled) {
+        return 0;
+    }
+    const std::uint64_t now = part_clock();
+    State& s = state();
+    if (s.part_clock_origin == 0) {
+        s.part_clock_origin = now;
+        s.part_clock_started = Clock::now();
+    }
+    return now;
+}
+
+void game_part(const char* name, std::uint64_t since) {
+    if (since == 0 || !g_enabled) {
+        return;
+    }
+    State& s = state();
+    const std::uint64_t units = part_clock() - since;
+    for (std::size_t index = 0; index < s.game_part_count; ++index) {
+        State::GamePart& part = s.game_parts[index];
+        if (part.name == name || std::string_view(part.name) == name) {
+            part.units += units;
+            return;
+        }
+    }
+    if (s.game_part_count < s.game_parts.size()) {
+        s.game_parts[s.game_part_count++] = {name, units};
     }
 }
 

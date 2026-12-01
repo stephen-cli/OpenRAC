@@ -88,7 +88,8 @@ graphics is on, because the sweep measures its parts.
   waiting. On a weaker device only the work counts.
 - **Sections**: every timed part of the frame, with CPU time, GPU time, draw calls and
   triangles.
-- **Counters and gauges**: draws, uploads, binds and renderer stats.
+- **Counters and gauges**: draws, uploads, binds and renderer stats. A tick's frame also has the
+  timed parts of the game's own code as `game: <name>` gauges in milliseconds (`stats::game_part`).
 - **Timeline**: one row per second. A frame rate that drops while the work stays the same
   means the device is overheating.
 - **Worst frames**: the 8 slowest frames and what they spent time on.

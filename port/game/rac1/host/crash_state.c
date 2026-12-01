@@ -51,7 +51,18 @@ static volatile gaddr g_updating;
 
 /* UpdateMobys: every moby of the list whose state is not negative, its pre-update step (unless
  * flag 0x40), its own update when it has one, its post-update step (unless flag 0x4). */
+/* A step of a moby's turn timed for the profiler (game_host.h, openrac_game_part): the clock for
+ * the next step. */
+static uint64_t moby_part(const char* name, uint64_t since) {
+    if (since == 0) {
+        return 0;
+    }
+    openrac_game_part(name, since);
+    return openrac_game_part_clock();
+}
+
 void func_00213C78(void) {
+    const uint64_t loop = openrac_game_part_clock();
     const gaddr outer = g_updating; /* an update that ran the loop itself (none known) */
     if (outer == 0) {
         rac1_scenes_loop_begin();
@@ -61,9 +72,11 @@ void func_00213C78(void) {
     while (m != 0) {
         if (GREF(signed char, m + MOBY_STATE) >= 0) {
             g_updating = m;
+            uint64_t clock = openrac_game_part_clock();
             if (!(GREF(unsigned short, m + MOBY_FLAGS) & 0x40)) {
                 func_0020E3D0(m);
             }
+            clock = moby_part("mobys animation", clock);
             const gaddr update = GREF(gaddr, m + MOBY_UPDATE);
             /* The mods' gate (world.c, interface 1.9): an update a mod skips (a moby it drives
              * from another game), or runs with the hero standing in elsewhere, undone after. */
@@ -74,9 +87,11 @@ void func_00213C78(void) {
                 rac1_moby_gate(m, 1);
                 rac1_stand_in_end(m);
             }
+            clock = moby_part("mobys update", clock);
             if (!(GREF(unsigned short, m + MOBY_FLAGS) & 0x4)) {
                 func_0020ED48(m);
             }
+            moby_part("mobys bounds", clock);
             g_updating = outer;
         }
         m = GREF(gaddr, m + MOBY_NEXT);
@@ -94,6 +109,7 @@ void func_00213C78(void) {
         rac1_camera_script_tick();
         rac1_hero_grab_tick();
     }
+    openrac_game_part("mobys", loop);
 }
 
 gaddr rac1_updating_moby(void) {

@@ -210,6 +210,13 @@ void set_frame(std::uint64_t tick, float alpha);
 void game_yielded();
 void game_resumed();
 
+// A part of the game's own code, timed by the host function it runs under: game_part_clock()
+// before it, game_part(name, since) after it. The parts' times since the last tick's frame are
+// that frame's gauges, "game: <name>" in milliseconds; a part timed inside another counts in
+// both. The clock is 0 and nothing is kept while not enabled(). `name` is a literal.
+std::uint64_t game_part_clock();
+void game_part(const char* name, std::uint64_t since);
+
 // The closed frames, the newest first: history(0) is the last one closed. Null past the end.
 inline constexpr std::size_t kHistory = 512;
 const Frame* history(std::size_t back);

@@ -42,6 +42,7 @@
 #include "common/crash.h"
 #include "common/env.h"
 #include "common/log.h"
+#include "common/stats.h"
 #include "mods.h"
 #include "openrac/guest.h"
 #include "openrac/memory.h"
@@ -643,6 +644,14 @@ void openrac_game_sky_sprite(const uint8_t* record, uint64_t tex0) {
         (void)tex0;
 #endif
     });
+}
+
+uint64_t openrac_game_part_clock(void) {
+    return stats::game_part_clock();
+}
+
+void openrac_game_part(const char* name, uint64_t since) {
+    stats::game_part(name, since);
 }
 
 void openrac_game_moby_chain(gaddr moby, gaddr marks) {

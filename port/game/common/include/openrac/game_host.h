@@ -1002,6 +1002,12 @@ void openrac_game_particle(
  * the eye, +0x1C size) and the TEX0 of its sky texture. The window draws them behind the world. */
 void openrac_game_sky_sprite(const uint8_t* record, uint64_t tex0);
 
+/* A part of the game's own code timed for the profiler (common/stats.h, game_part): the clock
+ * before the part, 0 while nothing measures, and the part's name, a literal, with that clock
+ * after it. The times show as the tick's gauges, "game: <name>". */
+uint64_t openrac_game_part_clock(void);
+void openrac_game_part(const char* name, uint64_t since);
+
 /* Plays a PSS movie from the disc in the window, blocking as the game's own player does: `bytes`
  * bytes at sector `lsn`, the ADPCM channel `channel` (the language; channel 0 when the file has no
  * such channel). Start skips it when `start_skips` (the console's readMpeg rule for the caller).
