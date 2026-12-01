@@ -765,6 +765,51 @@ world's drawing 34 ms (the ties 26, the terrain 13, the shrubs 10),
 the scene's preparation 20 (the mobys' poses 13.5), the game's tick
 12.
 
+### The layer's draws: vertices read once, colours as streams (2026-12-01)
+
+Veldin's opening inside the level is some 2,900 RSX draws a frame from
+390 of GL's. On a console the layer's own log had 9.0 ms a frame before
+a draw's vertices and 10.6 ms in the instances' constants. Timers put
+into the draw path for one run split them: 7.0 ms reading light slots
+and joints, 7.1 ms loading light colours (2,630 loads a frame), 3.0 ms
+in an instance's nine constants, and under a millisecond each for the
+surface, the vertex array, GL's state, the program and the texture.
+
+- **Slots and joints.** How many light slots or joints a draw names was
+  read from its vertices in RSX memory at its first draw, half a
+  millisecond a material, and the terrain's again whenever its visible
+  indices were made anew. Each buffer is now read once in one pass into
+  a byte a vertex in main memory, and a draw's indices from a copy
+  there. 9.0 ms became 3.0. The pass and the copy are a pause of 1.3 s
+  at a level's first drawn frame, where the reads were spread before.
+- **Light colours.** A lit tie or shrub had up to 64 colours sent as
+  constants for every one of its draws. Converting bytes through a
+  table instead of through memory took 10.6 ms to 9.1: the cost is the
+  2.7 MB of commands, not the arithmetic. Each lit instance now has its
+  colours as a vertex attribute in RSX memory, made at its first draw
+  ([renderer/rsx](../../port/renderer/rsx/README.md)), and a draw binds
+  it. 5.1 to 5.6 ms a frame in the same stretch, the streams' making
+  included, for 2.7 MB of RSX memory.
+- **The RSX's allocator.** A stream of its own allocation each took the
+  constants to 23 ms: `rsxMemalign` is some 0.6 ms a call with a few
+  thousand pieces live. The streams share blocks.
+- **A texture read in a vertex program**, which would need no stream:
+  `cgcomp` assembles `TEX` in a vertex program to nothing, without a
+  word.
+
+The picture: two runs of one build differ in a few of 28 shots, by a
+moby's pose at the tick of the shot and nothing of the scenery. Against
+the build before, one run has 26 of 27 shots equal to the pixel, the
+level's among them. With the colours' scale set wrong on purpose, 45%
+of a level shot's pixels differ.
+
+webMAN's package install answered 200 twice this day, installed nothing
+and left the console silent for minutes. The built program is sent over
+FTP onto the installed one instead, which has started every time.
+
+Not done: an instance's nine constants (3 ms), the vertex array and
+program told again at every draw (2 ms), and the first frame's pause.
+
 ### The mobys' glow, blended and metal passes (2026-11-24)
 
 The rest of the mobys' passes are drawn: their glow faces, the blended
@@ -851,7 +896,7 @@ The proposal, in the order that gives a picture soonest:
    [renderer/rsx](../../port/renderer/rsx/README.md), "Mip chains"). Left: the
    ties' lights, stencil, depth copies, uniform blocks, as
    the world's renderers come to need them.
-   A draw an instance has not been timed.
+   A draw an instance is timed and cut in section 6 (2026-12-01).
 3. **The shaders written again** as RSX programs, kept beside their
    GLSL and found by a line in it instead of compiled at run time: the
    direct renderer's pair is done, less its distance-field text. Its

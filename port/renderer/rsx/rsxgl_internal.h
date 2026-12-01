@@ -58,11 +58,9 @@ struct Image {
     std::vector<float> floats;
     u32 written = 0;  // counts the writes of its texels by glTexImage2D and glTexSubImage2D
     // Its first level's texels (A8R8G8B8, row after row) in the program's memory too, once a draw
-    // has read it for an instance's colours (the light texture): the RSX's memory is slow for
-    // the processor to read, and that read is made for every instance. As `written` was at
-    // `kept_at`.
+    // has read it for the instances' colours (the light texture), and written with it from then
+    // on: the RSX's memory is slow for the processor to read.
     mutable std::vector<u32> kept;
-    mutable u32 kept_at = 0;
 };
 
 struct Sampler {
@@ -80,6 +78,21 @@ struct Buffer {
     // Its bytes in the program's memory too, once a draw has read it for values an instance,
     // and written with it from then on: the RSX's memory is slow for the processor to read.
     std::vector<unsigned char> kept;
+
+    // A number of each of its vertices that a draw's range is asked for (slots_drawn,
+    // joints_drawn), read from the RSX's memory once in one pass and kept here: one past the
+    // light slot a vertex names, one past the highest joint it gives a weight. As the bytes were
+    // at `written`, for attributes at `pointer` and `stride`.
+    struct OfVertices {
+        std::vector<unsigned char> of;
+        u32 written = 0;
+        u32 pointer = 0;
+        u32 stride = 0;
+        bool read = false;
+    };
+
+    OfVertices slots;
+    OfVertices joints;
 };
 
 struct Attribute {
@@ -321,6 +334,11 @@ void spoil_cull(u32 offset);
 // for it.
 bool claim_cull(u32 offset, u32 width, u32 rows);
 void retire(Memory& memory);
+
+// The lit instances' colours are made of a texture's texels (rsxgl_draw.cpp): told when texels
+// `first` to `end` of one are written, and when its memory or the texture goes.
+void light_texels_written(const Image& texture, u32 first, u32 end);
+void light_texture_gone(const Image& texture);
 // The RSX's memory from the program's side, the layer's only touches of it. On a console a load
 // of it wider than its address's alignment stops the program (README.md, "On a console"), and a
 // compiler makes such loads of a memcpy and of neighbouring fields: these move a word at a time

@@ -81,13 +81,22 @@ is worked out at the vertex, not at the pixel as the GLSL has it.
 
 A lit tie or shrub takes its colours from the light texture in the GLSL,
 a texel for each of the instance's light slots. The RSX's vertex programs
-read no such texture, so the layer reads the instance's 64 texels where
-the texture is in RSX memory and sends them as constants from `c[32]`,
-which `mesh.vp` reads through the address register by the vertex's slot.
-They are sent once for an instance's draws and again when the texture is
-written. `moby.vp` has its joints in the same constants, and the load of
-the one ends what the layer knows of the other. A vertex with a slot gets
-no viewer's sun.
+read no such texture, so the layer gives each lit instance its colours as
+a vertex attribute of its own (13, four bytes a vertex): the texel of the
+vertex's slot for every vertex its draws name, written into RSX memory at
+the instance's first draw (`light_stream`) and bound for each of its
+draws. The stream is written again when its texels are (a relit tie), and
+all of them go with the light texture or the vertices they were made of.
+The layer keeps the texture's texels and each vertex's slot in main
+memory for it: RSX memory is slow for the processor to read. As constants
+(64 colours for every draw of an instance) they were some 2.7 MB of
+commands a frame on Veldin. The streams are pieces of 256 KB blocks: the
+RSX's allocator takes over half a millisecond a piece. An instance's
+draws are a material each, so its stream grows to the vertices of them
+all; the range one instance has shown is its model's, which the model's
+next instance gets at once, and a piece outgrown goes to the next stream
+of its size two frames on. Veldin's 1,388 lit instances take 2.7 MB. A
+vertex with a slot gets no viewer's sun.
 
 `effect.vp` is `effect.vert`: world positions through the camera, the
 strip's fog line, and `direct.fp`'s numbers handed on as `direct.vp`
@@ -102,8 +111,14 @@ three rows each from `c[32]`, and the vertex program reads them through
 the address register (`c[A0.x + 32]`). The RSX has 468 constants: 145
 joints, where Ratchet has 111, the most of the three levels looked at; a
 moby with more is left out and the log says so. How many joints a draw
-needs is read from its vertices once and kept until their buffers are
-written. The two directional lights (two sets cross-faded), the point
+needs, and how many light slots a tie's or shrub's, comes from a number
+kept for each vertex in main memory: one pass over the buffer in RSX
+memory at its first such draw, again when the buffer is written, and the
+draw's indices read from a copy in main memory. A read of RSX memory
+costs the processor some 80 ns a word, and a draw's own vertices read
+there were half a millisecond a material at its first draw, again for
+the terrain whenever its visible indices were made anew. The two
+directional lights (two sets cross-faded), the point
 light, the ambient and the glow colour are worked out for the instance
 on the CPU. The joints' bytes reach the program as parts of 255.
 

@@ -347,6 +347,8 @@ void store(Image& into, GLsizei width, GLsizei height, bool depth, bool surface)
     const auto high = static_cast<u32>(std::max(height, 0));
     const u32 tiled = surface ? surface_pitch(wide) : 0;
     std::vector<float>().swap(into.floats);
+    std::vector<u32>().swap(into.kept);
+    light_texture_gone(into);
     if (into.memory.address != nullptr && into.width == wide && into.height == high
         && into.depth == depth && into.levels == 1 && into.surface == (tiled != 0)) {
         before_write(into.used);
@@ -384,6 +386,20 @@ void write_rgba(Image& into, u32 x, u32 y, u32 wide, u32 high, const void* pixel
                     | static_cast<u32>(from[1]) << 8 | static_cast<u32>(from[2])
             );
         }
+    }
+    if (into.kept.size() != static_cast<std::size_t>(into.width) * into.height) {
+        return;
+    }
+    from = static_cast<const unsigned char*>(pixels);
+    for (u32 row = 0; row < high; ++row) {
+        u32* kept = into.kept.data() + static_cast<std::size_t>(y + row) * into.width + x;
+        for (u32 column = 0; column < wide; ++column, from += 4) {
+            kept[column] = static_cast<u32>(from[3]) << 24 | static_cast<u32>(from[0]) << 16
+                           | static_cast<u32>(from[1]) << 8 | static_cast<u32>(from[2]);
+        }
+    }
+    if (high != 0 && wide != 0) {
+        light_texels_written(into, y * into.width + x, (y + high - 1) * into.width + x + wide);
     }
 }
 
@@ -627,6 +643,7 @@ void delete_images(GLsizei count, const GLuint* names) {
         if (found == g.images.end()) {
             continue;
         }
+        light_texture_gone(found->second);
         retire(found->second.memory);
         g.images.erase(found);
         for (GLuint& bound : g.texture) {

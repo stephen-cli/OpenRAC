@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <map>
 
 #include "common/log.h"
@@ -941,6 +942,16 @@ void pass_constants(const Program& program, float c[kMeshPassConstants][4]) {
     c[4][3] = 1.0f;
 }
 
+// A buffer's bytes in the program's memory, read from the RSX's at the first call and written
+// with it from then on (buffer_data).
+const unsigned char* kept_bytes(Buffer& buffer) {
+    if (buffer.kept.size() != buffer.size) {
+        buffer.kept.resize(buffer.size);
+        read_memory(buffer.kept.data(), buffer.memory.address, buffer.size);
+    }
+    return buffer.kept.data();
+}
+
 // Where the bound vertex array has the value of an instance for `attribute`: its first, and the
 // bytes from one to the next. Null when the attribute is not one value an instance. They are
 // read in the program's memory, where the buffer's bytes are kept from its first such draw.
@@ -955,13 +966,8 @@ const float* instance_values(u32 attribute, u32& stride) {
         || buffer == g.buffers.end() || buffer->second.memory.address == nullptr) {
         return nullptr;
     }
-    Buffer& values = buffer->second;
-    if (values.kept.size() != values.size) {
-        values.kept.resize(values.size);
-        read_memory(values.kept.data(), values.memory.address, values.size);
-    }
     stride = static_cast<u32>(instanced.stride);
-    return reinterpret_cast<const float*>(values.kept.data() + instanced.pointer);
+    return reinterpret_cast<const float*>(kept_bytes(buffer->second) + instanced.pointer);
 }
 
 // The value of `instance` read into `into`, which keeps what it has where the vertex array has
@@ -979,7 +985,7 @@ void stepped(const float* values, u32 stride, GLsizei instance, float (&into)[Co
 
 // mesh.vp's constants of an instance: what mesh.vert works out at every vertex from the
 // instance's matrix (columns, as GL has a matrix) and tint. `lit`: its vertices take its colours
-// of the light texture (load_lights).
+// of the light texture (light_stream), which mesh.vp scales by c[7].w: a byte of 0x80 is 1.
 void mesh_instance_constants(
     const Program& program,
     const float* model,
@@ -1009,6 +1015,7 @@ void mesh_instance_constants(
         }
         c[6 + row][3] = 0.0f;
     }
+    c[7][3] = kOpaque;
     c[8][3] = lit ? 1.0f : 0.0f;
 }
 
@@ -1125,22 +1132,6 @@ void moby_instance_constants(
     }
 }
 
-// A lit tie's or shrub's colours are mesh.vp's c[32] to c[95], where moby.vp has its joints: the
-// one's load is the end of the other's.
-constexpr u32 kLightFirstConstant = kJointFirstConstant;
-constexpr u32 kLightsHeld = 64;  // a tie's light slots; a shrub has 24
-
-// The colours the RSX's constants hold now: an instance is several draws (a material each).
-struct LightsLoaded {
-    const Image* texture = nullptr;
-    u32 frame = 0;
-    u32 written = 0;
-    u32 first = 0;
-    u32 slots = 0;
-};
-
-LightsLoaded g_lights_loaded;
-
 // The joints the RSX's constants hold now: a moby is several draws of a frame (a material each),
 // and the constants stay through them and through the other programs' draws.
 struct JointsLoaded {
@@ -1166,7 +1157,6 @@ bool load_joints(const Image& palette, u32 first, u32 joints) {
         return true;
     }
     g_joints_loaded = {&palette, g.frame, palette.written, first, joints};
-    g_lights_loaded = {};
     float rows[kJointsHeld * 3][4];
     const float* matrix = palette.floats.data() + static_cast<std::size_t>(first) * 16;
     for (u32 joint = 0; joint < joints; ++joint, matrix += 16) {
@@ -1182,23 +1172,215 @@ bool load_joints(const Image& palette, u32 first, u32 joints) {
     return true;
 }
 
-// Hands the RSX `slots` colours of the light texture from texel `first` as mesh.vp's c[32] up,
-// as mesh.vert has them: 0x80 is 1. The texture's texels (A8R8G8B8, which no draw of the RSX's
-// reads) are read in the program's memory, where they are kept from its first such draw and
-// read again from the RSX's when it has been written. False when the texture has no such texel.
-bool load_lights(const Image& texture, u32 first, u32 slots) {
-    const u32 held = texture.width * texture.height;
-    if (texture.memory.address == nullptr || texture.depth || first >= held) {
-        return false;
+// The highest of `of` (a number a vertex, Buffer::OfVertices) over a draw's vertices: `count`
+// from `first`, or the vertices its indices name. `width` is the bytes of an index, 0 for a draw
+// without indices; the indices are read in the program's memory (kept_bytes). `range`, where it
+// is asked for, takes the first and the last of those vertices that `of` has.
+u32 highest_drawn(
+    const std::vector<unsigned char>& of,
+    u32 first,
+    u32 count,
+    u32 width,
+    Buffer* elements,
+    u32* range = nullptr
+) {
+    u32 highest = 0;
+    u32 lowest_vertex = ~0u;
+    u32 highest_vertex = 0;
+    if (width == 0) {
+        const u32 end = std::min<u32>(first + count, static_cast<u32>(of.size()));
+        for (u32 vertex = first; vertex < end; ++vertex) {
+            highest = std::max<u32>(highest, of[vertex]);
+        }
+        if (range != nullptr && first < end) {
+            range[0] = first;
+            range[1] = end - 1;
+        }
+        return highest;
     }
-    if (g_lights_loaded.texture == &texture && g_lights_loaded.frame == g.frame
-        && g_lights_loaded.written == texture.written && g_lights_loaded.first == first
-        && g_lights_loaded.slots >= slots) {
-        return true;
+    const unsigned char* index = kept_bytes(*elements) + first;
+    for (u32 i = 0; i < count; ++i, index += width) {
+        u32 vertex = 0;
+        if (width == 4) {
+            std::memcpy(&vertex, index, 4);
+        } else {
+            u16 narrow = 0;
+            std::memcpy(&narrow, index, 2);
+            vertex = narrow;
+        }
+        if (vertex < of.size()) {
+            highest = std::max<u32>(highest, of[vertex]);
+            lowest_vertex = std::min(lowest_vertex, vertex);
+            highest_vertex = std::max(highest_vertex, vertex);
+        }
     }
-    g_lights_loaded = {&texture, g.frame, texture.written, first, slots};
-    g_joints_loaded = {};
-    if (texture.kept.size() != held || texture.kept_at != texture.written) {
+    if (range != nullptr && lowest_vertex <= highest_vertex) {
+        range[0] = lowest_vertex;
+        range[1] = highest_vertex;
+    }
+    return highest;
+}
+
+// Whether `kept` is what a pass over the buffer's vertices as they are would give.
+bool of_vertices_read(const Buffer::OfVertices& kept, u32 written, u32 pointer, u32 stride) {
+    return kept.read && kept.written == written && kept.pointer == pointer && kept.stride == stride;
+}
+
+// What a tie's or shrub's draw has of light slots: one past the highest that its vertices name
+// (0 where none names one), the first and the last of its vertices, and the buffer they are in.
+// Read once for a draw, as joints_drawn is. `width` is the bytes of an index, 0 for a draw
+// without indices. Null for a vertex array without light slots.
+struct SlotsDrawn {
+    u32 written = 0;  // the buffers' counts of writes, summed
+    u32 slots = 0;
+    u32 range[2] = {0, 0};
+    GLuint buffer = 0;
+    bool read = false;
+};
+
+std::map<std::array<u32, 4>, SlotsDrawn> g_slots_drawn;
+
+const SlotsDrawn* slots_drawn(u32 first, u32 count, u32 width) {
+    const auto array = g.vertex_arrays.find(g.vertex_array);
+    if (array == g.vertex_arrays.end()) {
+        return nullptr;
+    }
+    const Attribute& slot = array->second.attributes[mesh::kLightSlot];
+    const auto slot_buffer = g.buffers.find(slot.buffer);
+    const auto elements = width != 0 ? g.buffers.find(array->second.elements) : g.buffers.end();
+    if (!slot.enabled || slot.type != GL_FLOAT || slot_buffer == g.buffers.end()
+        || slot_buffer->second.memory.address == nullptr
+        || (width != 0 && elements == g.buffers.end())) {
+        return nullptr;
+    }
+    const u32 written = slot_buffer->second.written + (width != 0 ? elements->second.written : 0);
+    if (g_slots_drawn.size() > 16384) {
+        g_slots_drawn.clear();  // draws of buffers long gone
+    }
+    SlotsDrawn& kept =
+        g_slots_drawn[{slot.buffer, width != 0 ? array->second.elements : 0, first, count}];
+    if (kept.read && kept.written == written) {
+        return &kept;
+    }
+    const u32 stride = slot.stride > 0 ? static_cast<u32>(slot.stride) : 4;
+    Buffer::OfVertices& named = slot_buffer->second.slots;
+    if (!of_vertices_read(named, slot_buffer->second.written, slot.pointer, stride)) {
+        const u32 size = slot_buffer->second.size;
+        const u32 vertices = size >= slot.pointer + 4 ? (size - slot.pointer - 4) / stride + 1 : 0;
+        const auto* bytes =
+            static_cast<const unsigned char*>(slot_buffer->second.memory.address) + slot.pointer;
+        named.of.resize(vertices);
+        for (u32 vertex = 0; vertex < vertices; ++vertex, bytes += stride) {
+            float value = -1.0f;
+            read_memory(&value, bytes, sizeof value);
+            named.of[vertex] =
+                value < 0.0f
+                    ? 0
+                    : static_cast<unsigned char>(std::min(255u, static_cast<u32>(value) + 1));
+        }
+        named = {std::move(named.of), slot_buffer->second.written, slot.pointer, stride, true};
+    }
+    kept.read = true;
+    kept.written = written;
+    kept.buffer = slot.buffer;
+    kept.range[0] = kept.range[1] = 0;
+    kept.slots = highest_drawn(
+        named.of, first, count, width, width != 0 ? &elements->second : nullptr, kept.range
+    );
+    return &kept;
+}
+
+// ---- The lit ties' and shrubs' colours ----
+
+// A lit tie or shrub has a colour for each light slot its vertices name, from its first texel of
+// the light texture. The RSX is given them as an attribute: a colour for each vertex of the
+// instance (R, G, B, A bytes; 0x80 is 1), in the RSX's memory from the instance's first draw and
+// read at the vertex's own index, so that an instance costs its draw one attribute. They are
+// the colours of one light texture and one buffer of vertices as both were when they were made.
+struct LightStreams {
+    struct Stream {
+        Memory memory;
+        u32 first_vertex = 0;
+        u32 vertices = 0;
+        bool stale = false;  // its texels have been written since
+    };
+
+    const Image* texture = nullptr;
+    GLuint buffer = 0;
+    u32 buffer_written = 0;
+    std::map<u32, Stream> of;  // by the instance's first texel
+
+    // The streams' memory: pieces of blocks, one after the other. The RSX's allocator takes
+    // over half a millisecond for a piece, and a frame may want dozens. A stream that grows
+    // leaves its old piece to the next of that size (`left`, by bytes): the instances of a
+    // model grow by the same steps.
+    struct Left {
+        Memory memory;
+        u32 frame = 0;  // State::frame when it was left: draws of that frame may still read it
+    };
+
+    std::vector<Memory> blocks;
+    std::multimap<u32, Left> left;
+    // The vertices that one instance's draws have named together, first to last by the first:
+    // a model's, which its next instance is given a stream for at once.
+    std::map<u32, u32> models;
+    u32 block_size = 0;  // the last block's
+    u32 block_used = 0;
+    u32 bytes = 0;  // of the blocks' pieces handed out
+};
+
+LightStreams g_light_streams;
+
+void drop_light_streams() {
+    if (!g_light_streams.of.empty()) {
+        log::verbose(
+            "rsxgl: the colours of {} lit instances given back, {} bytes",
+            g_light_streams.of.size(),
+            g_light_streams.bytes
+        );
+    }
+    for (Memory& block : g_light_streams.blocks) {
+        retire(block);
+    }
+    g_light_streams = {};
+}
+
+// A piece of the streams' blocks for `bytes`; no address when the RSX has no memory for a block.
+Memory stream_memory(u32 bytes) {
+    constexpr u32 kBlock = 256 * 1024;
+    bytes = (bytes + 15) & ~15u;
+    // A piece left of just this size, once the frames whose draws read it are past.
+    const auto [from, to] = g_light_streams.left.equal_range(bytes);
+    for (auto piece = from; piece != to; ++piece) {
+        if (piece->second.frame + 2 <= g.frame) {
+            const Memory memory = piece->second.memory;
+            g_light_streams.left.erase(piece);
+            return memory;
+        }
+    }
+    if (g_light_streams.blocks.empty()
+        || bytes > g_light_streams.block_size - g_light_streams.block_used) {
+        const u32 size = std::max(bytes, kBlock);
+        const Memory block = allocate(size);
+        if (block.address == nullptr) {
+            return {};
+        }
+        g_light_streams.blocks.push_back(block);
+        g_light_streams.block_size = size;
+        g_light_streams.block_used = 0;
+    }
+    const Memory& block = g_light_streams.blocks.back();
+    const u32 at = g_light_streams.block_used;
+    g_light_streams.block_used += bytes;
+    g_light_streams.bytes += bytes;
+    return {static_cast<unsigned char*>(block.address) + at, block.offset + at};
+}
+
+// The light texture's texels (A8R8G8B8, which no draw of the RSX's reads) in the program's
+// memory: read from the RSX's once, and written with it from then on (write_rgba).
+const std::vector<u32>& kept_texels(const Image& texture) {
+    const std::size_t held = static_cast<std::size_t>(texture.width) * texture.height;
+    if (texture.kept.size() != held) {
         texture.kept.resize(held);
         for (u32 row = 0; row < texture.height; ++row) {
             read_memory(
@@ -1208,83 +1390,110 @@ bool load_lights(const Image& texture, u32 first, u32 slots) {
                 static_cast<std::size_t>(texture.width) * 4
             );
         }
-        texture.kept_at = texture.written;
     }
-    float colours[kLightsHeld][4] = {};
-    const u32 count = std::min(slots, held - first);
-    for (u32 i = 0; i < count; ++i) {
-        const u32 argb = texture.kept[first + i];
-        const u32 rgba[4] = {argb >> 16 & 255, argb >> 8 & 255, argb & 255, argb >> 24};
-        for (u32 channel = 0; channel < 4; ++channel) {
-            colours[i][channel] = static_cast<float>(rgba[channel]) / 128.0f;
+    return texture.kept;
+}
+
+// Where the RSX reads the colours of the instance whose first texel is `first`, for a draw of
+// the vertices `drawn` has: the offset of vertex 0's colour. False where there are none to
+// give: no such texel, or no memory.
+bool light_stream(const Image& texture, u32 first, const SlotsDrawn& drawn, u32& offset) {
+    const auto buffer = g.buffers.find(drawn.buffer);
+    if (texture.memory.address == nullptr || texture.depth
+        || first >= texture.width * texture.height || buffer == g.buffers.end()) {
+        return false;
+    }
+    if (g_light_streams.texture != &texture || g_light_streams.buffer != drawn.buffer
+        || g_light_streams.buffer_written != buffer->second.written) {
+        drop_light_streams();
+        g_light_streams.texture = &texture;
+        g_light_streams.buffer = drawn.buffer;
+        g_light_streams.buffer_written = buffer->second.written;
+    }
+    LightStreams::Stream& stream = g_light_streams.of[first];
+    const bool covers = stream.memory.address != nullptr && stream.first_vertex <= drawn.range[0]
+                        && drawn.range[1] < stream.first_vertex + stream.vertices;
+    if (!covers) {
+        // An instance's draws are a material each: the stream grows to the vertices of them all.
+        u32 from = drawn.range[0];
+        u32 to = drawn.range[1];
+        if (stream.memory.address != nullptr) {
+            from = std::min(from, stream.first_vertex);
+            to = std::max(to, stream.first_vertex + stream.vertices - 1);
+            g_light_streams.left.emplace(
+                (stream.vertices * 4 + 15) & ~15u, LightStreams::Left{stream.memory, g.frame}
+            );
+            // What this instance has shown of its model, with what others have.
+            auto& models = g_light_streams.models;
+            auto known = models.upper_bound(to);
+            while (known != models.begin() && std::prev(known)->second >= from) {
+                known = std::prev(known);
+                from = std::min(from, known->first);
+                to = std::max(to, known->second);
+                known = models.erase(known);
+            }
+            models[from] = to;
+        } else {
+            const auto known = g_light_streams.models.upper_bound(from);
+            if (known != g_light_streams.models.begin() && std::prev(known)->second >= to) {
+                from = std::prev(known)->first;
+                to = std::prev(known)->second;
+            }
         }
+        stream.memory = stream_memory((to - from + 1) * 4);
+        if (stream.memory.address == nullptr) {
+            g_light_streams.of.erase(first);
+            return false;
+        }
+        stream.first_vertex = from;
+        stream.vertices = to - from + 1;
+        stream.stale = true;
     }
-    rsxLoadVertexProgramParameterBlock(
-        g.context, g_mesh.vertex->const_start + kLightFirstConstant, slots, &colours[0][0]
-    );
+    if (stream.stale) {
+        const std::vector<u32>& texels = kept_texels(texture);
+        const std::vector<unsigned char>& slot_of = buffer->second.slots.of;
+        static std::vector<u32> colours;
+        colours.resize(stream.vertices);
+        for (u32 i = 0; i < stream.vertices; ++i) {
+            const u32 vertex = stream.first_vertex + i;
+            const u32 slot = vertex < slot_of.size() ? slot_of[vertex] : 0;
+            const std::size_t texel = static_cast<std::size_t>(first) + slot - 1;
+            const u32 argb = slot != 0 && texel < texels.size() ? texels[texel] : 0;
+            colours[i] = argb << 8 | argb >> 24;
+        }
+        write_memory(stream.memory.address, colours.data(), colours.size() * 4);
+        stream.stale = false;
+    }
+    // The RSX reads a vertex's colour at its index from the offset: the stream's first is not
+    // vertex 0.
+    if (stream.memory.offset < stream.first_vertex * 4) {
+        return false;
+    }
+    offset = stream.memory.offset - stream.first_vertex * 4;
     return true;
 }
 
-// One past the highest light slot that the draw's vertices name, and no more than the RSX's
-// constants hold; 0 where none names one. Read once for a draw, as joints_drawn is. `width` is
-// the bytes of an index, 0 for a draw without indices.
-struct SlotsDrawn {
-    u32 written = 0;  // the buffers' counts of writes, summed
-    u32 slots = 0;
-    bool read = false;
-};
+}  // namespace
 
-std::map<std::array<u32, 4>, SlotsDrawn> g_slots_drawn;
-
-u32 slots_drawn(u32 first, u32 count, u32 width) {
-    const auto array = g.vertex_arrays.find(g.vertex_array);
-    if (array == g.vertex_arrays.end()) {
-        return 0;
+void light_texels_written(const Image& texture, u32 first, u32 end) {
+    if (g_light_streams.texture != &texture) {
+        return;
     }
-    const Attribute& slot = array->second.attributes[mesh::kLightSlot];
-    const auto slot_buffer = g.buffers.find(slot.buffer);
-    const auto elements = width != 0 ? g.buffers.find(array->second.elements) : g.buffers.end();
-    if (!slot.enabled || slot.type != GL_FLOAT || slot_buffer == g.buffers.end()
-        || slot_buffer->second.memory.address == nullptr
-        || (width != 0 && elements == g.buffers.end())) {
-        return 0;
+    // An instance's colours are the texels from its first: the widest has 255.
+    constexpr u32 kWidest = 255;
+    const auto from = g_light_streams.of.lower_bound(first > kWidest ? first - kWidest : 0);
+    for (auto stream = from; stream != g_light_streams.of.end() && stream->first < end; ++stream) {
+        stream->second.stale = true;
     }
-    const u32 written = slot_buffer->second.written + (width != 0 ? elements->second.written : 0);
-    if (g_slots_drawn.size() > 16384) {
-        g_slots_drawn.clear();  // draws of buffers long gone
-    }
-    SlotsDrawn& kept =
-        g_slots_drawn[{slot.buffer, width != 0 ? array->second.elements : 0, first, count}];
-    if (kept.read && kept.written == written) {
-        return kept.slots;
-    }
-    const u32 stride = slot.stride > 0 ? static_cast<u32>(slot.stride) : 4;
-    const auto* slot_bytes = static_cast<const unsigned char*>(slot_buffer->second.memory.address);
-    const auto* index_bytes =
-        width != 0 ? static_cast<const unsigned char*>(elements->second.memory.address) : nullptr;
-    float highest = -1.0f;
-    for (u32 i = 0; i < count; ++i) {
-        u32 vertex = first + i;
-        if (width == 4) {
-            read_memory(&vertex, index_bytes + first + i * 4, 4);
-        } else if (width == 2) {
-            u16 narrow = 0;
-            read_memory(&narrow, index_bytes + first + i * 2, 2);
-            vertex = narrow;
-        }
-        const std::size_t at = slot.pointer + static_cast<std::size_t>(vertex) * stride;
-        if (at + 4 > slot_buffer->second.size) {
-            continue;
-        }
-        float named = -1.0f;
-        read_memory(&named, slot_bytes + at, sizeof named);
-        highest = std::max(highest, named);
-    }
-    kept.read = true;
-    kept.written = written;
-    kept.slots = highest < 0.0f ? 0 : std::min(kLightsHeld, static_cast<u32>(highest) + 1);
-    return kept.slots;
 }
+
+void light_texture_gone(const Image& texture) {
+    if (g_light_streams.texture == &texture) {
+        drop_light_streams();
+    }
+}
+
+namespace {
 
 // One past the highest joint that the draw's vertices give a weight; 0 where they have none. The
 // vertices are read once for a draw, and the answer kept until one of their buffers is written.
@@ -1325,40 +1534,46 @@ u32 joints_drawn(u32 first, u32 count, u32 width) {
     }
     const u32 joint_stride = joints.stride > 0 ? static_cast<u32>(joints.stride) : 4;
     const u32 weight_stride = weights.stride > 0 ? static_cast<u32>(weights.stride) : 16;
-    const auto* joint_bytes =
-        static_cast<const unsigned char*>(joint_buffer->second.memory.address);
-    const auto* weight_bytes =
-        static_cast<const unsigned char*>(weight_buffer->second.memory.address);
-    const auto* index_bytes =
-        width != 0 ? static_cast<const unsigned char*>(elements->second.memory.address) : nullptr;
-    u32 highest = 0;
-    for (u32 i = 0; i < count; ++i) {
-        u32 vertex = first + i;
-        if (width == 4) {
-            read_memory(&vertex, index_bytes + first + i * 4, 4);
-        } else if (width == 2) {
-            u16 narrow = 0;
-            read_memory(&narrow, index_bytes + first + i * 2, 2);
-            vertex = narrow;
-        }
-        const std::size_t joint_at =
-            joints.pointer + static_cast<std::size_t>(vertex) * joint_stride;
-        const std::size_t weight_at =
-            weights.pointer + static_cast<std::size_t>(vertex) * weight_stride;
-        if (joint_at + 4 > joint_buffer->second.size
-            || weight_at + 16 > weight_buffer->second.size) {
-            continue;
-        }
-        float weight[4];
-        read_memory(weight, weight_bytes + weight_at, sizeof weight);
-        unsigned char joint[4];
-        read_memory(joint, joint_bytes + joint_at, sizeof joint);
-        for (u32 k = 0; k < 4; ++k) {
-            if (weight[k] > 0.0f) {
-                highest = std::max(highest, joint[k] + 1u);
+    // One pass serves while both buffers are as they were: the weights' side of it is in the
+    // count of writes, their place in the pointer.
+    Buffer::OfVertices& weighed = joint_buffer->second.joints;
+    const u32 both_written = joint_buffer->second.written + weight_buffer->second.written;
+    const u32 places = joints.pointer ^ weights.pointer << 8 ^ weights.buffer << 20;
+    const u32 strides = joint_stride ^ weight_stride << 16;
+    if (!of_vertices_read(weighed, both_written, places, strides)) {
+        const u32 joint_size = joint_buffer->second.size;
+        const u32 weight_size = weight_buffer->second.size;
+        const u32 vertices = std::min(
+            joint_size >= joints.pointer + 4 ? (joint_size - joints.pointer - 4) / joint_stride + 1
+                                             : 0,
+            weight_size >= weights.pointer + 16
+                ? (weight_size - weights.pointer - 16) / weight_stride + 1
+                : 0
+        );
+        const auto* joint_bytes =
+            static_cast<const unsigned char*>(joint_buffer->second.memory.address) + joints.pointer;
+        const auto* weight_bytes =
+            static_cast<const unsigned char*>(weight_buffer->second.memory.address)
+            + weights.pointer;
+        weighed.of.resize(vertices);
+        for (u32 vertex = 0; vertex < vertices;
+             ++vertex, joint_bytes += joint_stride, weight_bytes += weight_stride) {
+            float weight[4];
+            read_memory(weight, weight_bytes, sizeof weight);
+            unsigned char joint[4];
+            read_memory(joint, joint_bytes, sizeof joint);
+            u32 highest = 0;
+            for (u32 k = 0; k < 4; ++k) {
+                if (weight[k] > 0.0f) {
+                    highest = std::max(highest, joint[k] + 1u);
+                }
             }
+            weighed.of[vertex] = static_cast<unsigned char>(std::min(highest, 255u));
         }
+        weighed = {std::move(weighed.of), both_written, places, strides, true};
     }
+    const u32 highest =
+        highest_drawn(weighed.of, first, count, width, width != 0 ? &elements->second : nullptr);
     kept.written = written;
     kept.joints = highest;
     return highest;
@@ -1612,7 +1827,6 @@ const Program* begin_draw(Target& target) {
             static bool joints_cleared = false;
             if (kind == ProgramKind::Moby && !joints_cleared) {
                 joints_cleared = true;
-                g_lights_loaded = {};
                 static const float kNothing[kJointsHeld * 3][4] = {};
                 rsxLoadVertexProgramParameterBlock(
                     g.context,
@@ -1670,9 +1884,9 @@ struct Instances {
     u32 lights_stride = 0;
     const Image* colours = nullptr;  // the light texture
     u32 joints = 0;
-    u32 slots = 0;
+    const SlotsDrawn* slots = nullptr;
 
-    Instances(const Program* bound, u32 skinned_with, u32 slots_named)
+    Instances(const Program* bound, u32 skinned_with, const SlotsDrawn* slots_named)
         : program(bound),
           kind(drawn_kind(*bound)),
           joints(skinned_with),
@@ -1713,9 +1927,13 @@ struct Instances {
         // A lit tie's or shrub's first colour in the light texture, -1 for what has none.
         float first_colour[1] = {-1.0f};
         stepped(lights, lights_stride, instance, first_colour);
+        u32 colours_at = 0;
         const bool has_colours =
-            slots != 0 && first_colour[0] >= 0.0f && colours != nullptr
-            && load_lights(*colours, static_cast<u32>(first_colour[0] + 0.5f), slots);
+            slots != nullptr && slots->slots != 0 && first_colour[0] >= 0.0f && colours != nullptr
+            && light_stream(*colours, static_cast<u32>(first_colour[0] + 0.5f), *slots, colours_at);
+        if (has_colours) {
+            bind_attribute(mesh::kLights, colours_at, 4, 4, GCM_VERTEX_DATA_TYPE_U8);
+        }
         mesh_instance_constants(*program, placed, tinted, has_colours, constants);
         rsxLoadVertexProgramParameterBlock(
             g.context, loaded.vertex->const_start, kMeshInstanceConstants, &constants[0][0]
@@ -1758,9 +1976,9 @@ bool joints_of_draw(const Program& program, u32 first, u32 count, u32 width, u32
     return true;
 }
 
-// How many light slots a tie's or shrub's draw names: 0 for another program's draw.
-u32 slots_of_draw(const Program& program, u32 first, u32 count, u32 width) {
-    return drawn_kind(program) == ProgramKind::Mesh ? slots_drawn(first, count, width) : 0;
+// The light slots a tie's or shrub's draw names: null for another program's draw.
+const SlotsDrawn* slots_of_draw(const Program& program, u32 first, u32 count, u32 width) {
+    return drawn_kind(program) == ProgramKind::Mesh ? slots_drawn(first, count, width) : nullptr;
 }
 
 // A draw with a program the layer has for the RSX; one without is left out. The RSX has no
