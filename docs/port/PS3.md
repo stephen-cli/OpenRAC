@@ -696,6 +696,75 @@ a package made with PSL1GHT's tools, sent over FTP, installed and
 started through webMAN MOD's web commands, and its output read back
 over FTP from files it writes, as a console has no terminal.
 
+### Game memory mirrored, the tick's parts, the render thread (2026-11-29)
+
+**Game memory, mirrored.** On a big-endian host each 16 bytes of game
+addresses are stored reversed (`OPENRAC_MIRRORED_MEMORY`, `guest.h`):
+a scalar of S bytes at game address A is a value in the host's own
+byte order at `G((A ^ 15) - (S - 1))`, so the game's C reads and
+writes it without a swap (`GREF`). What is not one scalar crosses by
+`openrac_guest_export`, `openrac_guest_import`, `openrac_guest_copy`
+and `openrac_guest_fill`, and the window's readers by
+`common/guest_memory.h`; hostgen writes one form for every host, and a
+little-endian host's memory is as it was. The reason was a benchmark
+on the console: a float read out of byte-swapped memory takes 18.5 ns
+against 3.2 (the compiler's `lwbrx`, a store and a load that waits for
+it), an integer 2.2 ns against 1.0, a 4x4 matrix product 3,165 ns
+against 441. In the game it gives less than that promised, Veldin's
+opening on the console: the tick's median 12.67 ms where it was 13.94,
+and the window's readers slower by the copies they now take (the
+mobys' poses 11.0 ms where they were 9.6, the effects' read 3.9 where
+it was 2.0). The program holds 589 `lwbrx` in all, so the swaps are
+gone; they were some 1.3 ms of the tick. The big-endian build under
+QEMU boots Veldin to the x86 build's state and passes 180 of 181 tests
+(`runtime` fails on a denormal under QEMU). Left raw: a native mod's
+base pointer (`mods.cpp`, not loaded on the console), the code
+translated from assembly (`ee_ops.h`), `rac1::load_memory`'s file
+pictures, and a savestate, which goes with its byte order.
+
+**The tick's parts.** `stats::game_part_clock()` and
+`stats::game_part(name, since)` (`common/stats.h`; `game_host.h` for
+C) time a part of the game's own code from the host function it runs
+under, and a tick's frame carries each part as a gauge `game: <name>`
+in milliseconds. The clock is the processor's time base register on
+PowerPC and costs nothing that shows in the tick; the system's clock
+there took the tick's median from 13 ms to 16.5. PAL's parts are
+`wrap` rows of its `libraries.tsv` (`rac1-pal/host/tick_parts.c`) and
+the mobys' loop (`rac1/host/crash_state.c`). In play on Veldin, on the
+console, of a tick of 12.2 ms: the update 9.4 (the mobys 4.1, the
+camera 1.4, the sound 0.6, the particles 0.3) and the draw that fills
+the display lists 3.5. Some 3 ms of the update is under no part; the
+hero's update, a mod's hook point with three copies that no `wrap` row
+can take, is not timed.
+
+**The render thread.** The world is drawn on the console's second
+hardware thread: the frontend's render worker (`render_worker.cpp`,
+one job that owns its snapshot), which the Vulkan build had, now runs
+with the RSX's layer too, the layer being called by one thread at a
+time (`threaded_rendering`, `interpolation.cpp`;
+`OPENRAC_RENDER_THREAD=0` draws on the window's thread). One fault
+stood in the way, a hang at frame 183: pthreads-embedded now and then
+loses a `std::condition_variable::wait_until`, which then outlives
+both its deadline and its notify, so on the console the worker's
+`ready_until` asks every 200 microseconds instead of waiting. Its
+cause inside the library is not found, and any other timed wait on the
+console is open to it. On the console, the 465 ticks of Veldin's
+opening inside the level: 26.7 ticks a second with the thread, 18.2
+without (18.3 before the change). Both end at frame 1500 with the
+hero at 132.09, 115.48, 31.426617 turned 0.6627015; 25 shots of the
+two runs with the same frame number are equal to the pixel, one of
+them inside the level. Under RPCS3, against the build before, 27 pairs
+are equal and the others differ in the smoke and the fire, whose
+moment a frame catches differently.
+
+**Play.** The first run at the pad on the console (Veldin, 4,000
+ticks): 26 ticks a second over all, 47 to 57% of full speed between
+the capture's own writes, each of which holds the game for a second
+(`OPENRAC_PERF_CAPTURE`, every 900 frames). A frame's time there: the
+world's drawing 34 ms (the ties 26, the terrain 13, the shrubs 10),
+the scene's preparation 20 (the mobys' poses 13.5), the game's tick
+12.
+
 ### The mobys' glow, blended and metal passes (2026-11-24)
 
 The rest of the mobys' passes are drawn: their glow faces, the blended

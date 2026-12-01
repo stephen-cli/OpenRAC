@@ -78,8 +78,27 @@ bool RenderWorker::finish(std::string& error) {
 
 bool RenderWorker::ready_until(std::chrono::steady_clock::time_point deadline) {
     const profiling::Zone trace("Render readiness wait", profiling::ZoneColour::Idle);
+#if defined(__lv2ppu__)
+    // The PS3's thread library (pthreads-embedded) loses a condition variable's timed wait now
+    // and then: the wait outlives both its deadline and the worker's notification, and the game
+    // stops at it (seen at the 183rd job of a run, 10 ms from the deadline). The state is asked
+    // for under the lock instead, a fifth of a millisecond apart.
+    for (;;) {
+        {
+            const std::lock_guard lock(m_mutex);
+            if (!m_busy) {
+                return true;
+            }
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+#else
     std::unique_lock lock(m_mutex);
     return m_changed.wait_until(lock, deadline, [this] { return !m_busy; });
+#endif
 }
 
 void RenderWorker::run() {

@@ -108,10 +108,18 @@ bool g_held = false;
 // pass on as the frame begins (Window::latency_begin); 0 for the others.
 double g_latency_slept = 0.0;
 
-// Vulkan jobs own their snapshots; mod views share the window thread and graphics queue.
+// Vulkan jobs own their snapshots; mod views share the window thread and graphics queue. The RSX's
+// jobs own theirs too: its layer (renderer/rsx) is called by one thread at a time, the worker
+// while a job runs and the window thread once finish_render has waited for it, and the PS3's
+// second hardware thread draws while the first runs the game's next tick.
 bool threaded_rendering() {
     static const bool requested = env::flag(env::Var::RenderThread);
-    return gl::is_vulkan() && requested && !views_wanted() && !mods::vulkan_needs_game_thread();
+#if defined(__lv2ppu__)
+    const bool owned_jobs = true;
+#else
+    const bool owned_jobs = gl::is_vulkan();
+#endif
+    return owned_jobs && requested && !views_wanted() && !mods::vulkan_needs_game_thread();
 }
 
 // Returns the frames a second the frames between ticks are held to (the player's cap, or the
@@ -397,7 +405,7 @@ void queue_frame(const std::shared_ptr<FramePresentation>& output) {
         [[maybe_unused]] const int samples = renderer::FrameBuffer::max_samples();
         [[maybe_unused]] const float anisotropy = renderer::TexturePool::max_anisotropy();
         g->render_worker = std::make_unique<RenderWorker>();
-        log::info("Vulkan world rendering on a dedicated thread; one snapshot in flight");
+        log::info("world rendering on a dedicated thread; one snapshot in flight");
     }
     const auto snapshot_started = std::chrono::steady_clock::now();
     auto snapshot =
@@ -560,10 +568,27 @@ bool finish_render() try {
         return !g || !g->render_failed;
     }
     const auto started = std::chrono::steady_clock::now();
+    bool stall_logged = false;
     while (!g->render_worker->ready_until(
         std::chrono::steady_clock::now() + std::chrono::milliseconds(50)
     )) {
         platform::pump_events();
+        // A job that has not ended in five seconds is stuck: what both threads last did, once.
+        if (!stall_logged && std::chrono::steady_clock::now() - started > std::chrono::seconds(5)) {
+            stall_logged = true;
+            crash::Breadcrumbs::Snapshot trail;
+            const std::size_t count = crash::breadcrumbs().snapshot(trail);
+            log::error("render thread: no answer for five seconds; the last steps of both threads:");
+            for (std::size_t index = count > 24 ? count - 24 : 0; index < count; ++index) {
+                const auto& step = trail[index];
+                log::error(
+                    "  {} {} ({})",
+                    step.thread == crash::BreadcrumbThread::Render ? "render" : "window",
+                    step.message,
+                    step.value
+                );
+            }
+        }
     }
     std::string error;
     const bool complete = g->render_worker->finish(error);
