@@ -45,6 +45,13 @@ public:
     // Makes a null.
     Value() = default;
 
+    // Copies the whole tree; a move takes it.
+    Value(const Value& other);
+    Value& operator=(const Value& other);
+    Value(Value&&) noexcept = default;
+    Value& operator=(Value&&) noexcept = default;
+    ~Value() = default;
+
     // Returns the value's kind.
     Type type() const { return m_type; }
 
@@ -89,12 +96,22 @@ public:
 private:
     friend class Parser;
 
-    Type m_type = Type::Null;    // Which of the fields below holds the value.
-    bool m_bool = false;         // A boolean's value.
-    double m_number = 0.0;       // A number's value.
-    std::string m_string;        // A string's value, in UTF-8.
-    std::vector<Value> m_items;  // An array's items, in order.
-    std::map<std::string, Value, std::less<>> m_members;  // An object's members, by key.
+    // What only a string, an array or an object has, apart from the value: a number is most of
+    // a large document (a level's placements are some 200,000 values, nearly all numbers), and
+    // with these three inside it every value was 80 bytes on a 32-bit system and more on others.
+    struct Tree {
+        std::string string;        // A string's value, in UTF-8.
+        std::vector<Value> items;  // An array's items, in order.
+        std::map<std::string, Value, std::less<>> members;  // An object's members, by key.
+    };
+
+    // The tree of a string, an array or an object, made at its first use.
+    Tree& tree();
+
+    Type m_type = Type::Null;      // Which of the fields below holds the value.
+    bool m_bool = false;           // A boolean's value.
+    double m_number = 0.0;         // A number's value.
+    std::unique_ptr<Tree> m_tree;  // A string's, an array's or an object's; else null.
 };
 
 // Parses `text` as one whole document into `out`. False when it is not JSON, or has text after the

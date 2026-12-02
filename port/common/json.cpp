@@ -23,34 +23,50 @@ const Value& null_value() {
 
 }  // namespace
 
+Value::Value(const Value& other)
+    : m_type(other.m_type),
+      m_bool(other.m_bool),
+      m_number(other.m_number),
+      m_tree(other.m_tree ? std::make_unique<Tree>(*other.m_tree) : nullptr) {}
+
+Value& Value::operator=(const Value& other) {
+    if (this != &other) {
+        *this = Value(other);
+    }
+    return *this;
+}
+
+Value::Tree& Value::tree() {
+    if (!m_tree) {
+        m_tree = std::make_unique<Tree>();
+    }
+    return *m_tree;
+}
+
 const std::string& Value::string() const {
     static const std::string empty;
-    return m_type == Type::String ? m_string : empty;
+    return m_type == Type::String && m_tree ? m_tree->string : empty;
 }
 
 const std::vector<Value>& Value::items() const {
     static const std::vector<Value> empty;
-    return m_type == Type::Array ? m_items : empty;
+    return m_type == Type::Array && m_tree ? m_tree->items : empty;
 }
 
 const std::map<std::string, Value, std::less<>>& Value::members() const {
     static const std::map<std::string, Value, std::less<>> empty;
-    return m_type == Type::Object ? m_members : empty;
+    return m_type == Type::Object && m_tree ? m_tree->members : empty;
 }
 
 const Value& Value::operator[](std::string_view key) const {
-    if (m_type != Type::Object) {
-        return null_value();
-    }
-    auto it = m_members.find(key);
-    return it != m_members.end() ? it->second : null_value();
+    const auto& all = members();
+    auto it = all.find(key);
+    return it != all.end() ? it->second : null_value();
 }
 
 const Value& Value::operator[](std::size_t index) const {
-    if (m_type != Type::Array || index >= m_items.size()) {
-        return null_value();
-    }
-    return m_items[index];
+    const auto& all = items();
+    return index < all.size() ? all[index] : null_value();
 }
 
 class Parser {
@@ -113,7 +129,7 @@ private:
         }
         if (c == '"') {
             out.m_type = Value::Type::String;
-            return string(out.m_string);
+            return string(out.tree().string);
         }
         if (c == 't') {
             out.m_type = Value::Type::Bool;
@@ -264,9 +280,10 @@ private:
             ++m_at;
             return true;
         }
+        std::vector<Value>& items = out.tree().items;
         while (true) {
-            out.m_items.emplace_back();
-            if (!value(out.m_items.back(), depth + 1)) {
+            items.emplace_back();
+            if (!value(items.back(), depth + 1)) {
                 return false;
             }
             skip_space();
@@ -276,6 +293,8 @@ private:
             }
             if (m_at < m_text.size() && m_text[m_at] == ']') {
                 ++m_at;
+                // What the vector grew by beyond its items is given back.
+                items.shrink_to_fit();
                 return true;
             }
             return fail("expected , or ]");
@@ -309,10 +328,10 @@ private:
                 return false;
             }
             // Material catalogs reject duplicates before any last-key replacement can hide an error.
-            if (m_duplicates == DuplicateKeys::Reject && out.m_members.contains(key)) {
+            if (m_duplicates == DuplicateKeys::Reject && out.tree().members.contains(key)) {
                 return fail("duplicate object key");
             }
-            out.m_members.insert_or_assign(std::move(key), std::move(item));
+            out.tree().members.insert_or_assign(std::move(key), std::move(item));
             skip_space();
             if (m_at < m_text.size() && m_text[m_at] == ',') {
                 ++m_at;

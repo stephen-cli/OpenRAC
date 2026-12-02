@@ -5,6 +5,7 @@
 // functions levels share (load_level_program), and --check-levels, which reads every extracted
 // level as the window would, optionally with --mods overrides (check_levels).
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -240,6 +241,32 @@ int check_levels(const fs::path& levels, const fs::path& mods) {
             level.models.size(),
             level.vertices.size(),
             level.images.size()
+        );
+        // What the level's upload takes of the GPU's memory, for a system whose share is fixed:
+        // the texels with every mip down to 1 x 1.
+        std::size_t texels = 0;
+        std::size_t with_mips = 0;
+        for (const renderer::Rgba8Image& image : level.images) {
+            texels += image.pixels.size();
+            for (int w = image.width, h = image.height; w > 0 && h > 0;) {
+                with_mips += static_cast<std::size_t>(w) * h * 4;
+                if (w == 1 && h == 1) {
+                    break;
+                }
+                w = std::max(w / 2, 1);
+                h = std::max(h / 2, 1);
+            }
+        }
+        const auto megabytes = [](std::size_t bytes) { return static_cast<double>(bytes) / 1048576.0; };
+        log::info(
+            "level {:02d}: {:.1f} MB of vertices, {:.1f} MB of indices, {:.1f} MB of texels ({:.1f} "
+            "MB with their mips), {} lit colours",
+            id,
+            megabytes(level.vertices.size() * sizeof(scene::Vertex)),
+            megabytes(level.indices.size() * sizeof(std::uint32_t)),
+            megabytes(texels),
+            megabytes(with_mips),
+            level.light_colours.size()
         );
         if (level.overridden_models > 0 || level.overridden_images > 0) {
             log::info(

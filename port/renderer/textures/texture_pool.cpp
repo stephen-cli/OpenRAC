@@ -165,6 +165,22 @@ TextureHandle TexturePool::add(Rgba8Image image, AlphaScale scale, std::string n
     return h;
 }
 
+void TexturePool::release_texels(std::span<const TextureHandle> textures) {
+    for (const TextureHandle texture : textures) {
+        if (texture == 0 || texture > m_entries.size()) {
+            continue;
+        }
+        Entry& e = m_entries[texture - 1];
+        if (!e.live || e.gl == 0 || e.stale || e.from_upload || e.field || e.animation != nullptr
+            || e.blocks != nullptr || e.held != nullptr) {
+            continue;
+        }
+        // A vector's clear() keeps its memory.
+        std::vector<std::uint8_t>().swap(e.image.pixels);
+        e.texels_released = true;
+    }
+}
+
 void TexturePool::drop(TextureHandle texture) {
     if (texture == 0 || texture > m_entries.size()) {
         return;
@@ -1030,6 +1046,9 @@ void TexturePool::create_gl(Entry& e) {
         }
     }
     if (e.gl == 0) {
+        if (e.texels_released) {
+            log::error("texture {}: made again after its texels were let go; it is empty", e.name);
+        }
         e.gl = upload_gl(e, e.image);
     }
     e.wrap = 0;  // a new texture repeats (set_wrap)

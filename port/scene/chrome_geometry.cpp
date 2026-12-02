@@ -89,6 +89,9 @@ Primitive indexed_primitive(
 ) {
     primitive.first_index = static_cast<std::uint32_t>(level.indices.size());
     primitive.index_count = static_cast<std::uint32_t>(indices.size());
+    // The level's indices were given their room before they were read (reserve_geometry): a
+    // few more are given just theirs, where the vector would double.
+    level.indices.reserve(level.indices.size() + indices.size());
     level.indices.insert(level.indices.end(), indices.begin(), indices.end());
     return primitive;
 }

@@ -406,10 +406,16 @@ bool LevelScene::upload(
             cutout_moby[static_cast<std::size_t>(m.image)] = true;
         }
     }
+    // Where memory is a fixed share, each texture goes to the GPU as it is added and the pool's
+    // copy of its texels is let go, so that no second copy of the level's texels is ever held.
+    const bool fixed_share = stats::process_memory().available != 0;
     for (std::size_t i = 0; i < level.images.size(); ++i) {
         m_textures.push_back(
             level.images[i].width > 0 ? textures.add(
-                                            level.images[i],
+                                            i < level.deferred_images.size()
+                                                    && level.deferred_images[i]
+                                                ? read_image(level, i)
+                                                : level.images[i],
                                             renderer::AlphaScale::Full,
                                             level.image_paths[i],
                                             !cutout_moby[i],
@@ -426,6 +432,11 @@ bool LevelScene::upload(
         if (i < level.image_blocks.size() && level.image_blocks[i] != nullptr
             && level.images[i].width > 0) {
             textures.set_blocks(m_textures.back(), level.image_blocks[i]);
+        }
+        if (fixed_share && m_textures.back() != m_white) {
+            const renderer::TextureHandle made[] = {m_textures.back()};
+            textures.prepare(made);
+            textures.release_texels(made);
         }
     }
     m_variant_image = -1;

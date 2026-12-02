@@ -109,6 +109,12 @@ public:
     TextureHandle add(Rgba8Image image, AlphaScale scale, std::string name, bool mipmaps = false,
                       bool linear = false);
 
+    // Lets go of the texels of textures their owner added (add()) that are on the GPU, keeping
+    // their sizes: for a system whose memory is a fixed share (the PS3), where a level's texels
+    // kept beside the GPU's are some 20 MB. Such a texture cannot be made again (create_gl says
+    // so); one not on the GPU yet, animated, or a pack's blocks keeps its texels.
+    void release_texels(std::span<const TextureHandle> textures);
+
     // Lets go of a texture its owner added (add()): its texels, its GL texture and its
     // placements; the handle goes to a later texture. A level's textures are dropped when the
     // level goes, or every level visited stays in memory. The context must be current.
@@ -340,6 +346,7 @@ private:
         std::shared_ptr<const CompressedImage> blocks;
         bool gl_blocks = false;
         bool stale = false;  // a picture whose texels changed since its GL texture was filled
+        bool texels_released = false;  // release_texels(): the image is its size alone
         std::vector<unsigned> frame_gl;
         std::uint64_t animation_start = 0;
         bool animation_started = false;

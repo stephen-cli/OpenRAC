@@ -257,6 +257,11 @@ struct LevelData {
     // identity (materials::texture_identity), so that material rules still find it; else empty.
     std::vector<std::string> image_identities;
     std::vector<std::string> image_paths;
+    // Parallel to images (or shorter): an image whose texels were let go once it was read, its
+    // size, translucency and identity kept, where memory is a fixed share (the PS3): a level's
+    // texels are 19 to 27 MB, held with its vertices until the upload. read_image() reads them
+    // again, one image at a time, for the upload.
+    std::vector<bool> deferred_images;
     // Parallel to images: whether some texel is below full alpha (under the chip's 0x80), which
     // the GS blends however the export's alpha mode reads (material_index).
     std::vector<bool> translucent_images;
@@ -313,6 +318,10 @@ struct LevelData {
     int variant_image = -1;
     std::vector<int> variant_images;
 };
+
+// The texels of image `image` of `level`, read from its file again: for one whose texels were
+// let go (LevelData::deferred_images). Empty when the file cannot be read.
+renderer::Rgba8Image read_image(const LevelData& level, std::size_t image);
 
 // The world centre of `model`'s bounds drawn at `matrix`.
 Vec3 bounds_centre(const Model& model, const Mat4& matrix);

@@ -859,10 +859,71 @@ the level while it is read and uploaded (about 80 MB at the peak, the
 texels twice: the level's and the pool's).
 
 Left: an allocation that fails stops the program in newlib's `free`
-instead of ending with an error; the peak of a level's load is close to
-the limit, so a larger level than Veldin may not fit yet (the pool's
-copy of the texels is the next saving); and a draw an instance is some
-three thousand draws a frame, whose cost on the console is not measured.
+instead of ending with an error. The peak of a level's load is cut in
+"A level's load within main memory" (2026-12-02), and a draw an
+instance in "The layer's draws" (2026-12-01).
+
+### A level's load within main memory (2026-12-02)
+
+What each level sends to the GPU, from `--check-levels` on a PC (it now
+says so for every level): Veldin 15.0 MB of vertices, 2.3 MB of indices
+and 19.1 MB of texels; Blarg Station, the largest, 29.3, 4.5 and 25.7 MB;
+Novalis 24.8, 3.9 and 26.8 MB. Fifteen of the nineteen levels send 5 MB
+or more beyond Veldin, whose load left 19 MB of main memory under RPCS3.
+
+The heap's size and use read at each step of Veldin's load, under RPCS3:
+
+| | The heap's peak | Main memory left, level drawn |
+|---|---|---|
+| Before | 156 MB | 19 MB |
+| The pool's texels let go once on the GPU; a JSON value of 24 bytes | 146 MB | 29 to 47 MB |
+| The vertices and indices given their room before they are read | 133 MB | 42 MB |
+| The sky's panorama not read | 125 MB | 50 MB |
+| A level's texels let go once read, read again for the upload | 107 MB (console) | 68 MB (console) |
+
+- **The texture pool's texels.** The pool kept every texture's texels
+  beside the GPU's for the life of the level, a second copy of the
+  level's own (19 MB on Veldin). Where memory is a fixed share each of a
+  level's textures goes to the GPU as it is added and its texels are let
+  go (`TexturePool::release_texels`).
+- **A JSON value.** A value carried a string, a vector and a map
+  whatever it was, 80 bytes on the console; a level's placements are
+  some 200,000 values, nearly all numbers (Kerwan's file is 9.6 MB of
+  text). The three are behind a pointer only a string, an array or an
+  object has, and an array gives back what it grew by.
+- **The vertices and indices.** One vector each for the level, left to
+  double: past 262,144 vertices (every level but four) the 19 MB block
+  and the next of 38 MB were held at once while one was copied to the
+  other, and what the last doubling left unused stayed (17 MB on
+  Kerwan). The meshes a manifest names are counted first from their
+  JSON chunks (`reserve_geometry`), exact for all 21 levels.
+- **The sky's panorama**, 8 MB for the enhanced lighting and the baker,
+  and as much again while it is decoded: not read where memory is a
+  fixed share.
+- **A level's texels.** The level held every image's texels from its
+  read to the end of its upload, with its vertices. Where memory is a
+  fixed share an image's texels are let go once its size, translucency
+  and identity are taken, and each image is read again from its file as
+  it goes to the GPU (`read_image`).
+
+On a console, started in the level (`--level`): Veldin is drawn with
+68 MB of main memory left (15 MB before), Novalis and Blarg Station are
+read and drawn for the first time, Blarg Station with 33 MB left (7 MB
+before the texels were let go). Veldin's shots are those of the build
+before to the pixel, but for what moves by the frame (smoke, fire, a
+glow's pulse), which differs between two runs of one build.
+
+Every level started in turn on a console (2026-12-02 and 03), 1,500
+ticks each: all nineteen are read and drawn with no error in the log
+and 20 MB (Veldin's return, level 18) to 68 MB (Veldin) of main memory
+left; Quartu has 24 to 30 MB, Kalebo III 25 MB, Hoven 27 MB, Blarg
+Station and Rilgar 33 MB, Kerwan 34 MB. Quartu stopped answering after
+its first frames in the level on one run of three; under RPCS3 the same
+build runs its 1,500 ticks there. A console restarted through webMAN
+waits at its choice of user, where nothing can be started.
+
+Left: some 14 MB more in use after the menu's level is let go than
+before it was read; Quartu's stop on a console, one run of three.
 
 ## 7. Next steps
 
@@ -905,7 +966,7 @@ The proposal, in the order that gives a picture soonest:
    instancing on the CPU, and the mobys in all their passes, skinned and
    lit. Next the ties' lights, then shadows.
 4. Every level within the console's main memory (section 6: Veldin
-   fits, with little to spare at the peak of its load), an allocation's
+   has 68 MB left on a console, the least of the nineteen levels 20 MB), an allocation's
    failure ending with an error, textures within 256 MB of video memory (section 2), and the
    extracted levels through the readers on big-endian
    (`--check-levels`).

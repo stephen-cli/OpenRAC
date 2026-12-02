@@ -15,6 +15,7 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <set>
 #include <stb_image.h>
 #include <stdexcept>
 #include <thread>
@@ -24,6 +25,7 @@
 #include "common/json.h"
 #include "common/log.h"
 #include "common/profiler.h"
+#include "common/stats.h"
 #include "materials/catalog.h"
 #include "renderer/textures/pcsx2_pack.h"
 #include "renderer/textures/texture_pack.h"
@@ -312,6 +314,21 @@ int image_index(const fs::path& requested, LevelData& level) {
             break;
         }
     }
+    // Where memory is a fixed share the texels are let go until the upload (read_image()), with
+    // the identity the material rules would take from them. Not a picture a pack may have
+    // replaced: read_image() reads the level's own file.
+    const bool deferred = pixels != nullptr && stats::process_memory().available != 0
+                          && !renderer::texture_pack::has_pictures()
+                          && !renderer::pcsx2_pack::enabled();
+    if (deferred) {
+        if (level.image_identities.back().empty()) {
+            level.image_identities.back() =
+                materials::texture_identity(image.width, image.height, image.pixels);
+        }
+        std::vector<std::uint8_t>().swap(image.pixels);
+    }
+    level.deferred_images.resize(level.images.size());
+    level.deferred_images.push_back(deferred);
     level.images.push_back(std::move(image));
     level.translucent_images.push_back(translucent);
     return pixels != nullptr ? static_cast<int>(level.images.size() - 1) : -1;
@@ -724,6 +741,22 @@ Vec3 bounds_centre(const Model& model, const Mat4& matrix) {
     );
 }
 
+renderer::Rgba8Image read_image(const LevelData& level, std::size_t image) {
+    int w = 0;
+    int h = 0;
+    int channels = 0;
+    unsigned char* pixels = image < level.image_paths.size()
+                                ? stbi_load(level.image_paths[image].c_str(), &w, &h, &channels, 4)
+                                : nullptr;
+    if (pixels == nullptr) {
+        return {};
+    }
+    renderer::Rgba8Image read(w, h);
+    std::copy(pixels, pixels + static_cast<std::ptrdiff_t>(w) * h * 4, read.pixels.begin());
+    stbi_image_free(pixels);
+    return read;
+}
+
 void LevelData::release_uploaded() {
     // A vector's clear(), and its assignment from {}, keep its memory.
     std::vector<Vertex>().swap(vertices);
@@ -732,6 +765,98 @@ void LevelData::release_uploaded() {
         image = renderer::Rgba8Image();
     }
 }
+
+namespace {
+
+// What load_model() would add for the glTF binary at `path`, counted from its JSON chunk alone (the
+// file's first part, without its buffers); nothing for a file that is not one.
+void count_geometry(const fs::path& path, std::size_t& vertices, std::size_t& indices) {
+    constexpr std::size_t kHead = 20;  // the file's header and the first chunk's
+    constexpr std::uint32_t kGlb = 0x46546C67;
+    constexpr std::uint32_t kJson = 0x4E4F534A;
+    constexpr std::uint32_t kLargest = 64u << 20;
+    std::ifstream file(path, std::ios::binary);
+    std::vector<char> text(kHead);
+    if (!file.read(text.data(), kHead)) {
+        return;
+    }
+    const auto word = [&text](std::size_t at) {
+        std::uint32_t value = 0;
+        for (std::size_t i = 0; i < 4; ++i) {
+            value |= static_cast<std::uint32_t>(static_cast<std::uint8_t>(text[at + i])) << (8 * i);
+        }
+        return value;
+    };
+    const std::uint32_t json = word(12);
+    if (word(0) != kGlb || word(16) != kJson || json > kLargest) {
+        return;
+    }
+    text.resize(kHead + json);
+    if (!file.read(text.data() + kHead, json)) {
+        return;
+    }
+    // The file's length as the parser checks it: this much of it.
+    for (std::size_t i = 0; i < 4; ++i) {
+        text[8 + i] = static_cast<char>(text.size() >> (8 * i) & 0xFF);
+    }
+    cgltf_options options{};
+    cgltf_data* data = nullptr;
+    if (cgltf_parse(&options, text.data(), text.size(), &data) != cgltf_result_success) {
+        return;
+    }
+    for (cgltf_size n = 0; n < data->nodes_count; ++n) {
+        const cgltf_mesh* mesh = data->nodes[n].mesh;
+        for (cgltf_size p = 0; mesh != nullptr && p < mesh->primitives_count; ++p) {
+            const cgltf_primitive& prim = mesh->primitives[p];
+            const cgltf_accessor* positions = attribute(prim, cgltf_attribute_type_position);
+            if (prim.type != cgltf_primitive_type_triangles || positions == nullptr) {
+                continue;
+            }
+            vertices += positions->count;
+            indices += prim.indices != nullptr ? prim.indices->count : positions->count;
+        }
+    }
+    cgltf_free(data);
+}
+
+// Every glTF binary a manifest names, each once.
+void glb_paths(const json::Value& value, std::set<std::string>& paths) {
+    if (value.is_string() && value.string().ends_with(".glb")) {
+        paths.insert(value.string());
+    }
+    for (const json::Value& item : value.items()) {
+        glb_paths(item, paths);
+    }
+    for (const auto& [key, member] : value.members()) {
+        glb_paths(member, paths);
+    }
+}
+
+// Room for the vertices and indices of the meshes the manifest names, before any is read. A vector
+// left to grow doubles: past 262,144 vertices a level held its 19 MB and the next 38 MB at once
+// while one was copied to the other, and kept what the last doubling left unused (17 MB on
+// Kerwan), which a system whose memory is a fixed share does not have. A mesh the manifest does
+// not name (a mod's class) grows the vectors as before.
+void reserve_geometry(const json::Value& manifest, LevelData& level) {
+    std::set<std::string> paths;
+    for (const auto& [key, member] : manifest.members()) {
+        // The collision mesh is the game's own to read, not the scene's.
+        if (key != "collision") {
+            glb_paths(member, paths);
+        }
+    }
+    std::size_t vertices = 0;
+    std::size_t indices = 0;
+    for (const std::string& path : paths) {
+        count_geometry(override_of(level.dir / path, level, nullptr), vertices, indices);
+    }
+    // The stand-in box, and the like.
+    constexpr std::size_t kSpare = 1024;
+    level.vertices.reserve(vertices + kSpare);
+    level.indices.reserve(indices + kSpare);
+}
+
+}  // namespace
 
 bool load_level(
     const fs::path& dir,
@@ -790,6 +915,7 @@ bool load_level(
         return false;
     }
     out.level = static_cast<int>(manifest["level"].number(-1));
+    reserve_geometry(manifest, out);
     // Optional extension: older exports remain readable and draw conservatively.
     json::Value pvs;
     std::string pvs_error;
@@ -830,7 +956,9 @@ bool load_level(
     }
     const json::Value& sky = manifest["sky"];
     if (sky.is_object()) {
-        if (sky["panorama"].is_string()) {
+        // The panorama is the enhanced lighting's and the baker's (8 MB at 2048 x 1024): not read
+        // where memory is a fixed share (the PS3), which has neither.
+        if (sky["panorama"].is_string() && stats::process_memory().available == 0) {
             const auto path =
                 override_of(dir / sky["panorama"].string(), out, &out.overridden_images);
             int width = 0, height = 0, channels = 0;
@@ -1516,6 +1644,13 @@ bool load_level(
     }
     prepare_chrome_geometry(out);
     prepare_material_overrides(out);
+    log::verbose(
+        "level geometry: {} vertices in room for {}, {} indices in room for {}",
+        out.vertices.size(),
+        out.vertices.capacity(),
+        out.indices.size(),
+        out.indices.capacity()
+    );
     // The pack's HUD and effect pictures, read now behind the loading screen, not while playing.
     renderer::texture_pack::preload();
     return true;
