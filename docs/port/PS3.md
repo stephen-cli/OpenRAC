@@ -925,6 +925,37 @@ waits at its choice of user, where nothing can be started.
 Left: some 14 MB more in use after the menu's level is let go than
 before it was read; Quartu's stop on a console, one run of three.
 
+### The disc's settings and menus on a console (2026-12-03)
+
+Goal 1 says no enhancements, and the console's program holds to it
+(`settings::kRetailOnly`, [settings.h](../../port/game/common/settings.h)):
+
+- **Settings.** Whatever the settings file holds, `settings::load` ends
+  with `hold_to_retail`: the 4:3 picture, the original field of view,
+  draw and active distances, a frame a tick, the original lighting,
+  shadows and textures (no texture pack, no upscaling, no anisotropy),
+  cutscenes skipped only as the disc allowed, the default controls, the
+  in-game menu's button off. The game fixes (SETTINGS.md, section 8)
+  stay the port's, whatever the file says: the wide-screen ones change
+  nothing at 4:3, and the bigger moby pool keeps a level's busy effects
+  from being dropped. Kept from the file: the game's own options
+  (`game_` keys: its language), the volume and the log's detail. A file
+  that asked for a 1920x1080 window with a 21:9 picture stopped the
+  render thread at the first frame (2026-12-02); no file can now.
+- **Menus.** The game's pages are the disc's: the port's rows are not
+  put on the Video options page, the pause menu gets no Video page, and
+  the main menu no Exit item and no item of a mod's. The PAL disc's own
+  Video page (one row, the television's 50 or 60 Hz) is left out of the
+  Options list, as on the US disc: the port runs every disc's 60 Hz mode.
+
+Under RPCS3, with the file that stopped the render thread: the log's
+settings line reads 4:3, anisotropy 1, a frame a tick; the main menu is
+New Game, Load Game, Options (the build before: Exit below them), the
+Options list Language and Sound (before: Video between them, with the
+port's Display mode, Picture, Field of View and Render scale rows), and
+Veldin is read and drawn. Not seen: the pause menu, which Start did not
+bring up in the level in that run.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

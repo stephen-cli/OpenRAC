@@ -618,6 +618,31 @@ void list_video_page(const openrac_front_end& fe) {
     GREF(std::uint32_t, fe.options_list + 0x34) = n.items;
 }
 
+// A console's Options list: the game's items without the Video page's, whose one row on the PAL
+// disc is the television's 50 or 60 Hz, which the port does not offer (update, below). The US
+// disc's list has none. Put in the list each time the game gives it its own items.
+void unlist_video_page(const openrac_front_end& fe) {
+    if (GREF(std::uint32_t, fe.options_list + 0x34) != fe.options_items) {
+        return;
+    }
+    if (n.items == 0 || n.items_for != fe.options_items) {
+        n.items_for = fe.options_items;
+        n.items = openrac_guest_static(kItemBytes * (kMaxItems + 1));
+        openrac_guest_fill(n.items, 0, kItemBytes * (kMaxItems + 1));
+        int kept = 0;
+        for (int i = 0; i < kMaxItems; ++i) {
+            const gaddr item = fe.options_items + kItemBytes * static_cast<gaddr>(i);
+            if (GREF(std::int16_t, item) == 0) {
+                break;
+            }
+            if (GREF(std::uint32_t, item + 4) != fe.video_page) {
+                openrac_guest_copy(n.items + kItemBytes * static_cast<gaddr>(kept++), item, kItemBytes);
+            }
+        }
+    }
+    GREF(std::uint32_t, fe.options_list + 0x34) = n.items;
+}
+
 bool update(const openrac_front_end& fe) {
     build();
     list_video_page(fe);
@@ -1117,6 +1142,13 @@ bool update(int loaded_overlay) {
         // 0; nonzero is PAL's 50 Hz), which its title loop makes the video mode and the next
         // level's time base, as choosing 60 Hz in its menu would.
         GREF(std::uint8_t, fe->video_mode) = 0;
+    }
+    if (settings::kRetailOnly) {
+        // A console's pages are the disc's, without the port's rows or its Video pages.
+        if (loaded_overlay == OPENRAC_OVERLAY_EXE && fe->video_page != 0) {
+            page::unlist_video_page(*fe);
+        }
+        return false;
     }
     if (loaded_overlay != OPENRAC_OVERLAY_EXE) {
         // In a level: the pause menu's own Options page, on the level program's menu data.

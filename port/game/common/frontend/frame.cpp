@@ -758,10 +758,13 @@ bool read_window_events() {
     // A start or travel a mod asked for (interface 1.8), where the developer menu starts a level.
     mods::play_update();
     debug_overlay::meat_proxy_review_update();
-    // The mods' entries go after the Planets entry debug_menu put in the same list (mod_menu.h).
-    mod_menu::update(openrac_game_loaded_overlay());
-    // The mods' items in the main menu and their pages of the game's widgets (mod_ui.h).
-    mod_ui::update(openrac_game_loaded_overlay());
+    // A console's menus are the disc's: no entry or item of a mod's, and no Exit (mod_ui.h).
+    if (!settings::kRetailOnly) {
+        // The mods' entries go after the Planets entry debug_menu put in the same list (mod_menu.h).
+        mod_menu::update(openrac_game_loaded_overlay());
+        // The mods' items in the main menu and their pages of the game's widgets (mod_ui.h).
+        mod_ui::update(openrac_game_loaded_overlay());
+    }
     return true;
 }
 

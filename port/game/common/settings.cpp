@@ -618,8 +618,34 @@ void load(const std::filesystem::path& file) {
             file.string()
         );
     }
+    if (kRetailOnly) {
+        hold_to_retail(s);
+    }
     g_gain = gain_now();
     log::info("settings from {}: {}", file.string(), summary());
+}
+
+void hold_to_retail(Settings& settings) {
+    Settings retail;
+    retail.enhanced_graphics = false;
+    retail.enhanced_shadows = false;
+    retail.gtao = false;
+    retail.motion_blur = false;
+    retail.agx_preview = false;
+    retail.texture_pack = false;
+    retail.texture_filter = renderer::TextureFilter::Normal;
+    retail.effects_detail = renderer::render_opt::EffectsDetail::High;
+    retail.anisotropy = 1;
+    retail.draw_distance = 100;
+    retail.original_active_distance = true;
+    retail.frame_rate = FrameRate::Original;
+    retail.skip_cutscenes = false;
+    retail.menu_bar_button = "none";
+    retail.volume = settings.volume;
+    retail.verbose_log = settings.verbose_log;
+    retail.game_options = std::move(settings.game_options);
+    settings = std::move(retail);
+    fixes::reset();
 }
 
 bool first_start_display(bool scripted) {

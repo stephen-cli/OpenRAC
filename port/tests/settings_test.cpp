@@ -750,6 +750,24 @@ int main() {
     CHECK(settings::step_listed(settings::kTouchScales, 150, 1) == 150);
     CHECK(settings::step_listed(settings::kTouchScales, 50, -1) == 50);
     CHECK(settings::step_listed(settings::kTouchCameraSpeeds, 300, 1) == 300);
+    // A console's settings (hold_to_retail): whatever a file asked for, the disc's picture and
+    // behaviour, with the game's own options and the volume kept. A desktop keeps what it read.
+    std::ofstream(file) << "window_size = 1920x1080\naspect = 21:9\ngameplay_fov = 120\n"
+                           "draw_distance = 400\nenhanced_rendering = 1\ntexture_pack = 1\n"
+                           "skip_cutscenes = 1\nframe_rate = unlimited\nmsaa = 4\nvolume = 40\n"
+                           "game_language = 3\nbind_cross = Space\n";
+    settings::load(file);
+    CHECK(!settings::kRetailOnly && options.aspect == settings::Aspect::Wide21x9);
+    CHECK(options.bindings.size() == 1);
+    settings::hold_to_retail(options);
+    CHECK(options.window_width == 0 && options.window_height == 0);
+    CHECK(options.aspect == settings::Aspect::Standard && options.gameplay_fov == 100);
+    CHECK(options.draw_distance == 100 && options.original_active_distance);
+    CHECK(!options.enhanced_rendering && !options.enhanced_graphics && !options.texture_pack);
+    CHECK(options.texture_filter == renderer::TextureFilter::Normal && options.msaa == 1);
+    CHECK(!options.skip_cutscenes && options.frame_rate == settings::FrameRate::Original);
+    CHECK(options.menu_bar_button == "none" && options.bindings.empty());
+    CHECK(options.volume == 40 && settings::game_option("game_language", 0) == 3);
     // Only this test's file and newly created empty folder are removed.
     std::filesystem::remove(file);
     std::filesystem::remove(folder);

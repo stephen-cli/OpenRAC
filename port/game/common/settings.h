@@ -293,6 +293,23 @@ struct Settings {
     std::map<std::string, std::string, std::less<>> bindings;
 };
 
+// A console (the PS3) plays the game as its disc did: none of the port's options are offered there
+// (the rows on the game's Video pages, the in-game menu, the Exit item and the mods' items), and
+// load() holds what it read to the disc's (hold_to_retail).
+#if defined(__lv2ppu__)
+inline constexpr bool kRetailOnly = true;
+#else
+inline constexpr bool kRetailOnly = false;
+#endif
+
+// `settings` as the PS2 game played: its 4:3 picture, a frame a tick, the original lighting,
+// shadows, textures and distances, cutscenes skipped as the disc allowed and no binding of the
+// port's. The game fixes (fixes.h) are the port's, whatever a file said: the wide-screen ones
+// change nothing at 4:3, and the bigger moby pool keeps busy effects from being dropped. The
+// game's own options (the `game_` keys: its language) and what is not the game's to choose
+// (volume, the log) stay.
+void hold_to_retail(Settings& settings);
+
 // The settings in use.
 Settings& get();
 
