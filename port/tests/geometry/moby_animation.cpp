@@ -12,6 +12,8 @@
 #include "assets/geometry/moby_animation.h"
 
 #include <cmath>
+#include <cstdio>
+#include <random>
 
 #include "common/ps2_float.h"
 #include "tests/check.h"
@@ -334,6 +336,134 @@ void keys_from_memory() {
     CHECK((evaluate_keys(c, &a, nullptr, 0.0f, true, {}, none) == plain));
 }
 
+
+// evaluate_keys_host against evaluate_keys over random skeletons, keys, layers and modifiers:
+// the same palette to a few parts in a hundred thousand of a row's size. A quaternion pair
+// whose dot product is within a rounding of 0 may be blended the other way round by one of the
+// two; such a pose is counted, and there are few.
+void host_floats_match() {
+    std::mt19937 rng(465);
+    const auto real = [&](f32 low, f32 high) {
+        return low + (high - low) * static_cast<f32>(rng() % 100001) / 100000.0f;
+    };
+    const auto quat = [&]() {
+        std::array<double, 4> q{};
+        double length = 0;
+        for (double& x : q) {
+            x = real(-1.0f, 1.0f);
+            length += x * x;
+        }
+        length = std::sqrt(length) + 1e-9;
+        std::array<s16, 4> out{};
+        for (std::size_t k = 0; k < 4; ++k) {
+            out[k] = static_cast<s16>(std::lround(q[k] / length * 32767.0));
+        }
+        return out;
+    };
+    int poses = 0, apart = 0, declined = 0, layered = 0, modified = 0;
+    for (int round = 0; round < 3000; ++round) {
+        const std::size_t joints = 1 + rng() % 40;
+        MobyAnimClass c;
+        c.joint_count = joints;
+        for (std::size_t j = 0; j < joints; ++j) {
+            JointMatrix bind{};
+            for (std::size_t i = 0; i < 3; ++i) {
+                bind[i] = {real(-1, 1), real(-1, 1), real(-1, 1), 0};
+            }
+            bind[3] = {real(-500, 500), real(-500, 500), real(-500, 500), 1};
+            c.skeleton.push_back(bind);
+            c.rest.push_back({real(-200, 200), real(-200, 200), real(-200, 200)});
+            // The root, or a joint before it; one round in fifty a joint after it, which the
+            // host's evaluator declines.
+            const bool late = round % 50 == 49 && j + 1 < joints && j == 1;
+            const std::size_t parent = late ? j + 1 : j == 0 ? 0 : rng() % j;
+            c.parent_word.push_back(j == 0 ? 0 : 0x70000000u + 0x40u * static_cast<u32>(parent));
+        }
+        const auto key = [&]() {
+            std::vector<std::array<s16, 4>> quats;
+            std::vector<MobyScaleRecord> scales;
+            std::vector<MobyTransRecord> trans;
+            for (std::size_t j = 0; j < joints; ++j) {
+                quats.push_back(quat());
+                if (rng() % 5 == 0) {
+                    const auto part = [&]() { return static_cast<u16>(2048 + rng() % 6144); };
+                    scales.push_back(
+                        {{part(), part(), part()}, static_cast<u8>(j),
+                         static_cast<u8>(rng() % 2 ? 0x80 : 0)}
+                    );
+                }
+                if (rng() % 3 == 0) {
+                    const auto part = [&]() { return static_cast<s16>(rng() % 801) - 400; };
+                    trans.push_back({{static_cast<s16>(part()), static_cast<s16>(part()),
+                                      static_cast<s16>(part())}, static_cast<u8>(j), 0});
+                }
+            }
+            return make_frame(quats, scales, trans, 0.25f);
+        };
+        const MobyFrame a = key(), b = key(), la = key(), lb = key();
+        const f32 t = rng() % 4 == 0 ? 0.0f : real(0.001f, 1.0f);
+        const bool plain = rng() % 2 == 0;
+        std::vector<JointModifier> mods;
+        if (rng() % 3 == 0) {
+            JointModifier m;
+            m.joint = static_cast<u8>(rng() % joints);
+            m.mode = static_cast<u8>(rng() % 2);
+            m.weight = real(0, 1);
+            const auto q = quat();
+            for (std::size_t k = 0; k < 4; ++k) {
+                m.quat[k] = q[k] / 32768.0f;
+            }
+            m.scale = {real(0.5f, 2), real(0.5f, 2), real(0.5f, 2)};
+            m.trans = {real(-50, 50), real(-50, 50), real(-50, 50)};
+            mods.push_back(m);
+            ++modified;
+        }
+        std::vector<PoseLayer> layers;
+        if (rng() % 3 == 0) {
+            PoseLayer l;
+            for (std::size_t j = 0; j < joints; ++j) {
+                if (rng() % 2 == 0) {
+                    l.joints.push_back(static_cast<u8>(j));
+                }
+            }
+            l.a = &la;
+            l.b = &lb;
+            l.t = rng() % 3 == 0 ? 0.0f : real(0.001f, 1.0f);
+            l.plain = rng() % 2 == 0;
+            l.weight = real(0.01f, 1.0f);
+            layers.push_back(l);
+            ++layered;
+        }
+        const auto exact = evaluate_keys(c, &a, &b, t, plain, mods, layers);
+        const auto host = evaluate_keys_host(c, &a, &b, t, plain, mods, layers);
+        if (!host) {
+            ++declined;
+            continue;
+        }
+        CHECK(host->size() == exact.size());
+        bool same = host->size() == exact.size();
+        for (std::size_t j = 0; same && j < exact.size(); ++j) {
+            for (std::size_t i = 0; i < 4; ++i) {
+                f32 size = 1.0f;
+                for (std::size_t k = 0; k < 3; ++k) {
+                    size = std::max(size, std::abs(exact[j][i][k]));
+                }
+                for (std::size_t k = 0; k < 4; ++k) {
+                    same = same && close((*host)[j][i][k], exact[j][i][k], 5e-5f * size);
+                }
+            }
+        }
+        ++poses;
+        apart += !same;
+    }
+    std::printf(
+        "host floats: %d of %d poses apart, %d declined (%d layered, %d modified)\n", apart, poses,
+        declined, layered, modified
+    );
+    CHECK(poses > 2800 && declined > 20 && layered > 500 && modified > 500);
+    CHECK(apart * 100 < poses);
+}
+
 }  // namespace
 
 int main() {
@@ -346,5 +476,6 @@ int main() {
     post_scale_lists();
     hard_cuts();
     keys_from_memory();
+    host_floats_match();
     return openrac::test::result();
 }

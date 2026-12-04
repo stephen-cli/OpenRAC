@@ -992,6 +992,62 @@ Veldin's opening on the console, ticks 1030 to 1495, the disc's settings:
 The console's pictures of seven ticks from 0 to 800 are the same in
 every pixel as those of the PS2 arithmetic's build.
 
+### The mobys' palettes and the particles' textures (2026-12-04)
+
+Reading a tick for the renderer took the console 15.8 ms on Veldin, 8.0
+of it posing the mobys and 5.8 the effects. Timed in parts
+(`game: pose ...` and `game: effects ...`, tick part timers: the pose
+runs on the game's thread beside the render thread's job when the tick
+is not late, where a `stats::Scope` stops the program as it does inside
+the game's tick):
+
+- **Palettes.** A moby's joint palette was evaluated as the PS2 does it,
+  in integers, some 240 operations a joint
+  ([moby_animation.cpp](../../port/assets/geometry/moby_animation.cpp)).
+  The console evaluates a palette that is only drawn in its own floats
+  (`evaluate_keys_host`,
+  [moby_animation_host.cpp](../../port/assets/geometry/moby_animation_host.cpp)):
+  the same steps, and a skeleton whose joint comes before its parent is
+  left to the PS2's evaluator. The pose matrices the game asks for
+  during its update (`openrac_game_moby_chain`) stay the PS2's, about
+  1.5 ms a tick. `geometry_moby_animation` holds the two against each
+  other over random skeletons, keys, layers and modifiers: 0 of 2,941
+  poses apart by more than 5 parts in 100,000 of a row, 59 declined; one
+  term 0.1% out gives 2,913 apart and fails. A class's bind matrices and
+  rest translations are read in runs, not a number at a time.
+- **Particles.** Each visible particle's texture (its pixels and
+  palette, 2,000 bytes) was copied out of mirrored memory a byte at a
+  time and hashed to find its key, every frame. The frame's cache of
+  keys by address pair (`ParticleTextureCache`), until now the Vulkan
+  renderer's, is the console's too.
+
+Veldin's opening on the console, ticks 1030 to 1495, each row with the
+capture's own cost (about 6 ms a frame) in it:
+
+| | before | palettes | and particles |
+|---|---|---|---|
+| Reading the tick, ms | 15.8 | 12.3 | 6.8 |
+| Posing the mobys in it | 8.0 | 4.7 | 3.8 |
+| The effects in it | 5.8 | 5.7 | 1.3 |
+
+Ticks a second are not in these tables: one build's runs differ by more
+than a round gains (the last build's four runs: 37.6, 30.1, 29.9 and
+32.3; the builds before these rounds: 26.4 and 26.6). The parts' times
+repeat to a few tenths of a millisecond.
+
+Where a run's time goes after these rounds (the last of those runs, 465
+ticks in 14.4 s): 358 ticks without a frame of their own at 20.9 ms
+each, 15.9 ms of it the game's own code, and 108 ticks with one at
+64 ms each: the game's 16.9 ms, reading the tick 8.5 ms, the capture's
+own 8.7 ms, and the wait for the render thread, which draws for 16.6 ms
+and waits 16.6 ms on the swap. So a world frame is drawn 7.5 times a
+second, and the game's own code alone fills a 60 Hz tick.
+
+The console's pictures of six ticks up to 800 are the same in every
+pixel across the three builds. A picture of a moving scene is not
+comparable between runs there: which tick a frame shows depends on the
+run's timing (tick 1200, Ratchet turning the wrench, a moment apart).
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

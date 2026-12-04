@@ -1413,6 +1413,7 @@ TickMobys pose_mobys(
     bool debug
 ) {
     const profiling::Zone trace("Pose mobys");
+    std::uint64_t pose_since = stats::game_part_clock();
     // Draw distance (settings.h) for MobyProc's distance test (host::moby_proc_distance_fade).
     if (state.moby_view) {
         state.moby_view->scale = settings::get().draw_distance_scale();
@@ -1567,6 +1568,8 @@ TickMobys pose_mobys(
     }
 #endif
     const bool free_camera = debug_overlay::free_camera_enabled();
+    stats::game_part("pose cameras", pose_since);
+    pose_since = stats::game_part_clock();
     for (std::size_t index = 0; index < state.mobys.size(); ++index) {
         bool light_only = false;
         const host::LiveMoby& m = state.mobys[index];
@@ -2046,6 +2049,8 @@ TickMobys pose_mobys(
             live_joints.push_back(0);
         }
     }
+    stats::game_part("pose instances", pose_since);
+    pose_since = stats::game_part_clock();
     // The poses: each a pure function of the game's memory, evaluated in parallel (the costliest
     // part of reading the scene, about 1.5 ms a tick for 180 mobys on a phone's fast core), then
     // given palette slots in the loop's order, as one thread gave them.
@@ -2061,6 +2066,8 @@ TickMobys pose_mobys(
                        ? scene::moby_palette(ram, pose_jobs[i].address, *sleeping_keys[i])
                        : scene::moby_palette(ram, pose_jobs[i].address);
     });
+    stats::game_part("pose palettes", pose_since);
+    pose_since = stats::game_part_clock();
     for (std::size_t k = 0; k < pose_jobs.size(); ++k) {
         const PoseJob& job = pose_jobs[k];
         const auto& pose = poses[k];
@@ -2092,6 +2099,7 @@ TickMobys pose_mobys(
             palette.push_back(c);
         }
     }
+    stats::game_part("pose slots", pose_since);
     return {
         std::move(live),
         std::move(live_addresses),
@@ -2509,9 +2517,15 @@ void keep_effects(
     for (const renderer::EffectQuad& e : g->effects) {
         g->effect_states_before.push_back({e.tex0, e.tex1, e.clamp, e.alpha});
     }
+    std::uint64_t effects_since = stats::game_part_clock();
     effect_textures();  // before the sky's sprites go in front of the effect quads
+    stats::game_part("effects textures", effects_since);
+    effects_since = stats::game_part_clock();
     sky_sprite_quads(state);
+    stats::game_part("effects sky", effects_since);
+    effects_since = stats::game_part_clock();
     particle_quads(ram, state);
+    stats::game_part("effects particles", effects_since);
     // The last tick's corners of the quads that carry an id, when it was the tick before this
     // one: a frame drawn between ticks moves each from there, as the mobys move (scene_hud.cpp's
     // set_packets). Kept effects of an older tick, or of a tick that kept no world, move nothing.

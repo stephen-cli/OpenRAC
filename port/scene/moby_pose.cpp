@@ -94,6 +94,13 @@ std::optional<rac1::MobyFrame> key_at(
     }
 }
 
+// Whether a palette is evaluated in the host's floats (evaluate_keys_host).
+#if defined(__lv2ppu__)
+constexpr bool kHostPalettes = true;
+#else
+constexpr bool kHostPalettes = false;
+#endif
+
 // Where a moby's animation fields start (set_moby_anim_fields).
 std::uint32_t g_anim_fields = 0x50;
 // Whether the pose layers keep records (set_moby_layer_records).
@@ -261,17 +268,22 @@ std::vector<rac1::JointMatrix> evaluate_moby(
     anim.skeleton.resize(joints);
     anim.rest.resize(joints);
     anim.parent_word.resize(joints);
+    // Both tables lie whole in memory (checked above): read in runs, not a number at a time.
+    const std::uint32_t skeleton_at = ram_address(skeleton, ram.size());
+    const std::uint32_t rest_at = ram_address(common_trans, ram.size());
     for (std::size_t j = 0; j < joints; ++j) {
-        for (std::size_t r = 0; r < 4; ++r) {
-            for (std::size_t c = 0; c < 4; ++c) {
-                anim.skeleton[j][r][c] = bind ? at<float>(
-                    ram, skeleton + static_cast<std::uint32_t>(0x40 * j + 0x10 * r + 4 * c)
-                ) : rac1::kIdentityJoint[r][c];
+        if (bind) {
+            for (std::size_t r = 0; r < 4; ++r) {
+                guest_memory::read_numbers(
+                    anim.skeleton[j][r].data(), ram, skeleton_at + 0x40 * j + 0x10 * r, 4
+                );
             }
+        } else {
+            anim.skeleton[j] = rac1::kIdentityJoint;
         }
-        const auto rec = common_trans + static_cast<std::uint32_t>(0x10 * j);
-        anim.rest[j] = {at<float>(ram, rec), at<float>(ram, rec + 4), at<float>(ram, rec + 8)};
-        anim.parent_word[j] = at<std::uint32_t>(ram, rec + 0xC);
+        const std::size_t rec = rest_at + 0x10 * j;
+        guest_memory::read_numbers(anim.rest[j].data(), ram, rec, 3);
+        anim.parent_word[j] = guest_memory::read<std::uint32_t>(ram, rec + 0xC);
     }
     // The joint-modifier list (moby +0x64, each node's next at +8): what spins a vendor's
     // hologram and its logo's text, turns an NPC's head. Its order is the game's, head first.
@@ -356,6 +368,15 @@ std::vector<rac1::JointMatrix> evaluate_moby(
         const std::lock_guard<std::mutex> lock(g_extra_lock);
         if (g_extra_moby != 0 && g_extra_moby == moby) {
             mods.insert(mods.end(), g_extra_mods.begin(), g_extra_mods.end());
+        }
+    }
+    // A palette is only drawn: where the PS2's arithmetic in integers is dear (the PS3), it is
+    // worked out in the host's floats. The pose matrices (bind false) go back to the game.
+    if (bind && kHostPalettes) {
+        auto on_host =
+            rac1::evaluate_keys_host(anim, &*a, b ? &*b : nullptr, t, plain, mods, layers);
+        if (on_host) {
+            return std::move(*on_host);
         }
     }
     return rac1::evaluate_keys(anim, &*a, b ? &*b : nullptr, t, plain, mods, layers);

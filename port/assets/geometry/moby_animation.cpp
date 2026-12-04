@@ -1152,6 +1152,10 @@ std::vector<JointMatrix> evaluate_keys(
     return out;
 }
 
+std::vector<u8> post_scale_order(std::span<const u8> a, std::span<const u8> b) {
+    return post_scale_list(a, b);
+}
+
 // Encodes the interpolated pose of two keys as a single frame in the stored format, so that it
 // can be read back as a key. Returns nothing when a needed key is missing.
 std::vector<u8> encode_snapshot(

@@ -260,6 +260,23 @@ std::vector<JointMatrix> evaluate_keys(
     std::span<const PoseLayer> layers = {}
 );
 
+// evaluate_keys in the host's own floating point (moby_animation_host.cpp): the same steps, without
+// the PS2's rounding, so a palette's numbers differ from evaluate_keys's in their last places.
+// For a pose that is only drawn; what the game reads back takes evaluate_keys. Nothing for a
+// skeleton whose joint comes before its parent, which evaluate_keys poses as the game does.
+std::optional<std::vector<JointMatrix>> evaluate_keys_host(
+    const MobyAnimClass& anim,
+    const MobyFrame* a,
+    const MobyFrame* b,
+    f32 t,
+    bool plain,
+    std::span<const JointModifier> mods = {},
+    std::span<const PoseLayer> layers = {}
+);
+
+// The order the game applies the post-chain scales in, from the first and the second key's joints.
+std::vector<u8> post_scale_order(std::span<const u8> a, std::span<const u8> b);
+
 // The blend snapshot (0x20ede8 / PAL func_0020FC38 with flags 0x300, after ReRAC's moby_anim.rs
 // snapshot): the current local pose from keys A and B (B read only when t is not 0) re-encoded as
 // a keyframe, header and payload, as the game writes it into a blend slot for key A to point at

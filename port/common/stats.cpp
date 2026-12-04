@@ -70,7 +70,7 @@ struct State {
         const char* name = nullptr;
         std::uint64_t units = 0;  // of the parts' clock
     };
-    std::array<GamePart, 32> game_parts{};
+    std::array<GamePart, 48> game_parts{};
     std::size_t game_part_count = 0;
     // The parts' clock when it was first read and the time then: what one of its units lasts
     // comes from how far both have moved since.

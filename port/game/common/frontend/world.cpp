@@ -1099,7 +1099,14 @@ void particle_quads(std::span<const std::uint8_t> ram, const host::GameState& st
         "OPENRAC_VK_PARTICLE_TEXTURE_REUSE_OFF",
         "Reference: hash the texture of every visible particle"
     );
-    const bool reuse_textures = gl::is_vulkan() && !texture_reference;
+    // The PS3 too: reading and hashing a texture's 2,000 bytes for every particle of a frame, a
+    // byte at a time out of mirrored memory, was most of its 5 ms of effects on Veldin.
+#if defined(__lv2ppu__)
+    constexpr bool kReuseOnThisHost = true;
+#else
+    constexpr bool kReuseOnThisHost = false;
+#endif
+    const bool reuse_textures = (gl::is_vulkan() || kReuseOnThisHost) && !texture_reference;
     std::uint64_t texture_resolves = 0;
     int texture_side = 0;  // log2, of the particle being resolved
     const auto resolve_texture = [&](std::uint32_t pixels, std::uint32_t palette) {
