@@ -10,9 +10,10 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
-#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "renderer/gl/gl.h"
@@ -221,6 +222,51 @@ struct Program {
     std::vector<std::array<gl::GLfloat, 4>> uniforms;  // as many slots as its kind has
 };
 
+// GL's objects of one kind by their names. The layer hands the names out itself, one after the
+// other (State::next_name), so an object is at its name's place in a table: a draw finds a dozen
+// of them, and a table is one step through memory where a hash map is a division and two.
+// Used as the map it stands for; an object stays where it is until it is erased.
+template <typename Object>
+class Named {
+public:
+    using Entry = std::pair<const gl::GLuint, Object>;
+
+    Entry* find(gl::GLuint name) {
+        return name < m_entries.size() ? m_entries[name].get() : nullptr;
+    }
+
+    static Entry* end() { return nullptr; }
+
+    Object& operator[](gl::GLuint name) {
+        // A name the layer never gave: an object nothing finds again.
+        if (name >= kMostNames) {
+            m_stray = Object{};
+            return m_stray;
+        }
+        if (name >= m_entries.size()) {
+            m_entries.resize(static_cast<std::size_t>(name) + 1);
+        }
+        if (m_entries[name] == nullptr) {
+            m_entries[name] = std::make_unique<Entry>(name, Object{});
+        }
+        return m_entries[name]->second;
+    }
+
+    void erase(gl::GLuint name) {
+        if (name < m_entries.size()) {
+            m_entries[name].reset();
+        }
+    }
+
+    void erase(Entry* entry) { erase(entry->first); }
+
+private:
+    static constexpr gl::GLuint kMostNames = 1u << 22;
+
+    std::vector<std::unique_ptr<Entry>> m_entries;
+    Object m_stray;
+};
+
 struct State {
     // The display.
     gcmContextData* context = nullptr;
@@ -238,13 +284,13 @@ struct State {
 
     // GL's objects. A texture and a renderbuffer share `images`: their names never collide.
     gl::GLuint next_name = 1;
-    std::unordered_map<gl::GLuint, Image> images;
-    std::unordered_map<gl::GLuint, Sampler> samplers;
-    std::unordered_map<gl::GLuint, Buffer> buffers;
-    std::unordered_map<gl::GLuint, VertexArray> vertex_arrays;
-    std::unordered_map<gl::GLuint, Framebuffer> framebuffers;
-    std::unordered_map<gl::GLuint, Shader> shaders;
-    std::unordered_map<gl::GLuint, Program> programs;
+    Named<Image> images;
+    Named<Sampler> samplers;
+    Named<Buffer> buffers;
+    Named<VertexArray> vertex_arrays;
+    Named<Framebuffer> framebuffers;
+    Named<Shader> shaders;
+    Named<Program> programs;
     std::vector<void*> retired;  // memory GL gave up, given back when the frame has been shown
 
     // GL's bindings.

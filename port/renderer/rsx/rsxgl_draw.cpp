@@ -983,40 +983,127 @@ void stepped(const float* values, u32 stride, GLsizei instance, float (&into)[Co
     }
 }
 
-// mesh.vp's constants of an instance: what mesh.vert works out at every vertex from the
-// instance's matrix (columns, as GL has a matrix) and tint. `lit`: its vertices take its colours
-// of the light texture (light_stream), which mesh.vp scales by c[7].w: a byte of 0x80 is 1.
+// mesh.vp's constants of an instance are what mesh.vert works out at every vertex from the
+// instance's matrix and tint, and a picture has thousands of instances: the sums are the vector
+// unit's, four numbers at a time. They round as the same sums one number at a time do: a product
+// (a multiply-add onto minus zero), then an add.
+using Quad = __vector float;
+
+// What a draw's instances have in common of those sums, each number four times over: of constant
+// `row` (0 to 3 the rows of view_projection * model, 4 the depth), what the model's row `k` is
+// weighed by.
+struct MeshWeights {
+    alignas(16) float of[5][4][4];
+
+    void set(const Program& program) {
+        const auto* projection = program.uniforms.data() + mesh::kViewProjection;
+        const auto* view = program.uniforms.data() + mesh::kView;
+        for (std::size_t k = 0; k < 4; ++k) {
+            for (std::size_t i = 0; i < 4; ++i) {
+                for (std::size_t row = 0; row < 4; ++row) {
+                    of[row][k][i] = projection[k][row];
+                }
+                of[4][k][i] = view[k][2];
+            }
+        }
+    }
+};
+
+// The constants of an instance from its matrix (`model`: 16 numbers, columns, as GL has a matrix,
+// at any word's place) and tint. `lit`: its vertices take its colours of the light texture
+// (light_stream), which mesh.vp scales by c[7].w: a byte of 0x80 is 1. `c` is at a multiple of 16.
 void mesh_instance_constants(
-    const Program& program,
+    const MeshWeights& weights,
     const float* model,
     const float* tint,
     bool lit,
     float c[kMeshInstanceConstants][4]
 ) {
-    const auto* projection = program.uniforms.data() + mesh::kViewProjection;
-    const auto* view = program.uniforms.data() + mesh::kView;
-    for (std::size_t column = 0; column < 4; ++column) {
-        float depth = 0.0f;
-        for (std::size_t row = 0; row < 4; ++row) {
-            float sum = 0.0f;
-            for (std::size_t k = 0; k < 4; ++k) {
-                sum += projection[k][row] * model[column * 4 + k];
-            }
-            c[row][column] = sum;
-            depth += view[row][2] * model[column * 4 + row];
-        }
-        // The view looks down -z; the game's raw units are 1024 to one.
-        c[4][column] = -1024.0f * depth;
-    }
-    std::memcpy(c[5], tint, sizeof(float) * 4);
-    for (std::size_t row = 0; row < 3; ++row) {
-        for (std::size_t column = 0; column < 3; ++column) {
-            c[6 + row][column] = model[column * 4 + row];
-        }
-        c[6 + row][3] = 0.0f;
-    }
-    c[7][3] = kOpaque;
-    c[8][3] = lit ? 1.0f : 0.0f;
+    float(*const first)[4] = c;
+    float(*const rest)[4] = c + 4;
+    // The vector unit loads from multiples of 16 alone: the columns are pieced together of the
+    // five such loads the 64 bytes lie in.
+    const __vector unsigned char turn = __builtin_vec_lvsl(0, model);
+    const Quad b0 = __builtin_vec_ld(0, model);
+    const Quad b1 = __builtin_vec_ld(16, model);
+    const Quad b2 = __builtin_vec_ld(32, model);
+    const Quad b3 = __builtin_vec_ld(48, model);
+    const Quad b4 = __builtin_vec_ld(63, model);
+    const Quad column0 = __builtin_vec_perm(b0, b1, turn);
+    const Quad column1 = __builtin_vec_perm(b1, b2, turn);
+    const Quad column2 = __builtin_vec_perm(b2, b3, turn);
+    const Quad column3 = __builtin_vec_perm(b3, b4, turn);
+    // The model's rows: a constant is a number for each column.
+    const Quad xs02 = __builtin_vec_mergeh(column0, column2);
+    const Quad xs13 = __builtin_vec_mergeh(column1, column3);
+    const Quad zs02 = __builtin_vec_mergel(column0, column2);
+    const Quad zs13 = __builtin_vec_mergel(column1, column3);
+    const Quad row0 = __builtin_vec_mergeh(xs02, xs13);
+    const Quad row1 = __builtin_vec_mergel(xs02, xs13);
+    const Quad row2 = __builtin_vec_mergeh(zs02, zs13);
+    const Quad row3 = __builtin_vec_mergel(zs02, zs13);
+    const Quad minus = {-0.0f, -0.0f, -0.0f, -0.0f};
+    const Quad zero = __builtin_vec_xor(minus, minus);
+    const auto product = [&](std::size_t constant, std::size_t k, Quad row) {
+        return __builtin_vec_madd(__builtin_vec_ld(0, weights.of[constant][k]), row, minus);
+    };
+    // The processor runs these in the order written and waits for each one's operands: the
+    // products first, then the sums a step of every constant at a time, so that no step waits
+    // for the one before it.
+    const Quad p00 = product(0, 0, row0);
+    const Quad p10 = product(1, 0, row0);
+    const Quad p20 = product(2, 0, row0);
+    const Quad p01 = product(0, 1, row1);
+    const Quad p11 = product(1, 1, row1);
+    const Quad p21 = product(2, 1, row1);
+    const Quad p02 = product(0, 2, row2);
+    const Quad p12 = product(1, 2, row2);
+    const Quad p22 = product(2, 2, row2);
+    const Quad p03 = product(0, 3, row3);
+    const Quad p13 = product(1, 3, row3);
+    const Quad p23 = product(2, 3, row3);
+    Quad sum0 = __builtin_vec_add(zero, p00);
+    Quad sum1 = __builtin_vec_add(zero, p10);
+    Quad sum2 = __builtin_vec_add(zero, p20);
+    const Quad p30 = product(3, 0, row0);
+    const Quad p40 = product(4, 0, row0);
+    sum0 = __builtin_vec_add(sum0, p01);
+    sum1 = __builtin_vec_add(sum1, p11);
+    sum2 = __builtin_vec_add(sum2, p21);
+    const Quad p31 = product(3, 1, row1);
+    const Quad p41 = product(4, 1, row1);
+    sum0 = __builtin_vec_add(sum0, p02);
+    sum1 = __builtin_vec_add(sum1, p12);
+    sum2 = __builtin_vec_add(sum2, p22);
+    const Quad p32 = product(3, 2, row2);
+    const Quad p42 = product(4, 2, row2);
+    sum0 = __builtin_vec_add(sum0, p03);
+    sum1 = __builtin_vec_add(sum1, p13);
+    sum2 = __builtin_vec_add(sum2, p23);
+    const Quad p33 = product(3, 3, row3);
+    const Quad p43 = product(4, 3, row3);
+    Quad sum3 = __builtin_vec_add(zero, p30);
+    Quad sum4 = __builtin_vec_add(zero, p40);
+    __builtin_vec_st(sum0, 0, first[0]);
+    __builtin_vec_st(sum1, 0, first[1]);
+    __builtin_vec_st(sum2, 0, first[2]);
+    sum3 = __builtin_vec_add(sum3, p31);
+    sum4 = __builtin_vec_add(sum4, p41);
+    __builtin_vec_st(row0, 0, rest[2]);
+    __builtin_vec_st(row1, 0, rest[3]);
+    sum3 = __builtin_vec_add(sum3, p32);
+    sum4 = __builtin_vec_add(sum4, p42);
+    __builtin_vec_st(row2, 0, rest[4]);
+    std::memcpy(rest[1], tint, sizeof(float) * 4);
+    sum3 = __builtin_vec_add(sum3, p33);
+    sum4 = __builtin_vec_add(sum4, p43);
+    rest[2][3] = 0.0f;
+    rest[3][3] = kOpaque;
+    rest[4][3] = lit ? 1.0f : 0.0f;
+    __builtin_vec_st(sum3, 0, first[3]);
+    // The view looks down -z; the game's raw units are 1024 to one.
+    const Quad raw = {-1024.0f, -1024.0f, -1024.0f, -1024.0f};
+    __builtin_vec_st(__builtin_vec_madd(raw, sum4, minus), 0, rest[0]);
 }
 
 // ---- The moby program's numbers ----
@@ -1885,6 +1972,7 @@ struct Instances {
     const Image* colours = nullptr;  // the light texture
     u32 joints = 0;
     const SlotsDrawn* slots = nullptr;
+    MeshWeights weights;
 
     Instances(const Program* bound, u32 skinned_with, const SlotsDrawn* slots_named)
         : program(bound),
@@ -1892,6 +1980,7 @@ struct Instances {
           joints(skinned_with),
           slots(slots_named) {
         if (program->kind == ProgramKind::Mesh) {
+            weights.set(*program);
             model = instance_values(mesh::kModel, model_stride);
             tint = instance_values(mesh::kTint, tint_stride);
         }
@@ -1919,11 +2008,19 @@ struct Instances {
             return;
         }
         const Loaded& loaded = kind == ProgramKind::Moby ? g_moby : g_mesh;
-        float constants[kMeshInstanceConstants][4];
-        float placed[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-        stepped(model, model_stride, instance, placed);
-        float tinted[4] = {1, 1, 1, 1};
-        stepped(tint, tint_stride, instance, tinted);
+        // Where the vertex array has no such value: the model as stored, no tint.
+        alignas(16
+        ) static const float kAsStored[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        static const float kNoTint[4] = {1, 1, 1, 1};
+        const auto of_instance = [instance](const float* values, u32 stride, const float* none) {
+            return values != nullptr ? reinterpret_cast<const float*>(
+                                           reinterpret_cast<const unsigned char*>(values)
+                                           + stride * static_cast<u32>(instance)
+                                       )
+                                     : none;
+        };
+        const float* placed = of_instance(model, model_stride, kAsStored);
+        const float* tinted = of_instance(tint, tint_stride, kNoTint);
         // A lit tie's or shrub's first colour in the light texture, -1 for what has none.
         float first_colour[1] = {-1.0f};
         stepped(lights, lights_stride, instance, first_colour);
@@ -1934,7 +2031,8 @@ struct Instances {
         if (has_colours) {
             bind_attribute(mesh::kLights, colours_at, 4, 4, GCM_VERTEX_DATA_TYPE_U8);
         }
-        mesh_instance_constants(*program, placed, tinted, has_colours, constants);
+        alignas(16) float constants[kMeshInstanceConstants][4];
+        mesh_instance_constants(weights, placed, tinted, has_colours, constants);
         rsxLoadVertexProgramParameterBlock(
             g.context, loaded.vertex->const_start, kMeshInstanceConstants, &constants[0][0]
         );
