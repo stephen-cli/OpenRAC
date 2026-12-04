@@ -78,7 +78,14 @@ namespace openrac::frontend {
 namespace {
 
 // Bound consecutive omitted pictures so a heavily loaded game still presents regularly.
+// On the PS3 a tick with its picture is about two fields' work, and the game's own frame skip
+// keeps its speed (rac1-pal/host/tick_parts.c, the frame clock): one picture left out between two
+// shown is an even 15 a second there, where a run of three left out came to 11 or 12, uneven.
+#ifdef __lv2ppu__
+constexpr int kMostSkipped = 1;
+#else
 constexpr int kMostSkipped = 3;
+#endif
 
 // A range of frames, both ends included.
 struct FrameRange {
@@ -2717,9 +2724,9 @@ void draw_tick_frame() {
     draw_kept(true);
 }
 
-// The run's pace in the verbose log, every 300 ticks: the game's ticks and the ticks given a
-// frame of their own, a second. A performance capture costs milliseconds a tick itself; this
-// costs nothing to speak of.
+// The run's pace in the verbose log, every 300 ticks: the game's ticks, the ticks given a frame
+// of their own and the game's updates (its speed: a field's worth each), a second. A performance
+// capture costs milliseconds a tick itself; this costs nothing to speak of.
 int g_pace_frames = 0;
 
 void note_tick() {
@@ -2727,6 +2734,7 @@ void note_tick() {
     static int on_time = 0;
     static auto since = std::chrono::steady_clock::now();
     static auto last = since;
+    static std::uint32_t updates = openrac_game_updates();
     const auto now = std::chrono::steady_clock::now();
     // A tick that took no longer than the game's tick lasts (a little over, for the wait's slack):
     // the game's own frame skip runs one update after such a tick, two after a longer one.
@@ -2737,9 +2745,14 @@ void note_tick() {
     }
     const double seconds = std::chrono::duration<double>(now - since).count();
     log::verbose(
-        "pace: {:.1f} ticks a second, {:.1f} of them with a frame, {:.1f} on time",
-        ticks / seconds, g_pace_frames / seconds, on_time / seconds
+        "pace: {:.1f} ticks a second, {:.1f} of them with a frame, {:.1f} on time; {:.1f} updates "
+        "a second",
+        ticks / seconds,
+        g_pace_frames / seconds,
+        on_time / seconds,
+        (openrac_game_updates() - updates) / seconds
     );
+    updates = openrac_game_updates();
     ticks = g_pace_frames = on_time = 0;
     since = now;
 }

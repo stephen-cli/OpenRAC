@@ -9,6 +9,7 @@
 // docs/port/DEBUGGING.md), and ends the program at --frames or when the window closes (finish,
 // leave).
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <csignal>
@@ -210,6 +211,10 @@ void apply_writes() {
 // before the first).
 std::chrono::steady_clock::time_point g_tick_resumed{};
 
+// What openrac_game_tick_work measures from: when it was last asked, and the waits since.
+std::chrono::steady_clock::time_point g_work_from{};
+std::chrono::steady_clock::duration g_work_waited{};
+
 // [debug tools] The game's tick length, stretched by the overlay's slow motion (debug_overlay.h).
 std::chrono::microseconds tick_period() {
     auto period = std::chrono::microseconds(1000000 / tick_rate());
@@ -269,6 +274,14 @@ void finish() {
 // ---- The vertical blank ----
 
 int vsync() {
+    // A tick in which the game ran its update again made up for a field that had gone by (its
+    // own frame skip, a console's 30 frames a second): it is that many fields longer on the
+    // game's clock. The tick is late, for the window to leave its frame out, only past them,
+    // and the next is due as many fields later.
+    static std::uint32_t updates_before = openrac_game_updates();
+    const std::uint32_t updates = openrac_game_updates() - updates_before;
+    updates_before += updates;
+    const auto made_up = tick_period() * (updates > 1 ? updates - 1 : 0);
     crash::breadcrumb(
         crash::BreadcrumbThread::Main, "game tick yielded", g_frame, crash::BreadcrumbValue::Tick
     );
@@ -323,7 +336,8 @@ int vsync() {
                 ? now
                 : g_next_frame,
             period,
-            counted && now > g_next_frame ? std::chrono::duration<double>(now - g_next_frame)
+            counted && now > g_next_frame + made_up
+                ? std::chrono::duration<double>(now - g_next_frame - made_up)
                                           : std::chrono::duration<double>(0.0),
             counted && g_tick_resumed.time_since_epoch().count() != 0
                 ? std::chrono::duration<double>(now - g_tick_resumed)
@@ -529,6 +543,7 @@ int vsync() {
 
     const auto period = tick_period();
     g_next_frame += period;
+    g_next_frame += made_up;
 #ifdef OPENRAC_FRONTEND
     // Until the next tick is due, frames at the display's rate (each swap waits for a refresh),
     // the scene moved on from the last tick's to this one's by when each is shown.
@@ -552,7 +567,9 @@ int vsync() {
         if (!render_pending) {
             wait.emplace("wait", profiling::ZoneColour::Idle);
         }
+        const auto wait_began = steady_clock::now();
         precise_wait::until(g_next_frame);
+        g_work_waited += steady_clock::now() - wait_began;
     }
 #ifdef OPENRAC_FRONTEND
     openrac::platform::
@@ -576,3 +593,19 @@ int vsync() {
 }
 
 }  // namespace openrac::program
+
+uint32_t openrac_game_tick_work(uint32_t period_units) {
+    using namespace std::chrono;
+    using namespace openrac::program;
+    const auto now = steady_clock::now();
+    double periods = 0.0;
+    // A run that is not paced has no field to be late by: its ticks are the same every time.
+    static const bool uncapped = openrac::env::flag(openrac::env::Var::Uncapped);
+    if (g_work_from.time_since_epoch().count() != 0 && !uncapped) {
+        periods = duration<double>(now - g_work_from - g_work_waited) / tick_period();
+    }
+    g_work_from = now;
+    g_work_waited = {};
+    // A long stop (a level loading) is no more than a few ticks to the game.
+    return static_cast<uint32_t>(std::clamp(periods, 0.0, 4.0) * period_units);
+}

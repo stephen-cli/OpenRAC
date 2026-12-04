@@ -1051,9 +1051,9 @@ run's timing (tick 1200, Ratchet turning the wrench, a moment apart).
 ### The ticks without a frame (2026-12-04)
 
 A frame late by more than a tick is left out, up to three ticks in four
-(`kMostSkipped`), and the game's own frame skip runs its update twice in
-a loop that took more than a field. So what a tick without a frame costs
-sets both the game's speed and how often a frame comes. Two things such
+(`kMostSkipped`). So what a tick without a frame costs sets both the
+game's speed and how often a frame comes. (The game's own frame skip was
+taken to run here; it did not, until the next section.) Two things such
 a tick did for a frame it never drew:
 
 - **The shrubs' draws.** ShrubProc's replay ran where the game's world
@@ -1077,8 +1077,9 @@ tick lasts. Veldin's last 300 ticks on the console, without a capture:
 | the shrubs, two runs | 39.4, 39.8 | 11.8, 12.0 | not counted |
 | and the camera, three runs | 31.9, 40.5, 39.3 | 10.8, 12.6, 12.1 | 20.4, 27.4, 27.1 |
 
-One build's runs still differ by as much as the rounds gain; what holds
-across them is that nearly every tick without a frame is now on time
+One build's runs still differ by as much as the rounds gain (the runs
+wrote a picture every 100 ticks, and the writer's thread took one of the
+processor's two: see the next section); what holds across them is that nearly every tick without a frame is now on time
 (27.4 of 27.9 a second, 20.4 of 21.1) where one in two or three was. The
 ticks with a frame, some 60 ms each, are what is left of a second.
 `rsxgl:`'s line splits its wait into the RSX's (about 5 ms a frame on
@@ -1088,6 +1089,81 @@ Veldin) and the flip's (0.4 ms).
 as before (1 of 216,649 instances apart in the host's floats). The
 console's pictures of eight ticks up to 800 are the same in every pixel
 as the last round's.
+
+### The game's frame clock, and a swap that does not wait (2026-12-05)
+
+**Measuring.** A run that writes pictures (`OPENRAC_SHOT`) is no measure
+of pace: the PNG writer's thread holds one of the PPU's two hardware
+threads for seconds at a time, and the same build read 28 to 46 ticks a
+second. Without pictures a build's 300-tick windows agree within 1%.
+Pace is read from runs without `OPENRAC_SHOT`, pictures from runs with
+`OPENRAC_UNCAPPED=1`, whose ticks are the same every time. `pace:` has
+the game's updates a second too (`openrac_game_updates`): the game's
+speed, 60 at full.
+
+**Where a second went.** Three runs of one build that left out up to 3,
+7 and 59 frames in a row fit one account within 2%: a tick without a
+frame is 14.1 ms of the window thread, and a frame is 26 ms more of it.
+Of those 26: reading the scene 9 (the mobys' poses 5.6), the instances'
+uploads 3.6, and 5 asleep in the swap until the RSX had drawn. The
+layer's own work a frame (11.9 ms, on the render thread) was not what
+held the frame rate: two rounds on it (below) moved the pace by 1%.
+
+**The swap does not wait.** `present()` waited for the RSX to run every
+command before it queued the flip, on the window thread, 5 ms a frame.
+The flip is a command like the draws, and the RSX waits for it itself
+before the next frame's (`gcmSetWaitFlip`): `present()` now writes the
+frame's count to a label, queues the flip and returns. What depended on
+the wait asks `frame_done()` instead: a buffer is written in place only
+when the RSX has drawn the frame that last read it, memory given up is
+freed when its frame is drawn, a light stream's piece is used again
+likewise. The render thread hands its commands over when its frame is
+done (`Window::submit`), so the RSX draws while the game runs. 46.8 to
+50.8 ticks a second, 13.1 to 13.8 frames.
+
+**The frame clock.** The level's main loop reads EE timer 1 after a
+tick's update and draw, and a tick that took over a field runs its
+update once more: the game's own frame skip, a console's 30 frames a
+second at full speed. The port had no timer: the register held the 0
+the loop wrote, the update ran once a tick whatever the tick took
+(counted: 50.6 updates in 50.6 ticks a second), and a late tick was a
+slow game, 84% of its speed on Veldin. On the PS3 the register is given
+the tick's work after the draw (`openrac_game_tick_work`: the time gone
+by less the waits, in the game's units for the port's tick;
+`rac1-pal/host/tick_parts.c`). A tick that ran the update twice is two
+fields on the schedule: the next is due two fields on, and it is late
+for a frame to be left out only past them (`vsync.cpp`). The other
+hosts are as they were: their ticks take a fraction of a field.
+
+With it a frame is left out at most once in a row on the PS3
+(`kMostSkipped`), which is every other tick and an even cadence; up to
+three in a row came to 11 or 12 frames, uneven.
+
+| Veldin, the console, no pictures written | ticks a second | frames | updates |
+|---|---|---|---|
+| the round before | 45.6 to 46.8 | 12.9 to 13.1 | as the ticks (78%) |
+| the swap that does not wait | 49.8 to 51.8 | 13.4 to 14.0 | as the ticks (84%) |
+| and the frame clock | 30.0 | 15.0 | 60.0 (100%) |
+
+A tick with two updates is about 21 ms and a frame 21 more: 30 frames a
+second at full speed wants the two under 33.3 ms together, 9 less.
+
+**The layer's two rounds.** An instance's nine constants are worked out
+by the vector unit, four numbers at a time, in the order that rounds as
+the scalar sums did (a benchmark of 4,096 instances on the console: 0
+apart; 0.57 ms against 2.75 ms alone). In the game the gain is a fifth
+of that: the render thread shares the core with the game, and the same
+code that takes 0.9 ms alone takes 2.4 ms beside it. Two things learnt
+on the way: the PPU runs its instructions in order, so sums chained one
+on the other each wait for the last (the products come first, then a
+step of every sum at a time); and `stvlx`/`stvrx` are slow, and GCC
+13.2 dropped one of a pair as dead, so the constants are staged at a
+multiple of 16. GL's objects are found in a table by their names
+(`Named`), not in hash maps: a draw's state 4.2 to 3.6 ms a frame.
+
+The console's pictures of six ticks from 300 to 800 are the same in
+every pixel as the committed build's, in an unpaced run; so are five of
+RPCS3's.
 
 ## 7. Next steps
 

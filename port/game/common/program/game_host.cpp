@@ -654,6 +654,18 @@ void openrac_game_part(const char* name, uint64_t since) {
     stats::game_part(name, since);
 }
 
+namespace {
+uint32_t g_updates_run = 0;
+}
+
+void openrac_game_update_ran(void) {
+    ++g_updates_run;
+}
+
+uint32_t openrac_game_updates(void) {
+    return g_updates_run;
+}
+
 void openrac_game_moby_chain(gaddr moby, gaddr marks) {
     c_boundary::call("openrac_game_moby_chain", [&] {
 #ifdef OPENRAC_FRONTEND

@@ -1008,6 +1008,18 @@ void openrac_game_sky_sprite(const uint8_t* record, uint64_t tex0);
 uint64_t openrac_game_part_clock(void);
 void openrac_game_part(const char* name, uint64_t since);
 
+/* The game ran a tick's update: once a tick, or again in the same tick when its own frame skip
+ * makes up for a field that went by. The count since the program began is what the run's pace in
+ * the log has the game's speed from. */
+void openrac_game_update_ran(void);
+uint32_t openrac_game_updates(void);
+
+/* The program's work since this was last asked, in units of which a tick of the game has
+ * `period_units`: the time gone by less the waits for a tick to be due. A game's own frame clock
+ * (rac1: EE timer 1, which its main loop reads to make up for a field it was late by) is fed
+ * with it. 0 the first time, and always in a run that is not paced (OPENRAC_UNCAPPED). */
+uint32_t openrac_game_tick_work(uint32_t period_units);
+
 /* Plays a PSS movie from the disc in the window, blocking as the game's own player does: `bytes`
  * bytes at sector `lsn`, the ADPCM channel `channel` (the language; channel 0 when the file has no
  * such channel). Start skips it when `start_skips` (the console's readMpeg rule for the caller).

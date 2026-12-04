@@ -19,6 +19,7 @@
 
 #include "game_protos.h"
 #include "openrac/game_host.h"
+#include "openrac/guest.h"
 
 #define TIMED(name, call)                                  \
     do {                                                   \
@@ -29,11 +30,13 @@
 
 /* handle_pause_input: the update of a tick in play. */
 void func_L00_00299250(void) {
+    openrac_game_update_ran();
     TIMED("update", func_L00_00299250__game());
 }
 
 /* update_cutscene_playback: the update of a tick in a cutscene. */
 void func_L00_0029A300(void) {
+    openrac_game_update_ran();
     TIMED("update", func_L00_0029A300__game());
 }
 
@@ -71,14 +74,33 @@ void func_001FE6C0(void) {
     TIMED("help", func_001FE6C0__game());
 }
 
+/*
+ * The game's frame clock. The level's main loop zeroes EE timer 1 at its head and reads it after
+ * the tick's update and draw: a tick in play or in a cutscene that took over one field runs its
+ * update once more before the field's wait, the game's own frame skip (a console's 30 frames a
+ * second at full speed). The timer counts 576,000 a second, 9,600 a field (11,520 in the 50 Hz
+ * mode). The port has no timer: the register holds what the loop left in it, 0, and a late tick
+ * was a slow game. On the PS3, where a tick with its picture takes about two fields, the register
+ * is given the tick's work after the draw, in the game's own units for the port's tick. (The
+ * other hosts run the game's tick in a fraction of a field and draw between ticks.)
+ */
+static void feed_frame_clock(void) {
+#ifdef __lv2ppu__
+    const uint32_t field = GREF(int, 0x0015EE80u) ? 11520u : 9600u;
+    GREF(uint32_t, 0x10000800u) = openrac_game_tick_work(field);
+#endif
+}
+
 /* draw_debug_profiler_if_enabled: the draw of a tick in play, its display lists. */
 void func_L00_001F91B0(void) {
     TIMED("draw", func_L00_001F91B0__game());
+    feed_frame_clock();
 }
 
 /* prepare_debug_profiler_render: the draw of a tick in a cutscene. */
 void func_001F45F0(void) {
     TIMED("draw", func_001F45F0__game());
+    feed_frame_clock();
 }
 
 /* A cutscene's update: its mobys' animation and matrices, its script's step, its effects, and the
