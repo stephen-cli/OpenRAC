@@ -428,6 +428,8 @@ void queue_frame(const std::shared_ptr<FramePresentation>& output) {
             platform::add_this_thread();
             renderer::g_dump_draws = snapshot->presentation->dump_draws;
             render_scene(owner, *snapshot->scene, snapshot->graphics, *snapshot->presentation);
+            // The graphics card draws the scene while the window thread runs the game.
+            owner.window->submit();
             sampler::note_thread("render");  // [debug tools] sampled while a capture runs
             // [debug tools] The render thread's share of a simulated slow processor.
             {

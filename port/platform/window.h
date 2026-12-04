@@ -232,6 +232,9 @@ public:
     // The window's icon: `rgba` is width x height pixels, 4 bytes each, top row first.
     void set_icon(const unsigned char* rgba, int width, int height);
     void swap();
+    // Hands the graphics card what has been drawn so far, without waiting for it: on the RSX,
+    // whose commands otherwise stay with the program until the swap. Nothing elsewhere.
+    void submit();
 
     // The size to render at, in pixels (larger than the window's size on a
     // high-density display).

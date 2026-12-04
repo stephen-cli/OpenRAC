@@ -1436,10 +1436,10 @@ void drop_light_streams() {
 Memory stream_memory(u32 bytes) {
     constexpr u32 kBlock = 256 * 1024;
     bytes = (bytes + 15) & ~15u;
-    // A piece left of just this size, once the frames whose draws read it are past.
+    // A piece left of just this size, once the RSX has drawn the frame whose draws read it.
     const auto [from, to] = g_light_streams.left.equal_range(bytes);
     for (auto piece = from; piece != to; ++piece) {
-        if (piece->second.frame + 2 <= g.frame) {
+        if (frame_done(piece->second.frame)) {
             const Memory memory = piece->second.memory;
             g_light_streams.left.erase(piece);
             return memory;

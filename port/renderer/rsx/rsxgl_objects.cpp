@@ -300,7 +300,7 @@ void fill_memory(void* rsx, unsigned char value, std::size_t bytes) {
 
 void retire(Memory& memory) {
     if (memory.address != nullptr) {
-        g.retired.push_back(memory.address);
+        g.retired.push_back({memory.address, g.frame});
     }
     memory = Memory{};
 }
@@ -700,9 +700,9 @@ GLuint bound_buffer(GLenum target) {
     return 0;
 }
 
-// A buffer a draw of this frame read is not written in place: the RSX reads a draw's vertices
-// later, and the draw may still be queued. It takes new memory without waiting for the RSX, and
-// the old is given back with the frame (present).
+// A buffer a draw read in a frame the RSX has not drawn to its end is not written in place: the
+// RSX reads a draw's vertices later, and the draw may still be queued. It takes new memory without
+// waiting for the RSX, and the old is given back when that frame is drawn (present).
 void new_store(Buffer& buffer, u32 bytes, bool keep) {
     Memory old = buffer.memory;
     buffer.memory = bytes != 0 ? allocate(bytes) : Memory{};
@@ -728,7 +728,7 @@ void buffer_data(GLenum target, GLsizeiptr size, const void* data, GLenum) {
     }
     Buffer& into = g.buffers[name];
     const auto bytes = static_cast<u32>(size);
-    if (into.memory.address == nullptr || into.size != bytes || into.drawn == g.frame) {
+    if (into.memory.address == nullptr || into.size != bytes || !frame_done(into.drawn)) {
         new_store(into, bytes, false);
     }
     ++into.written;
@@ -752,7 +752,7 @@ void buffer_sub_data(GLenum target, GLintptr offset, GLsizeiptr size, const void
     if (into.memory.address == nullptr || static_cast<u32>(offset + size) > into.size) {
         return;
     }
-    if (into.drawn == g.frame) {
+    if (!frame_done(into.drawn)) {
         new_store(into, into.size, true);
         if (into.memory.address == nullptr) {
             return;

@@ -281,6 +281,7 @@ struct State {
     u32 sync = 1;   // counts wait_idle: what was used at an earlier count the RSX has done with
     u32 frame = 1;  // counts present
     bool open = false;
+    bool flip_queued = false;  // a flip the RSX may not have come to yet
 
     // GL's objects. A texture and a renderbuffer share `images`: their names never collide.
     gl::GLuint next_name = 1;
@@ -291,7 +292,15 @@ struct State {
     Named<Framebuffer> framebuffers;
     Named<Shader> shaders;
     Named<Program> programs;
-    std::vector<void*> retired;  // memory GL gave up, given back when the frame has been shown
+
+    // Memory GL gave up, with the frame it was given up in: given back once the RSX has run
+    // that frame's commands (frame_done).
+    struct Retired {
+        void* memory = nullptr;
+        u32 frame = 0;
+    };
+
+    std::vector<Retired> retired;
 
     // GL's bindings.
     gl::GLuint draw_framebuffer = 0;  // 0 is the screen
@@ -351,6 +360,9 @@ extern State g;
 // rsxgl.cpp
 // Waits until the RSX has run every command sent so far.
 void wait_idle();
+// Whether the RSX has run the commands of that frame (a count of State::frame) to their end:
+// present() does not wait for it, so what a frame's draws read may still be read during the next.
+bool frame_done(u32 frame);
 
 // rsxgl_objects.cpp
 Memory allocate(u32 bytes);

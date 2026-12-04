@@ -62,6 +62,19 @@ void wait_idle() {
     g.ticks_waits += __builtin_ppc_get_timebase() - began;
 }
 
+// A frame's commands end with its count written to this label.
+constexpr u32 kFrameLabel = 254;
+
+bool frame_done(u32 frame) {
+    return frame <= *static_cast<vu32*>(gcmGetLabelAddress(kFrameLabel));
+}
+
+void flush() {
+    if (g.open) {
+        rsxFlushBuffer(g.context);
+    }
+}
+
 namespace {
 
 constexpr u32 kCommandBufferSize = 0x80000;  // 512 KB of commands between flushes
@@ -190,6 +203,7 @@ bool open(const Config& config, std::string& error) {
         error = "the console's video mode could not be set";
         return false;
     }
+    *static_cast<vu32*>(gcmGetLabelAddress(kFrameLabel)) = 0;
     wait_idle();
     gcmSetFlipMode(config.vsync ? GCM_FLIP_VSYNC : GCM_FLIP_HSYNC);
 
@@ -225,6 +239,7 @@ void close() {
     }
     wait_idle();
     g.open = false;
+    g.flip_queued = false;
 }
 
 bool active() {
@@ -262,17 +277,21 @@ void present() {
     if (!g.open) {
         return;
     }
-    wait_idle();
+    // The frame's commands are handed over and the program goes on: the RSX comes to the flip
+    // when it has drawn the frame, and waits for it itself before the commands after it. Only
+    // a flip before this one that it has not come to yet is waited for.
+    u32 waited = 0;
+    const u64 flip_began = __builtin_ppc_get_timebase();
+    while (g.flip_queued && gcmGetFlipStatus() != 0) {
+        wait_a_little("waiting for the flip", waited);
+    }
+    g.ticks_flip += __builtin_ppc_get_timebase() - flip_began;
+    rsxSetWriteBackendLabel(g.context, kFrameLabel, g.frame);
     gcmResetFlipStatus();
     gcmSetFlip(g.context, static_cast<u8>(g.drawn));
     rsxFlushBuffer(g.context);
     gcmSetWaitFlip(g.context);
-    u32 waited = 0;
-    const u64 flip_began = __builtin_ppc_get_timebase();
-    while (gcmGetFlipStatus() != 0) {
-        wait_a_little("waiting for the flip", waited);
-    }
-    g.ticks_flip += __builtin_ppc_get_timebase() - flip_began;
+    g.flip_queued = true;
     g.drawn ^= 1;
     g.target_stale = true;
     // What the layer did, every two seconds of frames: a black picture with draws left out is a
@@ -300,15 +319,18 @@ void present() {
         g.draws = g.draws_left_out = g.copies = 0;
         g.ticks_state = g.ticks_constants = g.ticks_commands = g.ticks_waits = g.ticks_flip = 0;
     }
-    // The frame is shown: nothing queued reads what GL gave up during it.
     ++g.frame;
-    for (void* memory : g.retired) {
+    // What GL gave up during a frame the RSX has drawn, nothing queued reads.
+    std::erase_if(g.retired, [](const State::Retired& given_up) {
+        if (!frame_done(given_up.frame)) {
+            return false;
+        }
         u32 offset = 0;
-        rsxAddressToOffset(memory, &offset);
+        rsxAddressToOffset(given_up.memory, &offset);
         unbind_surface(offset);
-        rsxFree(memory);
-    }
-    g.retired.clear();
+        rsxFree(given_up.memory);
+        return true;
+    });
 }
 
 }  // namespace openrac::rsxgl

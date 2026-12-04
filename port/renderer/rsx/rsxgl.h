@@ -42,5 +42,8 @@ Proc get_proc(const char* name);
 
 // Shows the picture drawn since the last call and makes the other buffer the one drawn into.
 void present();
+// Hands the RSX the commands written so far, without waiting for it: it draws while the program
+// goes on.
+void flush();
 
 }  // namespace openrac::rsxgl
