@@ -112,3 +112,71 @@ unsigned char func_L00_0029A158(void) {
 void func_L00_0023EC00(void) {
     TIMED("scene effects", func_L00_0023EC00__game());
 }
+
+/* The frame's draw (DrawDebugProfiler), part by part: what the game's C still does of each world
+ * layer (its lists and tests; the console's renderers under it are the port's, render_native.c). */
+
+/* DrawTfrag. */
+void func_002346C0(void) {
+    TIMED("draw terrain", func_002346C0__game());
+}
+
+/* DrawTies_2. */
+void func_00236CA8(void) {
+    TIMED("draw ties", func_00236CA8__game());
+}
+
+/* DrawShrubs. */
+void func_00229E50(void) {
+    TIMED("draw shrubs", func_00229E50__game());
+}
+
+/* DrawMobys. */
+void func_0020E2B0(void) {
+    TIMED("draw mobys", func_0020E2B0__game());
+}
+
+/* UpdateOcclusion. */
+void func_001F2FB8(void) {
+    TIMED("draw occlusion", func_001F2FB8__game());
+}
+
+/* prune_moby_references. */
+void func_0020DAB0(void) {
+    TIMED("draw moby references", func_0020DAB0__game());
+}
+
+/* draw_help. */
+void func_001FF1B0(void) {
+    TIMED("draw help", func_001FF1B0__game());
+}
+
+/* register_entity_render_resources. */
+void func_00236BB0(void) {
+    TIMED("draw tie lights", func_00236BB0__game());
+}
+
+/* copy_render_buffer_pair. */
+void func_00236B58(void) {
+    TIMED("draw tie patch", func_00236B58__game());
+}
+
+/* render_queued_rotated_sprites. */
+void func_001EE6E0(void) {
+    TIMED("draw sprites", func_001EE6E0__game());
+}
+
+/* draw_lens_flare. */
+void func_001EDFF8(void) {
+    TIMED("draw lens flare", func_001EDFF8__game());
+}
+
+/* draw_light_quads. */
+void func_001F4C30(void) {
+    TIMED("draw light quads", func_001F4C30__game());
+}
+
+/* append_billboard_batch. */
+void func_001F9478(void) {
+    TIMED("draw billboards", func_001F9478__game());
+}

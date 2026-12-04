@@ -956,6 +956,42 @@ port's Display mode, Picture, Field of View and Render scale rows), and
 Veldin is read and drawn. Not seen: the pause menu, which Start did not
 bring up in the level in that run.
 
+### The shrubs' tests in the Cell's own floats (2026-12-03)
+
+The disc's draw distance has the port replay ShrubProc each tick
+([shrub_proc.cpp](../../port/game/rac1/shrub_proc.cpp)): which shrubs
+are drawn, at what alpha, which as billboards. The replay computes as
+the PS2 does, in integers, and Veldin's 1,697 shrubs cost the console
+about 4 ms a tick that way. RPCS3 does not show it (1.0 ms there), so
+the console is where this is measured.
+
+On the console the same tests, fades and list sizes are worked out in
+the host's floating point (`ShrubArithmetic::Host`, the console's
+`kShrubArithmetic`); every other host keeps the PS2's arithmetic
+(`Console`). A shrub within a rounding of an edge may be judged a tick
+apart from the PS2; nothing else differs. `shrub_proc_test` holds the
+two against each other: of 216,649 instances 1 differs, and a far side
+1% out gives 904 and fails.
+
+The game's frame draw is timed part by part
+([tick_parts.c](../../port/game/rac1-pal/host/tick_parts.c), the
+`game: draw ...` gauges), and the port's own work inside its terrain
+step as `game: world camera` and `game: shrub draws`. These are tick
+part timers, not `stats::Scope`s: the terrain step runs inside the
+game's tick while the render thread has the frame open, and a Scope
+opened there stopped the console's program at the first level frame.
+
+Veldin's opening on the console, ticks 1030 to 1495, the disc's settings:
+
+| | PS2 arithmetic | host floats |
+|---|---|---|
+| The game's draw, ms a tick | 7.7 | 4.8 |
+| Its terrain step | 4.95 | 2.02 |
+| Shrub draws in it | not timed | 1.15 |
+
+The console's pictures of seven ticks from 0 to 800 are the same in
+every pixel as those of the PS2 arithmetic's build.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

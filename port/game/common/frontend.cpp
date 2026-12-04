@@ -534,10 +534,16 @@ void world_drawn(std::span<const std::uint8_t> ram) {
         return;
     }
     const int level = openrac_game_loaded_overlay();
+    // Timed as parts of the game's tick, which this is called from (stats::game_part; a
+    // stats::Scope here would be in the frame the render thread has open).
+    std::uint64_t since = stats::game_part_clock();
     g->world_camera = g->profile->read_state(ram, level);
+    stats::game_part("world camera", since);
     g->world_shrubs.reset();
     if (settings::get().original_draw_distance()) {
+        since = stats::game_part_clock();
         g->world_shrubs = g->profile->shrub_draws(ram, level);
+        stats::game_part("shrub draws", since);
     }
 }
 

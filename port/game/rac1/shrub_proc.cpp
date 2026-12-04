@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 
 #include "common/guest_memory.h"
 #include "common/ps2_float.h"
@@ -195,6 +196,119 @@ Verdict judge(
     return out;
 }
 
+// The view in the host's own numbers, for judge_host.
+struct HostView {
+    std::array<double, 3> eye{};
+    std::array<std::array<double, 3>, 3> rows{};
+    double near_plane = 0;
+    std::array<double, 2> sides{}, guard{}, depth{};
+    std::array<double, 3> radius{};
+    double cap = 0;
+};
+
+HostView host_view(const View& v) {
+    HostView h;
+    for (int i = 0; i < 3; ++i) {
+        h.eye[i] = to_float(v.eye[i]);
+        h.radius[i] = to_float(v.radius[i]);
+        for (int j = 0; j < 3; ++j) {
+            h.rows[i][j] = to_float(v.rows[i][j]);
+        }
+    }
+    for (int i = 0; i < 2; ++i) {
+        h.sides[i] = to_float(v.sides[i]);
+        h.guard[i] = to_float(v.guard[i]);
+        h.depth[i] = to_float(v.depth[i]);
+    }
+    h.near_plane = to_float(v.near_plane);
+    h.cap = to_float(static_cast<u32>(v.cap));
+    return h;
+}
+
+// A float to 20.12 fixed point, as the console's ftoi12 cuts and holds it.
+s32 fixed12(double x) {
+    const double scaled = x * 4096.0;
+    if (scaled >= 2147483647.0) {
+        return 0x7FFFFFFF;
+    }
+    if (scaled <= -2147483648.0) {
+        return static_cast<s32>(0x80000000u);
+    }
+    return static_cast<s32>(scaled);
+}
+
+// judge() in the host's own floating point: the same tests, fades and cross-fade in the same
+// order, without the console's rounding. An instance within a rounding of an edge may be judged
+// a tick apart from the console; nothing else differs. `sphere` and `distance` are the
+// instance's numbers as the host reads them, `distance` already capped and not 0.
+Verdict judge_host(
+    const float sphere[4], double distance, u32 fade_distance, bool has_billboard,
+    const HostView& v
+) {
+    Verdict out;
+    const double r = sphere[3];
+    std::array<double, 3> view{};
+    for (int i = 0; i < 3; ++i) {
+        const double rel = static_cast<double>(sphere[i]) - v.eye[i];
+        for (int j = 0; j < 3; ++j) {
+            view[j] += v.rows[i][j] * rel;
+        }
+    }
+    const double z = view[2];
+    const std::array<double, 2> side = {z + r, z - r};
+    const double near_test = v.near_plane - side[0];
+    const double far_test = (distance - r) - side[1];
+    if (far_test < 0 || !(near_test < 0)) {
+        out.culled = true;
+        return out;
+    }
+    const s32 far_fade = fixed12(far_test);
+    double scaled_x = 0;
+    for (int k = 0; k < 2; ++k) {
+        const double scaled = v.sides[k] * z;
+        const double across = std::abs(view[k]);
+        const double reach = v.radius[k] * r;
+        const double inside = scaled - (across - reach);
+        const double clip = scaled * v.guard[k] - (across + reach * v.radius[2]);
+        const double depth = side[k] - v.depth[k];
+        out.off_sides = out.off_sides || inside < 0;
+        // Across the guard band, in front of the near depth guard or behind the far one.
+        out.clipped = out.clipped || clip < 0 || (k == 0 ? !(depth < 0) : depth < 0);
+        if (k == 0) {
+            scaled_x = scaled;
+        }
+    }
+    if (out.clipped) {
+        return out;
+    }
+    s32 mesh = far_fade;
+    if (has_billboard) {
+        // The cross-fade (judge()'s 64-bit words, their high halves): below F the mesh alone,
+        // from F + 8 the billboard alone.
+        const s32 fade = static_cast<s32>(fade_distance & 0xFF) << 12;
+        s32 billboard = 0x8000;
+        if (fade != 0) {
+            const s32 into = fixed12(std::max(0.0, z)) - fade;
+            mesh = 0x8000 - into - (scaled_x != 0 ? 1 : 0);
+            if (into < 0) {
+                out.mesh_fade = std::min<s32>(mesh, 0x8000);
+                return out;
+            }
+            billboard = std::min<s32>(into, 0x8000);
+        }
+        const u32 alpha = static_cast<u32>(billboard) >> 8;
+        out.billboard = true;
+        if (alpha == 0x80) {
+            out.mesh = false;
+            out.billboard_alpha = static_cast<u32>(std::min<s32>(far_fade >> 1, 0x8000)) >> 8;
+            return out;
+        }
+        out.billboard_alpha = alpha;
+    }
+    out.mesh_fade = std::min<s32>(mesh, 0x8000);
+    return out;
+}
+
 // The billboard sprite of instance `matrices` (its 0x40-byte block) from the class's record
 // `record` (fade, width, height, bottom offset): turned about Z towards the eye (the direction
 // to the instance from it, normalised in 3D, its x and y kept), corners origin
@@ -228,6 +342,26 @@ renderer::Mat4 billboard_matrix(
     return {dx, dy, 0, 0, w * dy, -w * dx, 0, 0, 0, 0, h, 0, x, y, zz + o, 1};
 }
 
+// billboard_matrix() in the host's own floating point.
+renderer::Mat4 billboard_matrix_host(
+    std::span<const std::uint8_t> ram, std::uint32_t block, std::uint32_t record, const HostView& v
+) {
+    const u32 lengths = at<u32>(ram, block + 0x2C);
+    const float across = static_cast<float>(static_cast<s32>(lengths & 0xFFFF)) / 4096.0f;
+    const float up = static_cast<float>(static_cast<s32>(lengths >> 16)) / 4096.0f;
+    const float scale = at<float>(ram, block + 0x3C);
+    const float w = at<float>(ram, record + 4) * across * scale / 1024.0f;
+    const float h = at<float>(ram, record + 8) * up * scale / 1024.0f;
+    const float o = at<float>(ram, record + 12) * up * scale / 1024.0f;
+    const float x = at<float>(ram, block + 0x30);
+    const float y = at<float>(ram, block + 0x34);
+    const float zz = at<float>(ram, block + 0x38);
+    const double rx = x - v.eye[0], ry = y - v.eye[1], rz = zz - v.eye[2];
+    const double q = 1.0 / std::sqrt(rx * rx + ry * ry + rz * rz);
+    const float dx = static_cast<float>(rx * q), dy = static_cast<float>(ry * q);
+    return {dx, dy, 0, 0, w * dy, -w * dx, 0, 0, 0, 0, h, 0, x, y, zz + o, 1};
+}
+
 }  // namespace
 
 std::uint32_t shrub_class_table(bool ntsc, int level) {
@@ -239,13 +373,16 @@ std::uint32_t shrub_class_table(bool ntsc, int level) {
 }
 
 std::vector<host::ShrubDraw> shrub_proc(
-    std::span<const std::uint8_t> ram, const GameAddresses& a, std::uint32_t class_table
+    std::span<const std::uint8_t> ram, const GameAddresses& a, std::uint32_t class_table,
+    ShrubArithmetic arithmetic
 ) {
     std::vector<host::ShrubDraw> out;
     if (class_table == 0) {
         return out;
     }
     const View v = read_view(ram, a);
+    const bool on_host = arithmetic == ShrubArithmetic::Host;
+    const HostView host = host_view(v);
     const s32 classes = at<s32>(ram, a.moby_end + kClassCount);
     const std::uint32_t matrices = at<std::uint32_t>(ram, a.moby_end + kMatrices);
     const s32 count = at<s32>(ram, a.moby_end + kClassCount + 4);
@@ -266,22 +403,33 @@ std::vector<host::ShrubDraw> shrub_proc(
         int opaque = 0;
         for (std::uint32_t n = 0; n < instances; ++n) {
             const std::uint32_t inst = first + 0x20 * n;
-            u32 sphere[4];
-            for (int i = 0; i < 4; ++i) {
-                sphere[i] = at<u32>(ram, inst + 4 * static_cast<std::uint32_t>(i));
+            const u32 draw_distance = at<u32>(ram, inst + 0x10);
+            const std::uint8_t fade_distance = at<std::uint8_t>(ram, inst + 0x17);
+            Verdict verdict;
+            if (on_host) {
+                // pminw on the floats' bits, as judge() has it; 0 skips the instance.
+                const bool capped = v.cap < static_cast<s32>(draw_distance);
+                if ((capped ? v.cap : static_cast<s32>(draw_distance)) == 0) {
+                    continue;
+                }
+                float sphere[4];
+                for (int i = 0; i < 4; ++i) {
+                    sphere[i] = at<float>(ram, inst + 4 * static_cast<std::uint32_t>(i));
+                }
+                const double distance = capped ? host.cap : at<float>(ram, inst + 0x10);
+                verdict = judge_host(sphere, distance, fade_distance, record != 0, host);
+            } else {
+                u32 sphere[4];
+                for (int i = 0; i < 4; ++i) {
+                    sphere[i] = at<u32>(ram, inst + 4 * static_cast<std::uint32_t>(i));
+                }
+                verdict = judge(sphere, draw_distance, fade_distance, record != 0, v);
+            }
+            if (verdict.skipped || verdict.culled) {
+                continue;
             }
             const auto index = at<std::uint16_t>(ram, inst + 0x18);
             if (index >= out.size()) {
-                continue;
-            }
-            const Verdict verdict = judge(
-                sphere,
-                at<u32>(ram, inst + 0x10),
-                at<std::uint8_t>(ram, inst + 0x17),
-                record != 0,
-                v
-            );
-            if (verdict.skipped || verdict.culled) {
                 continue;
             }
             // Wholly outside the 4:3 view's sides the game culls it; the port's wider pictures
@@ -301,7 +449,9 @@ std::vector<host::ShrubDraw> shrub_proc(
                 }
                 billboards += counted ? 1 : 0;
                 draw.billboard = static_cast<std::uint8_t>(verdict.billboard_alpha);
-                draw.billboard_matrix = billboard_matrix(ram, matrices + 0x40u * index, record, v);
+                const std::uint32_t block = matrices + 0x40u * index;
+                draw.billboard_matrix = on_host ? billboard_matrix_host(ram, block, record, host)
+                                                : billboard_matrix(ram, block, record, v);
             }
             if (!verdict.mesh) {
                 continue;

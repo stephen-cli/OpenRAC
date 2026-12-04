@@ -25,12 +25,26 @@ namespace openrac::game::rac1 {
 std::uint32_t shrub_class_table(bool ntsc, int level);
 
 /**
+ * The arithmetic ShrubProc's tests are worked out in. Console is the PS2's own, bit for bit, in
+ * integers. Host is the host's floating point: the same tests and fades, and an instance within a
+ * rounding of an edge may be judged a tick apart from the console. The PS3 pays milliseconds a
+ * tick for the integers, so it takes Host.
+ */
+enum class ShrubArithmetic { Console, Host };
+#if defined(__lv2ppu__)
+inline constexpr ShrubArithmetic kShrubArithmetic = ShrubArithmetic::Host;
+#else
+inline constexpr ShrubArithmetic kShrubArithmetic = ShrubArithmetic::Console;
+#endif
+
+/**
  * ShrubProc for the frame: one entry per shrub instance, in the game's instance order (the
  * loader's, the export's), seen from the camera in `a`'s blocks. Empty when the shrub globals or
  * `class_table` are not usable.
  */
 std::vector<host::ShrubDraw> shrub_proc(
-    std::span<const std::uint8_t> ram, const GameAddresses& a, std::uint32_t class_table
+    std::span<const std::uint8_t> ram, const GameAddresses& a, std::uint32_t class_table,
+    ShrubArithmetic arithmetic = kShrubArithmetic
 );
 
 }  // namespace openrac::game::rac1

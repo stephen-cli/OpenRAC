@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <random>
 #include <vector>
@@ -314,6 +316,9 @@ void build(Ram& ram, std::mt19937& rng, const Scene& scene) {
 void matches_the_asm() {
     std::mt19937 rng(465);
     int compared = 0, fading = 0, billboards = 0, crossing = 0, dropped = 0;
+    // The host's arithmetic against the console's: the same choice and alphas, but for the
+    // instances within a rounding of an edge (1 here; a far side 1% out gives 904).
+    int host_apart = 0;
     for (int round = 0; round < 400; ++round) {
         const Scene scene =
             round % 4 == 3 ? Scene{4, 60, true}
@@ -323,10 +328,19 @@ void matches_the_asm() {
         const auto expect = asmc_shrub_proc(ram);
         const auto got =
             game::rac1::shrub_proc(ram.bytes, kA, game::rac1::shrub_class_table(true, -1));
+        const auto on_host = game::rac1::shrub_proc(
+            ram.bytes, kA, game::rac1::shrub_class_table(true, -1),
+            game::rac1::ShrubArithmetic::Host
+        );
         CHECK(expect.size() == got.size());
+        CHECK(on_host.size() == got.size());
         for (std::size_t i = 0; i < std::min(expect.size(), got.size()); ++i) {
             if (expect[i].off_sides) {
                 continue;
+            }
+            if (i < on_host.size()) {
+                host_apart += on_host[i].mesh != got[i].mesh
+                    || on_host[i].billboard != got[i].billboard;
             }
             CHECK(expect[i].mesh == got[i].mesh);
             CHECK(expect[i].billboard == got[i].billboard);
@@ -340,6 +354,8 @@ void matches_the_asm() {
     CHECK(
         compared > 100000 && fading > 1000 && billboards > 1000 && crossing > 100 && dropped > 1000
     );
+    std::printf("host arithmetic: %d of %d apart\n", host_apart, compared);
+    CHECK(host_apart * 2000 < compared);
 }
 
 // The sprite turns about Z towards the eye: width across the direction to it, height up, from its

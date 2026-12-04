@@ -83,3 +83,16 @@ func_00217748	boot	rac1-pal	a part of the tick timed for the profiler: PAL's C r
 func_00216960	boot	rac1-pal	a part of the tick timed for the profiler: PAL's C runs under a host function that reads the clock before and after it (rac1-pal/host/tick_parts.c); the game is the same
 func_L00_0029A158	00	rac1-pal	a part of the tick timed for the profiler: PAL's C runs under a host function that reads the clock before and after it (rac1-pal/host/tick_parts.c); the game is the same
 func_L00_0023EC00	00	rac1-pal	a part of the tick timed for the profiler: PAL's C runs under a host function that reads the clock before and after it (rac1-pal/host/tick_parts.c); the game is the same
+func_002346C0	boot	rac1-pal	a part of the tick timed for the profiler: PAL's C runs under a host function that reads the clock before and after it (rac1-pal/host/tick_parts.c); the game is the same
+func_00236CA8	boot	rac1-pal	a part of the tick timed for the profiler: PAL's C runs under a host function that reads the clock before and after it (rac1-pal/host/tick_parts.c); the game is the same
+func_00229E50	boot	rac1-pal	a part of the tick timed for the profiler: PAL's C runs under a host function that reads the clock before and after it (rac1-pal/host/tick_parts.c); the game is the same
+func_0020E2B0	boot	rac1-pal	a part of the tick timed for the profiler: PAL's C runs under a host function that reads the clock before and after it (rac1-pal/host/tick_parts.c); the game is the same
+func_001F2FB8	boot	rac1-pal	a part of the tick timed for the profiler: PAL's C runs under a host function that reads the clock before and after it (rac1-pal/host/tick_parts.c); the game is the same
+func_0020DAB0	boot	rac1-pal	a part of the tick timed for the profiler: PAL's C runs under a host function that reads the clock before and after it (rac1-pal/host/tick_parts.c); the game is the same
+func_001FF1B0	boot	rac1-pal	a part of the tick timed for the profiler: PAL's C runs under a host function that reads the clock before and after it (rac1-pal/host/tick_parts.c); the game is the same
+func_00236BB0	boot	rac1-pal	a part of the tick timed for the profiler: PAL's C runs under a host function that reads the clock before and after it (rac1-pal/host/tick_parts.c); the game is the same
+func_00236B58	boot	rac1-pal	a part of the tick timed for the profiler: PAL's C runs under a host function that reads the clock before and after it (rac1-pal/host/tick_parts.c); the game is the same
+func_001EE6E0	boot	rac1-pal	a part of the tick timed for the profiler: PAL's C runs under a host function that reads the clock before and after it (rac1-pal/host/tick_parts.c); the game is the same
+func_001EDFF8	boot	rac1-pal	a part of the tick timed for the profiler: PAL's C runs under a host function that reads the clock before and after it (rac1-pal/host/tick_parts.c); the game is the same
+func_001F4C30	boot	rac1-pal	a part of the tick timed for the profiler: PAL's C runs under a host function that reads the clock before and after it (rac1-pal/host/tick_parts.c); the game is the same
+func_001F9478	boot	rac1-pal	a part of the tick timed for the profiler: PAL's C runs under a host function that reads the clock before and after it (rac1-pal/host/tick_parts.c); the game is the same
