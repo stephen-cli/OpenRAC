@@ -537,13 +537,17 @@ void world_drawn(std::span<const std::uint8_t> ram) {
     // Timed as parts of the game's tick, which this is called from (stats::game_part; a
     // stats::Scope here would be in the frame the render thread has open).
     std::uint64_t since = stats::game_part_clock();
-    g->world_camera = g->profile->read_state(ram, level);
+    // The mobys with it only for a level's world under a menu (world_under_menu, called before
+    // this), the one case that takes them from here (frame.cpp, copy_world_camera).
+    g->world_camera_mobys = g->world_under_menu;
+    g->world_camera = g->world_camera_mobys ? g->profile->read_state(ram, level)
+                                            : g->profile->read_camera(ram, level);
     stats::game_part("world camera", since);
-    g->world_shrubs.reset();
+    // The shrubs' camera now; their draws are worked out from it only for a tick that is drawn
+    // (frame.cpp, shrub_draws).
+    g->world_shrub_view.reset();
     if (settings::get().original_draw_distance()) {
-        since = stats::game_part_clock();
-        g->world_shrubs = g->profile->shrub_draws(ram, level);
-        stats::game_part("shrub draws", since);
+        g->world_shrub_view = g->profile->shrub_view(ram, level);
     }
 }
 

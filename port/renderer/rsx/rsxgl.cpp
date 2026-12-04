@@ -272,7 +272,7 @@ void present() {
     while (gcmGetFlipStatus() != 0) {
         wait_a_little("waiting for the flip", waited);
     }
-    g.ticks_waits += __builtin_ppc_get_timebase() - flip_began;
+    g.ticks_flip += __builtin_ppc_get_timebase() - flip_began;
     g.drawn ^= 1;
     g.target_stale = true;
     // What the layer did, every two seconds of frames: a black picture with draws left out is a
@@ -285,7 +285,8 @@ void present() {
     if (g.frame % kFramesALine == 0) {
         log::verbose(
             "rsxgl: {} frames: {} draws, {} left out, {} copies; ms a frame: {:.1f} a draw's "
-            "state, {:.1f} the instances' constants, {:.1f} the draw commands, {:.1f} waiting",
+            "state, {:.1f} the instances' constants, {:.1f} the draw commands, {:.1f} waiting for "
+            "the RSX, {:.1f} for the flip",
             kFramesALine,
             g.draws,
             g.draws_left_out,
@@ -293,10 +294,11 @@ void present() {
             ms_a_frame(g.ticks_state),
             ms_a_frame(g.ticks_constants),
             ms_a_frame(g.ticks_commands),
-            ms_a_frame(g.ticks_waits)
+            ms_a_frame(g.ticks_waits),
+            ms_a_frame(g.ticks_flip)
         );
         g.draws = g.draws_left_out = g.copies = 0;
-        g.ticks_state = g.ticks_constants = g.ticks_commands = g.ticks_waits = 0;
+        g.ticks_state = g.ticks_constants = g.ticks_commands = g.ticks_waits = g.ticks_flip = 0;
     }
     // The frame is shown: nothing queued reads what GL gave up during it.
     ++g.frame;

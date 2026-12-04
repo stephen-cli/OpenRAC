@@ -372,15 +372,65 @@ std::uint32_t shrub_class_table(bool ntsc, int level) {
     return ntsc ? kNtscBootClasses : kPalBootClasses;
 }
 
+// A View as words, in the order of its members, and back.
+constexpr std::size_t kViewWords = 23;
+
+host::ShrubView shrub_view(std::span<const std::uint8_t> ram, const GameAddresses& a) {
+    const View v = read_view(ram, a);
+    host::ShrubView words;
+    words.reserve(kViewWords);
+    words.insert(words.end(), v.eye.begin(), v.eye.end());
+    for (const auto& row : v.rows) {
+        words.insert(words.end(), row.begin(), row.end());
+    }
+    words.push_back(v.near_plane);
+    words.insert(words.end(), v.sides.begin(), v.sides.end());
+    words.insert(words.end(), v.guard.begin(), v.guard.end());
+    words.insert(words.end(), v.radius.begin(), v.radius.end());
+    words.insert(words.end(), v.depth.begin(), v.depth.end());
+    words.push_back(static_cast<u32>(v.cap));
+    return words;
+}
+
 std::vector<host::ShrubDraw> shrub_proc(
     std::span<const std::uint8_t> ram, const GameAddresses& a, std::uint32_t class_table,
     ShrubArithmetic arithmetic
 ) {
+    return shrub_proc(ram, a, class_table, shrub_view(ram, a), arithmetic);
+}
+
+std::vector<host::ShrubDraw> shrub_proc(
+    std::span<const std::uint8_t> ram, const GameAddresses& a, std::uint32_t class_table,
+    const host::ShrubView& view, ShrubArithmetic arithmetic
+) {
     std::vector<host::ShrubDraw> out;
-    if (class_table == 0) {
+    if (class_table == 0 || view.size() != kViewWords) {
         return out;
     }
-    const View v = read_view(ram, a);
+    View v;
+    const u32* word = view.data();
+    for (u32& x : v.eye) {
+        x = *word++;
+    }
+    for (auto& row : v.rows) {
+        for (u32& x : row) {
+            x = *word++;
+        }
+    }
+    v.near_plane = *word++;
+    for (u32& x : v.sides) {
+        x = *word++;
+    }
+    for (u32& x : v.guard) {
+        x = *word++;
+    }
+    for (u32& x : v.radius) {
+        x = *word++;
+    }
+    for (u32& x : v.depth) {
+        x = *word++;
+    }
+    v.cap = static_cast<s32>(*word);
     const bool on_host = arithmetic == ShrubArithmetic::Host;
     const HostView host = host_view(v);
     const s32 classes = at<s32>(ram, a.moby_end + kClassCount);

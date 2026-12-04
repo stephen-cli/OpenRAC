@@ -265,9 +265,9 @@ struct State {
     std::vector<renderer::ImageUpload> images;
     // The camera the game's world renderers drew with this frame (world_drawn), if they ran.
     std::optional<host::GameState> world_camera;
-    // ShrubProc's choice read with that camera ("Draw distance: Original"): the main menu's code
+    // The shrubs' camera read then ("Draw distance: Original", GameProfile::shrub_view): the main menu's code
     // puts a camera of its own in memory after the title world is drawn.
-    std::optional<std::vector<host::ShrubDraw>> world_shrubs;
+    std::optional<host::ShrubView> world_shrub_view;
     // The last camera a frame drew its world from that usable_camera and usable_view accepted
     // (scene_frame.cpp's set_camera), drawn again in place of one they refuse; how many frames in
     // a row were refused, and how many runs of them were logged.
@@ -277,6 +277,8 @@ struct State {
     // That world was drawn under a menu with its own mobys (world_under_menu): world_camera's
     // mobys are the frame's.
     bool world_under_menu = false;
+    // world_camera was read with its mobys (world_drawn reads them only for a world under a menu).
+    bool world_camera_mobys = false;
     // The last world drawn outside a menu was seen with a gameplay camera (Kept::gameplay_camera):
     // the world under the pause menu then keeps the player's Field of View.
     bool paused_from_play = false;

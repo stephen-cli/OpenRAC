@@ -827,7 +827,7 @@ void copy_world_camera(host::GameState& state) {
         state.background_colour = g->world_camera->background_colour;
         state.moby_view = g->world_camera->moby_view;
         // A level's world under a menu's moby context: its mobys, not the menu's in the globals.
-        if (g->world_under_menu) {
+        if (g->world_under_menu && g->world_camera_mobys) {
             state.mobys = g->world_camera->mobys;
             state.nanotech_orbs = g->world_camera->nanotech_orbs;
         }
@@ -1293,7 +1293,7 @@ std::optional<std::array<float, 8>> moby_point_light(
 // drew into a texture.
 
 // "Draw distance: Original": ShrubProc's choice for the tick, from the camera the game's world
-// renderers drew with (`world_ran`, not under a menu; read then, State::world_shrubs); none to
+// renderers drew with (`world_ran`, not under a menu; read then, State::world_shrub_view); none to
 // keep the last tick's, empty at any other step (the shrubs' distances alone, scaled:
 // LevelScene::choose_scenery). Read at the end of the tick instead, the main menu's own camera
 // culled every shrub of the title world (the tanks and lights by the hangar).
@@ -1306,11 +1306,14 @@ std::optional<std::vector<host::ShrubDraw>> shrub_draws(
     if (!world_ran) {
         return std::nullopt;
     }
-    if (g->world_shrubs) {
-        return g->world_shrubs;
-    }
     const profiling::Zone trace("Shrub draws");
-    return g->profile->shrub_draws(ram, openrac_game_loaded_overlay());
+    const int level = openrac_game_loaded_overlay();
+    const std::uint64_t since = stats::game_part_clock();
+    auto draws = g->profile->shrub_draws(
+        ram, level, g->world_shrub_view ? *g->world_shrub_view : g->profile->shrub_view(ram, level)
+    );
+    stats::game_part("shrub draws", since);
+    return draws;
 }
 
 // Captures the ties and shrubs as the game holds them, one per loaded instance
@@ -2714,6 +2717,33 @@ void draw_tick_frame() {
     draw_kept(true);
 }
 
+// The run's pace in the verbose log, every 300 ticks: the game's ticks and the ticks given a
+// frame of their own, a second. A performance capture costs milliseconds a tick itself; this
+// costs nothing to speak of.
+int g_pace_frames = 0;
+
+void note_tick() {
+    static int ticks = 0;
+    static int on_time = 0;
+    static auto since = std::chrono::steady_clock::now();
+    static auto last = since;
+    const auto now = std::chrono::steady_clock::now();
+    // A tick that took no longer than the game's tick lasts (a little over, for the wait's slack):
+    // the game's own frame skip runs one update after such a tick, two after a longer one.
+    on_time += now - last <= pacing.period + std::chrono::milliseconds(1) ? 1 : 0;
+    last = now;
+    if (++ticks < 300) {
+        return;
+    }
+    const double seconds = std::chrono::duration<double>(now - since).count();
+    log::verbose(
+        "pace: {:.1f} ticks a second, {:.1f} of them with a frame, {:.1f} on time",
+        ticks / seconds, g_pace_frames / seconds, on_time / seconds
+    );
+    ticks = g_pace_frames = on_time = 0;
+    since = now;
+}
+
 // Keeps effects and schedules the committed tick unless pacing leaves it out.
 // `scene`: the measurement of reading the tick (common/stats.h), ended before the frame is drawn.
 bool finish_tick(
@@ -2736,6 +2766,7 @@ bool finish_tick(
     if (leave_late_frame()) {
         return true;
     }
+    ++g_pace_frames;
 
     draw_tick_frame();
     return !g->render_failed;
@@ -2807,6 +2838,7 @@ bool prepare_frame(std::span<const std::uint8_t> ram) try {
 bool frame(std::span<const std::uint8_t> ram, std::uint32_t chain, std::uint32_t draws) {
     const profiling::Zone trace("Capture tick");
 
+    note_tick();
     // Resource changes require exclusive graphics ownership.
     if (!finish_render()) {
         return false;

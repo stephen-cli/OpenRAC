@@ -34,6 +34,9 @@ namespace openrac::host {
 
 // What the game's shrub renderer draws of one shrub instance in a frame.
 using ShrubDraw = scene::ShrubDraw;
+// The camera as a game's shrub renderer takes it (GameProfile::shrub_view), in words of the
+// profile's own choosing.
+using ShrubView = std::vector<std::uint32_t>;
 
 // A moby as the renderers place it.
 struct LiveMoby {
@@ -145,6 +148,12 @@ public:
         return {};
     }
 
+    // read_state without its live mobys, for a reader that takes the camera alone: the walk of
+    // the moby table is most of read_state's time.
+    virtual GameState read_camera(std::span<const std::uint8_t> ram, int level) const {
+        return read_state(ram, level);
+    }
+
     // Reads the moby at game address `moby` as the renderers place it; none when its position or
     // scale is unusable.
     virtual std::optional<LiveMoby> read_moby(
@@ -172,10 +181,17 @@ public:
         return std::uint8_t{0x80};
     }
 
-    // What the game's shrub renderer draws of each shrub instance this frame, in the game's
-    // instance order; empty when it is not known. `level` as for read_state().
+    // The camera as the game's shrub renderer takes it, read where the world renderers have just
+    // run (a menu drawn later in the tick sets its own); empty when it is not known. Small: it
+    // is read every tick, and shrub_draws only for a tick that is drawn.
+    virtual ShrubView shrub_view(std::span<const std::uint8_t> /*ram*/, int /*level*/) const {
+        return {};
+    }
+
+    // What the game's shrub renderer draws of each shrub instance seen from `view` (shrub_view),
+    // in the game's instance order; empty when it is not known. `level` as for read_state().
     virtual std::vector<ShrubDraw> shrub_draws(
-        std::span<const std::uint8_t> /*ram*/, int /*level*/
+        std::span<const std::uint8_t> /*ram*/, int /*level*/, const ShrubView& /*view*/
     ) const {
         return {};
     }

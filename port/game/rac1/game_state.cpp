@@ -182,7 +182,7 @@ std::optional<std::uint8_t> moby_distance_fade(
     return host::moby_proc_distance_fade(ram, moby, state);
 }
 
-host::GameState read_game_state(std::span<const std::uint8_t> ram, const GameAddresses& a) {
+host::GameState read_camera_state(std::span<const std::uint8_t> ram, const GameAddresses& a) {
     host::GameState s;
     s.camera_position = vec3(ram, a.camera_position);
     // Camera block +0x180 is the active UpdateCam pointer; the eye is at +0x140.
@@ -251,6 +251,11 @@ host::GameState read_game_state(std::span<const std::uint8_t> ram, const GameAdd
             / 255.0f;
     }
     s.background_colour = background;
+    return s;
+}
+
+host::GameState read_game_state(std::span<const std::uint8_t> ram, const GameAddresses& a) {
+    host::GameState s = read_camera_state(ram, a);
 
     // The table starts at the word before moby_first (the mobys the level places, the hero first);
     // moby_first itself is where the spawned ones begin.

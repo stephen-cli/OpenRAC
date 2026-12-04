@@ -47,4 +47,17 @@ std::vector<host::ShrubDraw> shrub_proc(
     ShrubArithmetic arithmetic = kShrubArithmetic
 );
 
+/**
+ * What ShrubProc loads of the camera before it walks the classes (the eye, the view matrix's
+ * rows, the view context's planes, the draw distance cap), as it is in `a`'s blocks now. The
+ * game's world renderers leave it there; a menu drawn later in the tick sets its own.
+ */
+host::ShrubView shrub_view(std::span<const std::uint8_t> ram, const GameAddresses& a);
+
+/** ShrubProc for the frame seen from `view` (shrub_view), read when the world was drawn. */
+std::vector<host::ShrubDraw> shrub_proc(
+    std::span<const std::uint8_t> ram, const GameAddresses& a, std::uint32_t class_table,
+    const host::ShrubView& view, ShrubArithmetic arithmetic = kShrubArithmetic
+);
+
 }  // namespace openrac::game::rac1

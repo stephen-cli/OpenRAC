@@ -291,6 +291,7 @@ struct State {
     u64 ticks_constants = 0;
     u64 ticks_commands = 0;
     u64 ticks_waits = 0;
+    u64 ticks_flip = 0;
 
     // What the RSX was last told, so that a draw tells it only what changed.
     bool target_stale = true;  // the surface, and with it the viewport and scissor

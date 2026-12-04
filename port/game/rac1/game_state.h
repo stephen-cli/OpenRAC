@@ -64,6 +64,9 @@ const GameAddresses& rac1_pal_addresses(std::span<const std::uint8_t> ram);
  */
 host::GameState read_game_state(std::span<const std::uint8_t> ram, const GameAddresses& a);
 
+/** read_game_state without the walk of the moby table: the camera, the fog, the background. */
+host::GameState read_camera_state(std::span<const std::uint8_t> ram, const GameAddresses& a);
+
 /** The moby at address m as the renderers place it; none when its position or scale is unusable. */
 std::optional<host::LiveMoby> read_live_moby(std::span<const std::uint8_t> ram, std::uint32_t m);
 

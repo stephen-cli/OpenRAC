@@ -1048,6 +1048,47 @@ pixel across the three builds. A picture of a moving scene is not
 comparable between runs there: which tick a frame shows depends on the
 run's timing (tick 1200, Ratchet turning the wrench, a moment apart).
 
+### The ticks without a frame (2026-12-04)
+
+A frame late by more than a tick is left out, up to three ticks in four
+(`kMostSkipped`), and the game's own frame skip runs its update twice in
+a loop that took more than a field. So what a tick without a frame costs
+sets both the game's speed and how often a frame comes. Two things such
+a tick did for a frame it never drew:
+
+- **The shrubs' draws.** ShrubProc's replay ran where the game's world
+  renderers ran, every tick, about 1.2 ms. Only its camera is read there
+  now (`shrub_view`, 23 words: a menu drawn later in the tick sets its
+  own), and the replay runs from it when a tick is posed for a frame
+  (`shrub_draws`).
+- **The mobys with the world's camera.** The camera the world was drawn
+  with was read as a whole game state, the walk of the moby table with
+  it, about 1.2 ms, though only a level's world under a menu takes the
+  mobys from that read. The camera alone otherwise (`read_camera`).
+
+`pace:` in a verbose log, each 300 ticks, costs nothing to speak of
+where a performance capture costs 6 to 9 ms a tick: the ticks a second,
+those with a frame of their own, and those that took no longer than a
+tick lasts. Veldin's last 300 ticks on the console, without a capture:
+
+| | ticks a second | with a frame | on time |
+|---|---|---|---|
+| before, two runs | 28.2, 34.8 | 8.5, 10.8 | 10.3, 20.4 |
+| the shrubs, two runs | 39.4, 39.8 | 11.8, 12.0 | not counted |
+| and the camera, three runs | 31.9, 40.5, 39.3 | 10.8, 12.6, 12.1 | 20.4, 27.4, 27.1 |
+
+One build's runs still differ by as much as the rounds gain; what holds
+across them is that nearly every tick without a frame is now on time
+(27.4 of 27.9 a second, 20.4 of 21.1) where one in two or three was. The
+ticks with a frame, some 60 ms each, are what is left of a second.
+`rsxgl:`'s line splits its wait into the RSX's (about 5 ms a frame on
+Veldin) and the flip's (0.4 ms).
+
+`shrub_proc` holds the replay from a kept camera against the game's code
+as before (1 of 216,649 instances apart in the host's floats). The
+console's pictures of eight ticks up to 800 are the same in every pixel
+as the last round's.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

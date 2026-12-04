@@ -201,6 +201,10 @@ public:
         return read_game_state(ram, addresses(level));
     }
 
+    host::GameState read_camera(std::span<const std::uint8_t> ram, int level) const override {
+        return read_camera_state(ram, addresses(level));
+    }
+
     std::optional<host::LiveMoby> read_moby(
         std::span<const std::uint8_t> ram, std::uint32_t moby
     ) const override {
@@ -213,10 +217,16 @@ public:
         return rac1::moby_distance_fade(ram, moby, state);
     }
 
+    host::ShrubView shrub_view(std::span<const std::uint8_t> ram, int level) const override {
+        return rac1::shrub_view(ram, addresses(level));
+    }
+
     std::vector<host::ShrubDraw> shrub_draws(
-        std::span<const std::uint8_t> ram, int level
+        std::span<const std::uint8_t> ram, int level, const host::ShrubView& view
     ) const override {
-        return shrub_proc(ram, addresses(level), shrub_class_table(&m_boot == &kRac1Ntsc, level));
+        return shrub_proc(
+            ram, addresses(level), shrub_class_table(&m_boot == &kRac1Ntsc, level), view
+        );
     }
 
     std::uint32_t shown_chain(std::span<const std::uint8_t> ram, int level) const override {
