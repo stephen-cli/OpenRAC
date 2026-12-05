@@ -1165,6 +1165,40 @@ The console's pictures of six ticks from 300 to 800 are the same in
 every pixel as the committed build's, in an unpaced run; so are five of
 RPCS3's.
 
+### A heavy level: the game's own update (2026-12-05)
+
+Veldin's opening is light. Kerwan's start, on the console, ran at 18 to 20 ticks, about 10 pictures
+and 36 to 39 updates a second: some 63% of the game's speed. A capture there put the game's own
+update at 36 ms a tick (two updates), 20 ms of it the mobys' updates, against 20 ms for the render
+thread and 11 ms for the scene's read: in a heavy level the limit is the game's code, not the
+renderer.
+
+A timer around each moby's update, by class, found two functions with 85% of the mobys' time, and
+both costs were the port's own:
+
+| What | Where | Before | After |
+|---|---|---|---|
+| Kerwan's air traffic, some 242 ships | each update passes `rac1/host/wide_view.c`, which asked the window for its size (an SDL call, about 20 microseconds on the console) | 6.3 ms an update | about 1.9 ms |
+| Kerwan's path enemies (class 574), five of them | each probes the ground: a collision query (`rac1/host/collision.c`), whose every float operation ran through the EE's arithmetic in software (`openrac/ps2float.h`) | 0.56 ms each | 0.20 ms each |
+
+- **The window's size** is asked once a frame (`frontend::picture_wider`).
+- **The collision kernels** compute in the host's floats on the PS3 (`RAC_COLL_HOST_FLOATS`),
+  rounded toward zero as the rest of the game's arithmetic there is. A software operation passes
+  its floats through integer registers and the stack, the processor's fifty-cycle stall each time,
+  and a query has thousands. What differs from the console is the adder's cut of the smaller
+  operand (a last place of a sum) and a number past the largest float. Other builds keep the
+  units' arithmetic.
+
+The same recorded Kerwan run (`OPENRAC_REPLAY`), before and after: 18 to 19.5 ticks, about 10
+pictures and 36 to 39 updates a second; then 26 to 27 ticks, 14 to 17 pictures and 52 to 55 updates
+(about 90% of the game's speed). The hero ends where he was recorded, to the bit.
+
+How the two were found, for the next level that is slow: a timer by moby class in the update loop
+(`rac1/host/crash_state.c`, `func_00213C78`); then one generated overlay file compiled with
+`-finstrument-functions` (its `FLAGS` in the build tree's `build.ninja`) and two
+`__cyg_profile_func_*` hooks that add up each function's time. Look at the port's own wrappers on
+the game's hot paths (`libraries.tsv`'s `wrap`, `hook` and `host` rows) before the translated C.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

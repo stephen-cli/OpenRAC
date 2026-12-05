@@ -110,7 +110,39 @@ static inline float fbits(uint32_t u) {
 /* The units' add, subtract and multiply: openrac/ps2float.h's (the model of assets/ps2_float.h):
  * the adder cuts the smaller operand to one bit below the larger one's last place (25 or more
  * places below, it is dropped whole) and every result is cut to 24 bits; an exponent of 0 is zero,
- * one of 255 an ordinary number, an overflow saturates. */
+ * one of 255 an ordinary number, an overflow saturates.
+ *
+ * On the PS3 they are the host's own (RAC_COLL_HOST_FLOATS), rounded toward zero as the rest of
+ * the game's arithmetic there is (ee.h): the units' in software took a query half a millisecond,
+ * a float passing through an integer register and the stack at every operation, and Kerwan's
+ * enemies and the hero ask for several a tick. What differs is the adder's cut of the smaller
+ * operand, a last place of a sum, and a number past the largest float. */
+#if defined(__lv2ppu__)
+#define RAC_COLL_HOST_FLOATS 1
+#endif
+
+#if defined(RAC_COLL_HOST_FLOATS)
+static inline float fadd(float a, float b) {
+    return a + b;
+}
+
+static inline float fsub(float a, float b) {
+    return a - b;
+}
+
+static inline float fmul(float a, float b) {
+    return a * b;
+}
+
+/* The sign, a zero's too: only a zero's is read from its bits. */
+static inline int neg(float f) {
+    return f < 0.0f || (f == 0.0f && (fb(f) >> 31) != 0);
+}
+
+static inline int gtz(float f) {
+    return f > 0.0f;
+}
+#else
 static inline float fadd(float a, float b) {
     return openrac_ps2_add(a, b);
 }
@@ -132,6 +164,7 @@ static inline int neg(float f) {
 static inline int gtz(float f) {
     return (int32_t)fb(f) > 0;
 }
+#endif
 
 /* vmini / vmax compare sign and magnitude. */
 static inline int32_t fkey(float f) {
@@ -139,6 +172,19 @@ static inline int32_t fkey(float f) {
     return (u >> 31) ? -(int32_t)(u & 0x7FFFFFFFu) : (int32_t)u;
 }
 
+#if defined(RAC_COLL_HOST_FLOATS)
+static inline float fmin2(float a, float b) {
+    return b < a ? b : a;
+}
+
+static inline float fmax2(float a, float b) {
+    return b > a ? b : a;
+}
+
+static inline float fdiv(float a, float b) {
+    return openrac_fdiv(a, b);
+}
+#else
 static inline float fmin2(float a, float b) {
     return fkey(b) < fkey(a) ? b : a;
 }
@@ -151,6 +197,7 @@ static inline float fmax2(float a, float b) {
 static inline float fdiv(float a, float b) {
     return openrac_ps2_div(a, b);
 }
+#endif
 
 /* vsqrt: the root of the magnitude, truncated (host/hand.c's, as the hand-written vector
  * routines'). */
