@@ -767,6 +767,15 @@ float picture_wider() {
     if (!g || !g->window) {
         return 1.0f;
     }
+    // The window is asked once a frame. The game asks at every test of a view fix, Kerwan's air
+    // traffic alone some 240 times an update, and the window's answer is a slow one on a console
+    // (measured on the PS3: the traffic's updates cost 6 ms an update with it).
+    static std::uint64_t asked_at = ~std::uint64_t{0};
+    static float wider = 1.0f;
+    if (asked_at == g->index) {
+        return wider;
+    }
+    asked_at = g->index;
     int window_width = 0;
     int window_height = 0;
     g->window->drawable_size(window_width, window_height);
@@ -774,11 +783,13 @@ float picture_wider() {
     const Box box = frame_box(window_width, window_height, aspect);
     // As render() widens the frame's horizontal tangent: 1 / picture_scale.
     if (aspect <= kTvAspect || box.width <= 0 || box.height <= 0) {
-        return 1.0f;
+        wider = 1.0f;
+    } else {
+        wider = std::max(
+            1.0f, static_cast<float>(box.width) / (kTvAspect * static_cast<float>(box.height))
+        );
     }
-    return std::max(
-        1.0f, static_cast<float>(box.width) / (kTvAspect * static_cast<float>(box.height))
-    );
+    return wider;
 }
 
 void sky_sprite(const std::uint8_t* record, std::uint64_t tex0) {
