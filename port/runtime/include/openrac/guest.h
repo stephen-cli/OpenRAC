@@ -659,11 +659,35 @@ extern OPENRAC_GUEST_GLOBAL gaddr openrac_relocate_low, openrac_relocate_high;
 uint32_t openrac_guest_restore_executable(gaddr low, gaddr high);
 gaddr openrac_relocate_data(gaddr address);
 gaddr openrac_relocate_code(gaddr address);
+/* The overlay source's answer (openrac_guest_set_overlay_source) has changed: a game that says so
+ * at every change has openrac_relocate_data's answers kept in openrac_relocate_known, and they
+ * are dropped here. */
+void openrac_guest_overlay_changed(void);
+
+/* The PS3 keeps the answers of openrac_relocate_data where the translated code can look itself:
+ * a Kerwan update asks some 19,000 times, each a call that asks the game for its overlay and
+ * looks in the thread's table. An entry is the address in its high half and the answer in its low
+ * half, one word that is read and written whole; 0 is no entry. */
+#if defined(__lv2ppu__)
+#define OPENRAC_RELOCATE_KNOWN_BITS 12
+extern OPENRAC_GUEST_GLOBAL uint64_t openrac_relocate_known[1u << OPENRAC_RELOCATE_KNOWN_BITS];
+
+static inline uint32_t openrac_relocate_known_slot(gaddr a) {
+    return (uint32_t)(a * 0x9E3779B1u) >> (32 - OPENRAC_RELOCATE_KNOWN_BITS);
+}
+#endif
 
 static inline gaddr OPENRAC_DATA(gaddr a) {
-    return a - openrac_relocate_low < openrac_relocate_high - openrac_relocate_low
-               ? openrac_relocate_data(a)
-               : a;
+    if (a - openrac_relocate_low < openrac_relocate_high - openrac_relocate_low) {
+#if defined(__lv2ppu__)
+        const uint64_t known = openrac_relocate_known[openrac_relocate_known_slot(a)];
+        if ((gaddr)(known >> 32) == a) {
+            return (gaddr)known;
+        }
+#endif
+        return openrac_relocate_data(a);
+    }
+    return a;
 }
 
 static inline gaddr OPENRAC_CODE(gaddr a) {

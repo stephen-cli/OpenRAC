@@ -68,9 +68,41 @@ using openrac::log::warn;
 // programs. Registering more of those forgets every thread's answers.
 std::atomic<unsigned> g_answer_generation{0};
 
+#if defined(__lv2ppu__)
+// openrac_relocate_known (guest.h): filled once the game says when its overlay changes
+// (openrac_guest_overlay_changed), under this lock and only with an answer worked out since the
+// answers were last forgotten.
+std::mutex g_known_lock;
+std::atomic<bool> g_known_kept{false};
+
+void forget_known() {
+    const std::scoped_lock hold(g_known_lock);
+    g_answer_generation.fetch_add(1, std::memory_order_relaxed);
+    for (std::uint64_t& entry : openrac_relocate_known) {
+        entry = 0;
+    }
+}
+
+// Keeps openrac_relocate_data's answer for `address`, worked out in `generation`.
+void keep_known(gaddr address, gaddr answer, unsigned generation) {
+    if (!g_known_kept.load(std::memory_order_relaxed)) {
+        return;
+    }
+    const std::scoped_lock hold(g_known_lock);
+    if (generation == g_answer_generation.load(std::memory_order_relaxed)) {
+        openrac_relocate_known[openrac_relocate_known_slot(address)] =
+            std::uint64_t{address} << 32 | answer;
+    }
+}
+
+void forget_answers() {
+    forget_known();
+}
+#else
 void forget_answers() {
     g_answer_generation.fetch_add(1, std::memory_order_relaxed);
 }
+#endif
 
 template <typename... Parts>
 class AnswerCache {
@@ -1770,6 +1802,9 @@ gaddr relocate_data_slow(gaddr address, int overlay) {
 extern "C" {
 
 gaddr openrac_relocate_low = 0, openrac_relocate_high = 0;
+#if defined(__lv2ppu__)
+uint64_t openrac_relocate_known[1u << OPENRAC_RELOCATE_KNOWN_BITS] = {};
+#endif
 
 void openrac_guest_set_relocation(gaddr low, gaddr high, gaddr gp, const uint8_t* exe_code,
                                   gaddr exe_base, uint32_t exe_size) {
@@ -1781,7 +1816,27 @@ void openrac_guest_set_relocation(gaddr low, gaddr high, gaddr gp, const uint8_t
     g_exe_base = exe_base;
 }
 
+void openrac_guest_overlay_changed(void) {
+#if defined(__lv2ppu__)
+    forget_known();
+    g_known_kept.store(true, std::memory_order_relaxed);
+#endif
+}
+
+static gaddr relocate_data(gaddr address);
+
 gaddr openrac_relocate_data(gaddr address) {
+#if defined(__lv2ppu__)
+    const unsigned generation = g_answer_generation.load(std::memory_order_relaxed);
+    const gaddr answer = relocate_data(address);
+    keep_known(address, answer, generation);
+    return answer;
+#else
+    return relocate_data(address);
+#endif
+}
+
+static gaddr relocate_data(gaddr address) {
     const int overlay = current_overlay();
     if (overlay == OPENRAC_OVERLAY_EXE) {
         return address;

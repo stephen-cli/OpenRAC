@@ -1200,6 +1200,23 @@ How the two were found, for the next level that is slow: a timer by moby class i
 `__cyg_profile_func_*` hooks that add up each function's time. Look at the port's own wrappers on
 the game's hot paths (`libraries.tsv`'s `wrap`, `hook` and `host` rows) before the translated C.
 
+A profile of the whole game on that benchmark (every object of the game's library compiled with
+`-finstrument-functions`, hooks whose clock stops while a hook or a callee runs, so a function is
+charged its own time alone) found the update spread thin, no function above an eighth of it. A
+profile whose hooks add each function's time with its callees' overstates code made of many small
+calls: it put collision at 58% of the update, and a timer around a query gave 0.04 ms each, some
+1.3 ms of an 11.3 ms update. What the own-time profile led to, on the benchmark (the first 5.5
+minutes of a recorded Kerwan run, 25.4 ticks and 49.7 updates a second before):
+
+| What | Before | Ticks a second after |
+|---|---|---|
+| The pose matrices the game asks for (`openrac_game_moby_chain`), some 14 an update: in the host's floats as the drawn palettes are | 0.1 ms each | 26.5 |
+| The liquid grid's animated texture (`rac1-pal/host/liquid_texture.c`): the palette's products tabled, the texels crossing game memory a run at a time, the conversions read back only after a run | 1.5 ms a tick | 27.1 |
+| An executable global's address in a level (`OPENRAC_DATA`), some 19,000 an update: the answers kept where the translated code looks itself (`openrac_relocate_known`) | a call each | 27.4 |
+
+The texture's sums stay scalar: the compiler made vector instructions of them, the vector unit
+rounds to nearest whatever the mode, and one texel byte in ten came out a step off the game's C.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.
