@@ -16,8 +16,12 @@
 //   c 30 ffff 128 128 128 0              the same, 30 frames after control
 //   p 45 12.50 80.25 31.00               at 45 frames after control the hero was at x y z
 //
+//   s 40 fff7 128 128 128 128            the same, 40 window frames into a stretch without updates
+//
 // A frame after control is one update of the game (openrac_game_updates) where the game counts
-// them: a late tick runs two, and the pad of a run falls on the same updates at any speed.
+// them: a late tick runs two, and the pad of a run falls on the same updates at any speed. While
+// the game runs no update (the pause menu) the pad is kept by the window's frames since the last
+// one, after every line before it.
 
 #include <algorithm>
 #include <cmath>
@@ -54,6 +58,7 @@ struct PadState {
 // A pad held from a frame on.
 struct Held {
     bool from_control = false;
+    bool stalled = false;  // `frame` counts the window's frames of a stretch without updates
     std::int64_t frame = 0;
     PadState pad;
 };
@@ -77,6 +82,23 @@ std::int64_t frames_of_run() {
         at_control = updates;
     }
     return updates - at_control;
+}
+
+// The window's frames since the run's frame last changed: 0 while the game updates every tick,
+// counting up through a pause. Asked once or more a window frame.
+std::int64_t frames_stalled(std::int64_t since) {
+    static std::int64_t last_since = -1;
+    static std::uint64_t last_index = 0;
+    static std::int64_t stalled = 0;
+    if (since != last_since) {
+        last_since = since;
+        last_index = g->index;
+        stalled = 0;
+    } else if (g->index != last_index) {
+        last_index = g->index;
+        ++stalled;
+    }
+    return stalled;
 }
 
 // Every this many frames a recording notes where the hero is.
@@ -105,12 +127,13 @@ void read_play(const std::string& path, std::vector<Held>* pad, std::vector<Poin
         std::string kind;
         row >> kind;
 
-        if ((kind == "f" || kind == "c") && pad != nullptr) {
+        if ((kind == "f" || kind == "c" || kind == "s") && pad != nullptr) {
             Held held;
             std::string buttons;
             unsigned a[4]{};
             row >> held.frame >> buttons >> a[0] >> a[1] >> a[2] >> a[3];
             held.from_control = kind == "c";
+            held.stalled = kind == "s";
             held.pad.buttons =
                 static_cast<std::uint16_t>(std::strtoul(buttons.c_str(), nullptr, 16));
 
@@ -159,9 +182,12 @@ void record(const PadState& now) {
         }
     }
 
-    // Once a frame: before control the window's, after it the run's.
+    // Once a frame: before control the window's, after it the run's, and the window's again
+    // through a stretch without updates.
     const std::int64_t since = frames_of_run();
-    if (file == nullptr || (since >= 0 ? written_frame == since : written_index == g->index)) {
+    const std::int64_t stalled = since >= 0 ? frames_stalled(since) : 0;
+    if (file == nullptr
+        || (since >= 0 && stalled == 0 ? written_frame == since : written_index == g->index)) {
         return;
     }
 
@@ -180,8 +206,8 @@ void record(const PadState& now) {
             file,
             std::format(
                 "{} {} {:04x} {} {} {} {}\n",
-                since >= 0 ? 'c' : 'f',
-                since >= 0 ? since : static_cast<std::int64_t>(g->index),
+                since < 0 ? 'f' : stalled > 0 ? 's' : 'c',
+                since < 0 ? static_cast<std::int64_t>(g->index) : stalled > 0 ? stalled : since,
                 static_cast<unsigned>(now.buttons),
                 static_cast<unsigned>(now.analog[0]),
                 static_cast<unsigned>(now.analog[1]),
@@ -194,7 +220,7 @@ void record(const PadState& now) {
     float p[3]{}, r[3]{};
     std::int32_t state = 0;
 
-    if (since >= 0 && since % kPointEvery == 0 && openrac_game_hero != nullptr
+    if (since >= 0 && stalled == 0 && since % kPointEvery == 0 && openrac_game_hero != nullptr
         && openrac_game_hero(p, r, &state) != 0) {
         write_line(file, std::format("p {} {:.2f} {:.2f} {:.2f}\n", since, p[0], p[1], p[2]));
     }
@@ -246,10 +272,13 @@ bool replay(PadState* pad) {
         }
     }
 
+    const std::int64_t stalled = since >= 0 ? frames_stalled(since) : 0;
+
     while (next < held.size()) {
         const Held& h = held[next];
-        const bool due =
-            h.from_control ? since >= h.frame : static_cast<std::int64_t>(g->index) >= h.frame;
+        const bool due = h.stalled        ? since >= 0 && stalled >= h.frame
+                         : h.from_control ? since >= h.frame
+                                          : static_cast<std::int64_t>(g->index) >= h.frame;
 
         if (!due) {
             break;
