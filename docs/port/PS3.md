@@ -1004,13 +1004,14 @@ the game's tick):
 - **Palettes.** A moby's joint palette was evaluated as the PS2 does it,
   in integers, some 240 operations a joint
   ([moby_animation.cpp](../../port/assets/geometry/moby_animation.cpp)).
-  The console evaluates a palette that is only drawn in its own floats
+  The console evaluates a pose in its own floats
   (`evaluate_keys_host`,
   [moby_animation_host.cpp](../../port/assets/geometry/moby_animation_host.cpp)):
   the same steps, and a skeleton whose joint comes before its parent is
-  left to the PS2's evaluator. The pose matrices the game asks for
-  during its update (`openrac_game_moby_chain`) stay the PS2's, about
-  1.5 ms a tick. `geometry_moby_animation` holds the two against each
+  left to the PS2's evaluator. That holds for the palette that is drawn
+  and for the pose matrices the game asks for during its update
+  (`openrac_game_moby_chain`: some 14 an update on Kerwan, 0.1 ms each
+  in integers). `geometry_moby_animation` holds the two against each
   other over random skeletons, keys, layers and modifiers: 0 of 2,941
   poses apart by more than 5 parts in 100,000 of a row, 59 declined; one
   term 0.1% out gives 2,913 apart and fails. A class's bind matrices and

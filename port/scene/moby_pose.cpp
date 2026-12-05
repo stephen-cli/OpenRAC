@@ -94,11 +94,11 @@ std::optional<rac1::MobyFrame> key_at(
     }
 }
 
-// Whether a palette is evaluated in the host's floats (evaluate_keys_host).
+// Whether a pose is evaluated in the host's floats (evaluate_keys_host).
 #if defined(__lv2ppu__)
-constexpr bool kHostPalettes = true;
+constexpr bool kHostFloats = true;
 #else
-constexpr bool kHostPalettes = false;
+constexpr bool kHostFloats = false;
 #endif
 
 // Where a moby's animation fields start (set_moby_anim_fields).
@@ -370,9 +370,10 @@ std::vector<rac1::JointMatrix> evaluate_moby(
             mods.insert(mods.end(), g_extra_mods.begin(), g_extra_mods.end());
         }
     }
-    // A palette is only drawn: where the PS2's arithmetic in integers is dear (the PS3), it is
-    // worked out in the host's floats. The pose matrices (bind false) go back to the game.
-    if (bind && kHostPalettes) {
+    // Where the PS2's arithmetic in integers is dear (the PS3), a pose is worked out in the host's
+    // floats: the palette that is drawn and the pose matrices the game reads (bind false, some 14
+    // a Kerwan update at 0.1 ms each in integers), a last place apart from the console's.
+    if (kHostFloats) {
         auto on_host =
             rac1::evaluate_keys_host(anim, &*a, b ? &*b : nullptr, t, plain, mods, layers);
         if (on_host) {
