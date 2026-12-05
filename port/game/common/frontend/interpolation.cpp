@@ -581,6 +581,7 @@ bool finish_render() try {
             crash::Breadcrumbs::Snapshot trail;
             const std::size_t count = crash::breadcrumbs().snapshot(trail);
             log::error("render thread: no answer for five seconds; the last steps of both threads:");
+            g->window->report_stall();
             for (std::size_t index = count > 24 ? count - 24 : 0; index < count; ++index) {
                 const auto& step = trail[index];
                 log::error(

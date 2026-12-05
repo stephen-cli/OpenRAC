@@ -1097,6 +1097,14 @@ void Window::submit() {
 #endif
 }
 
+void Window::report_stall() {
+#if defined(OPENRAC_RSX)
+    if (m_rsx) {
+        rsxgl::report_queue();
+    }
+#endif
+}
+
 void Window::drawable_size(int& width, int& height) const {
     if (!SDL_GetWindowSizeInPixels(m_window, &width, &height)) {
         width = 0;

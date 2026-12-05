@@ -45,5 +45,8 @@ void present();
 // Hands the RSX the commands written so far, without waiting for it: it draws while the program
 // goes on.
 void flush();
+// Says in the log where the RSX is in its commands and what they are there: for a program whose
+// RSX has stopped reading them. Reads memory alone; from any thread.
+void report_queue();
 
 }  // namespace openrac::rsxgl

@@ -27,24 +27,60 @@ State g;
 
 namespace {
 
+// A frame's commands end with its count written to this label.
+constexpr u32 kFrameLabel = 254;
+
 // A wait's sleep. Five seconds of them are said once: a queue the RSX has stopped reading is
 // otherwise a program that hangs in silence.
 void wait_a_little(const char* what, u32& waited) {
     constexpr u32 kSleep = 100;  // microseconds
     usleep(kSleep);
     if (++waited == 5'000'000 / kSleep) {
-        const gcmControlRegister* queue = gcmGetControlRegister();
-        log::error(
-            "rsxgl: {} for five seconds (the RSX reads its commands at {:#x}, they are written to "
-            "{:#x})",
-            what,
-            static_cast<u32>(queue->get),
-            static_cast<u32>(queue->put)
-        );
+        log::error("rsxgl: {} for five seconds", what);
+        report_queue();
+    }
+}
+
+// The words of commands around an offset the RSX reads at.
+void report_words(const char* what, u32 offset) {
+    void* address = nullptr;
+    if (gcmIoOffsetToAddress(offset & ~3u, &address) != 0 || address == nullptr) {
+        log::error("rsxgl:   {} {:#x}: not memory the RSX reads commands from", what, offset);
+        return;
+    }
+    const u32* words = static_cast<const u32*>(address);
+    for (int row = -80; row < 16; row += 8) {
+        std::string line;
+        for (int i = row; i < row + 8; ++i) {
+            line += std::format("{}{:08x}", i == 0 ? " [" : " ", words[i]);
+            line += i == 0 ? "]" : "";
+        }
+        log::error("rsxgl:   {} {:#x}:{}", what, offset + static_cast<u32>(row * 4), line);
     }
 }
 
 }  // namespace
+
+void report_queue() {
+    if (!g.open) {
+        return;
+    }
+    const gcmControlRegister* queue = gcmGetControlRegister();
+    const u32 get = queue->get;
+    log::error(
+        "rsxgl: the RSX reads its commands at {:#x}, they are handed over to {:#x} and written to "
+        "{:#x}; frame {}, the RSX has drawn {}",
+        get,
+        static_cast<u32>(queue->put),
+        static_cast<u32>(
+            reinterpret_cast<std::uintptr_t>(static_cast<u32*>(g.context->current))
+            - reinterpret_cast<std::uintptr_t>(static_cast<u32*>(g.context->begin))
+        ),
+        g.frame,
+        static_cast<u32>(*static_cast<vu32*>(gcmGetLabelAddress(kFrameLabel)))
+    );
+    report_words("at", get);
+}
 
 // The label is written at the end of the command buffer: when it reads back, the RSX has run
 // everything before it, and memory GL gave up since the last wait is no longer read.
@@ -61,9 +97,6 @@ void wait_idle() {
     ++g.sync;
     g.ticks_waits += __builtin_ppc_get_timebase() - began;
 }
-
-// A frame's commands end with its count written to this label.
-constexpr u32 kFrameLabel = 254;
 
 bool frame_done(u32 frame) {
     return frame <= *static_cast<vu32*>(gcmGetLabelAddress(kFrameLabel));

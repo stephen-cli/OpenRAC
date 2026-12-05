@@ -235,6 +235,9 @@ public:
     // Hands the graphics card what has been drawn so far, without waiting for it: on the RSX,
     // whose commands otherwise stay with the program until the swap. Nothing elsewhere.
     void submit();
+    // Says in the log where the graphics card is in what it was handed, on the RSX: for a render
+    // that has stopped. Nothing elsewhere.
+    void report_stall();
 
     // The size to render at, in pixels (larger than the window's size on a
     // high-density display).
