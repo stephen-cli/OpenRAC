@@ -3,7 +3,8 @@
 //
 // A run's pad and path in a file (docs/port/DEBUGGING.md, Going anywhere). OPENRAC_RECORD writes
 // one; OPENRAC_REPLAY plays its pad back, the same buttons at the same frames, which repeats the
-// run where the run is deterministic (OPENRAC_AUDIO_TICKED); OPENRAC_WALK walks through its points
+// run where the run is deterministic (OPENRAC_AUDIO_TICKED), and says how far the hero is from
+// the recorded path; OPENRAC_WALK walks through its points
 // instead, steering the left stick at the next one, so it gets there however the level's timing
 // differs, and a path recorded on one build still walks on the next.
 //
@@ -14,6 +15,9 @@
 //                                        low), right x y, left x y
 //   c 30 ffff 128 128 128 0              the same, 30 frames after control
 //   p 45 12.50 80.25 31.00               at 45 frames after control the hero was at x y z
+//
+// A frame after control is one update of the game (openrac_game_updates) where the game counts
+// them: a late tick runs two, and the pad of a run falls on the same updates at any speed.
 
 #include <algorithm>
 #include <cmath>
@@ -54,10 +58,26 @@ struct Held {
     PadState pad;
 };
 
-// A point of a walk.
+// A point of a walk, and the frame after control it was recorded at.
 struct Point {
     float x, y, z;
+    std::int64_t frame = 0;
 };
+
+// The frames after control a run is kept by: the game's updates where it counts them, the
+// window's frames where it does not. -1 before control.
+std::int64_t frames_of_run() {
+    static std::int64_t at_control = -1;
+    const std::int64_t since = since_control();
+    const auto updates = static_cast<std::int64_t>(openrac_game_updates());
+    if (since < 0 || updates == 0) {
+        return since;
+    }
+    if (at_control < 0) {
+        at_control = updates;
+    }
+    return updates - at_control;
+}
 
 // Every this many frames a recording notes where the hero is.
 constexpr std::int64_t kPointEvery = 15;
@@ -103,6 +123,7 @@ void read_play(const std::string& path, std::vector<Held>* pad, std::vector<Poin
             std::int64_t frame = 0;
             Point p{};
             row >> frame >> p.x >> p.y >> p.z;
+            p.frame = frame;
             points->push_back(p);
         }
     }
@@ -121,7 +142,8 @@ void record(const PadState& now) {
     static const std::optional<std::string> path = env_string(env::Var::Record);
     static std::FILE* file = nullptr;
     static PadState last;
-    static std::uint64_t written_frame = ~std::uint64_t{0};
+    static std::int64_t written_frame = -1;
+    static std::uint64_t written_index = ~std::uint64_t{0};
     static bool first = true;
 
     if (!path) {
@@ -137,19 +159,20 @@ void record(const PadState& now) {
         }
     }
 
-    if (file == nullptr || written_frame == g->index) {
+    // Once a frame: before control the window's, after it the run's.
+    const std::int64_t since = frames_of_run();
+    if (file == nullptr || (since >= 0 ? written_frame == since : written_index == g->index)) {
         return;
     }
 
-    written_frame = g->index;
+    written_frame = since;
+    written_index = g->index;
     static bool header = false;
 
     if (!header && g_route.level >= 0) {
         header = true;
         write_line(file, std::format("openrac-play 1 {} {}\n", openrac_game.id, g_route.level));
     }
-
-    const std::int64_t since = since_control();
 
     if (!(now == last)) {
         last = now;
@@ -184,6 +207,9 @@ bool replay(PadState* pad) {
     static const std::optional<std::string> path = env_string(env::Var::Replay);
     static std::vector<Held> held;
     static std::size_t next = 0;
+    static std::vector<Point> points;
+    static std::size_t next_point = 0;
+    static float apart_said = 1.0f;
     static PadState now;
     static bool read = false;
 
@@ -193,10 +219,32 @@ bool replay(PadState* pad) {
 
     if (!read) {
         read = true;
-        read_play(*path, &held, nullptr);
+        read_play(*path, &held, &points);
     }
 
-    const std::int64_t since = since_control();
+    const std::int64_t since = frames_of_run();
+
+    // How far the hero is from where the recording had him at this frame: said each time it
+    // doubles, from a game unit on. A run that left its path measures another scene.
+    while (next_point < points.size() && points[next_point].frame < since) {
+        ++next_point;
+    }
+    float p[3]{}, r[3]{};
+    std::int32_t state = 0;
+    if (next_point < points.size() && points[next_point].frame == since
+        && openrac_game_hero != nullptr && openrac_game_hero(p, r, &state) != 0) {
+        const Point& was = points[next_point++];
+        const float apart = std::sqrt(
+            (p[0] - was.x) * (p[0] - was.x) + (p[1] - was.y) * (p[1] - was.y)
+            + (p[2] - was.z) * (p[2] - was.z)
+        );
+        if (apart > apart_said) {
+            log::warn("replay: the hero is {:.1f} from the recorded path at frame {}", apart, since);
+            while (apart_said < apart) {
+                apart_said *= 2.0f;
+            }
+        }
+    }
 
     while (next < held.size()) {
         const Held& h = held[next];

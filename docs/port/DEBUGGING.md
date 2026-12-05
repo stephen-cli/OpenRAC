@@ -240,7 +240,9 @@ OPENRAC_TELEPORT=30:120:85:40 OPENRAC_SKIP_SCENES=1 OPENRAC_STATE_DUMP=state.jso
   how far a walk came, as JSON, every 600 frames and at the end.
 - **A path**: `OPENRAC_RECORD=FILE` writes the pad's changes and the hero's path (every 15 frames).
   `OPENRAC_REPLAY=FILE` plays the same pad at the same frames, which repeats where the run repeats
-  (`OPENRAC_AUDIO_TICKED`). `OPENRAC_WALK=FILE` walks through the file's points instead, steering
+  (`OPENRAC_AUDIO_TICKED`), and warns when the hero leaves the recorded path. A frame after control
+  is one update of the game where the game counts them (Ratchet & Clank PAL): a late tick runs two,
+  and a run's pad falls on the same updates at any speed. `OPENRAC_WALK=FILE` walks through the file's points instead, steering
   at each in turn, jumping when he stops getting nearer and giving a point up after 300 frames, so
   a path survives a change of timing. The file's format is at the top of
   [record.cpp](../../port/game/common/frontend/record.cpp); a walk needs only its `p` lines.
@@ -419,7 +421,7 @@ These variables are read by `openrac-<game>` at run time. Unless said otherwise,
 | `OPENRAC_STUCK` | `SECONDS[:FRAMES]` | Ends the run with a crash report when no vertical blank comes for `SECONDS`, or when `FRAMES` window frames pass with no control and no new level (exit code 4 for the first). | `port/game/common/program/tools.cpp` |
 | `OPENRAC_SOFT_FAULTS` | `1` | An access to game memory that is not mapped opens the page for the tick instead of ending the program, and `OPENRAC_REACH`'s file counts it by page and function. POSIX. | `port/runtime/crash.cpp` |
 | `OPENRAC_RECORD` | `FILE` | Writes the run's pad and the hero's path ([record.cpp](../../port/game/common/frontend/record.cpp)). | `port/game/common/frontend/record.cpp` |
-| `OPENRAC_REPLAY` | `FILE` | Plays the pad of a file `OPENRAC_RECORD` wrote, at the same frames. | `port/game/common/frontend/record.cpp` |
+| `OPENRAC_REPLAY` | `FILE` | Plays the pad of a file `OPENRAC_RECORD` wrote, at the same frames, and warns when the hero leaves the recorded path. | `port/game/common/frontend/record.cpp` |
 | `OPENRAC_CLOCK` | `YYYY-MM-DD hh:mm:ss` | The time the game's clock (`sceCdReadClock`) reads, in place of the host's. Runs with `OPENRAC_RECORD` or `OPENRAC_REPLAY` read 2000-01-01 00:00:00 unless this is set, so two runs of the same pad hold the same memory (rac2 stamps `g_saveClock`, 0x1A7360, at each level load). | `port/game/common/lib/cdvd.c` |
 | `OPENRAC_WALK` | `FILE` | The hero walks through the `p` points of such a file, steering the left stick. | `port/game/common/frontend/record.cpp` |
 | `OPENRAC_HIDDEN` | any (set) | With `--window`: the window is made and drawn as always but never shown, so scripted runs open nothing on the screen and several can run at once. Screenshots still work. Without `--window` the game has no pad, terrain collision or disc movies, so it cannot be played by script. | `port/game/common/frontend.cpp` |

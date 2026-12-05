@@ -39,9 +39,20 @@ static int in_level(void) {
 }
 
 static int give_inventory(const char* what) {
+    if (strncmp(what, "bolts:", 6) == 0) {
+        if (!in_level()) {
+            return -1;
+        }
+        GREF(int, RAC1_ADDR(0x0015EE98u)) = atoi(what + 6); /* gBolts */
+        return 1;
+    }
     const int weapons = strcmp(what, "weapons") == 0 || strcmp(what, "all") == 0;
     const int gadgets = strcmp(what, "gadgets") == 0 || strcmp(what, "all") == 0;
-    if ((!weapons && !gadgets) || !in_level() || GREF(int, LEVEL_MODE) != 0) {
+    /* One item by its number (0x0a the Bomb Glove). */
+    char* end = NULL;
+    const long one = weapons || gadgets ? 0 : strtol(what, &end, 0);
+    const int item = end != NULL && end != what && *end == 0 && one >= 2 && one <= 0x23;
+    if ((!weapons && !gadgets && !item) || !in_level() || GREF(int, LEVEL_MODE) != 0) {
         return -1;
     }
 
@@ -49,6 +60,13 @@ static int give_inventory(const char* what) {
     const GiveItem give = GFN(GiveItem, OPENRAC_LCODE(0, RAC1_LADDR(00, 0x002618D8u)));
     if (give == NULL) {
         return -1;
+    }
+    if (item) {
+        if (GREF(uint8_t, RAC1_ADDR(0x0013D5C8u) + (unsigned)one)) {
+            return 0;
+        }
+        give((int)one, 0);
+        return 1;
     }
     // Item IDs are shared by the RAC1 discs. Wrench and Clank are starting equipment.
     static const uint8_t weapon_ids[] =
