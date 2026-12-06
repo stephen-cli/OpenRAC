@@ -476,6 +476,7 @@ add_library(openrac_scene STATIC
   scene/hero_shadow.cpp
   scene/level.cpp
   scene/texture_bake.cpp
+  scene/level_bake.cpp
   scene/chrome_geometry.cpp
   scene/tie_relight.cpp
   scene/material_overrides.cpp

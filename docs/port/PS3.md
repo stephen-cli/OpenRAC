@@ -1262,6 +1262,25 @@ for the next to make again. The file is written in place and is whole once its f
 under another name and renamed by the read's thread, the game's thread stopped at its next file
 read, twice of twice on the console and not in RPCS3.
 
+The read itself is baked the same way (`scene/level_bake.h`): the first load writes what
+`load_level` made of the level's files to `level.baked` (the vertices and indices, the models,
+the materials, the images' sizes and their entries in `textures.baked`, the instances, the lights
+and the visibility grid: 29 MB for Kerwan), and later loads read it back in place of the glTF and
+JSON. Only the material overrides are worked out again, 1.6 s. It holds its records as they lie
+in memory, with their sizes and a signature of what it was made from (the manifest's version, the
+sizes of the manifest, the placements, the grid and `textures.baked`) in its header; a file of
+another signature, or cut short, is made again, and a level with a mod's files, a texture pack or
+another game's relighting data is read from its files as before. Kerwan's read on the other
+thread is 4.9 s, from 10.7, and 54 MB of main memory are left in the level, from 31: the JSON
+trees and the parsers' buffers no longer break the heap up. RPCS3's pictures are the same pixel
+for pixel, read from the files and from the bake.
+
+| Kerwan, the console | Before | Now |
+|---|---|---|
+| The picture stopped after the loading screen | 18 s | 1.0 s |
+| The level's read | 12 s on the game's thread | 4.9 s on another, during the flight |
+| Main memory left in the level | 33 MB | 54 MB |
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

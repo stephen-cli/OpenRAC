@@ -30,6 +30,7 @@
 #include "materials/catalog.h"
 #include "renderer/textures/pcsx2_pack.h"
 #include "renderer/textures/texture_pack.h"
+#include "scene/level_bake.h"
 #include "scene/material_overrides.h"
 
 namespace openrac::scene {
@@ -983,6 +984,34 @@ bool load_level(
     out.level = static_cast<int>(manifest["level"].number(-1));
     read_step("manifest parsed");
     reserve_geometry(manifest, out);
+    // The level's read baked by an earlier load (scene/level_bake.h), where its textures are
+    // (out.texture_bake) and nothing of a mod's or the enhanced renderer's comes into it: read
+    // back whole, in place of the files below.
+    const std::string baked_placements =
+        manifest["placements"].is_string() ? manifest["placements"].string() : "placements.json";
+    std::error_code edited_error;
+    const bool bakes = out.texture_bake != nullptr && out.overrides.empty() && mod_roots.empty()
+                       && prepare_geometry == nullptr
+                       && (edited.empty() || !fs::exists(edited, edited_error));
+    if (bakes && !out.texture_bake->making()
+        && read_level_bake(
+            dir,
+            level_bake_signature(dir, manifest["version"].string(), baked_placements),
+            out
+        )) {
+        log::info(
+            "level {}: read from level.baked ({} vertices, {} models, {} textures)",
+            out.level,
+            out.vertices.size(),
+            out.models.size(),
+            out.images.size()
+        );
+        read_step("level.baked");
+        prepare_material_overrides(out);
+        renderer::texture_pack::preload();
+        read_step("material overrides");
+        return true;
+    }
     // Optional extension: older exports remain readable and draw conservatively.
     json::Value pvs;
     std::string pvs_error;
@@ -1750,6 +1779,14 @@ bool load_level(
         }
     }
     read_step("placements, instances and the rest");
+    // The read kept for the next load, once the textures' file is whole.
+    if (bakes && level_bake_holds(out)) {
+        const std::string signature =
+            level_bake_signature(dir, manifest["version"].string(), baked_placements);
+        const bool made = !signature.empty() && write_level_bake(dir, signature, out);
+        log::info("level {}: level.baked {}", out.level, made ? "made" : "could not be written");
+        read_step("level.baked written");
+    }
     return true;
 }
 
