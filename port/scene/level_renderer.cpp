@@ -4,6 +4,7 @@
 #include "scene/level_renderer.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <iterator>
@@ -144,9 +145,24 @@ bool LevelScene::deformation_active() const {
 
 // ---- Scene upload ----
 
+// The steps of a level's upload in the log, each with its time: what a load's seconds go on.
+// `what` is the step that just ended; none starts the clock.
+static void upload_step(const char* what) {
+    static std::chrono::steady_clock::time_point last;
+    const auto now = std::chrono::steady_clock::now();
+    if (what != nullptr) {
+        log::verbose(
+            "level upload: {}: {} ms", what,
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - last).count()
+        );
+    }
+    last = now;
+}
+
 bool LevelScene::upload(
     const LevelData& level, renderer::TexturePool& textures, std::string& error
 ) {
+    upload_step(nullptr);
     // mesh.frag again with OPENRAC_SOLID, after its version line (which has to stay the first).
     // The registered lighting puts its GLSL into the mesh shader; without it the scene's own.
     const std::string mesh_vertex =
@@ -323,6 +339,7 @@ bool LevelScene::upload(
             log::warn("Rigid prepass variants unavailable: {}", rigid_error);
         }
     }
+    upload_step("shaders");
     m_models = level.models;
     m_animated_base = level.instances[static_cast<std::size_t>(Layer::Animated)];
     m_spins = level.spins;
@@ -390,6 +407,7 @@ bool LevelScene::upload(
             );
         }
     }
+    upload_step("models, scenery and shrubs copied");
     m_materials = level.materials;
     m_light_sets = level.light_sets;
     renderer::Rgba8Image white(1, 1);
@@ -439,6 +457,7 @@ bool LevelScene::upload(
             textures.release_texels(made);
         }
     }
+    upload_step("textures");
     m_variant_image = -1;
     m_variants.clear();
     if (level.variant_image >= 0
@@ -681,6 +700,7 @@ bool LevelScene::upload(
         );
     }
 
+    upload_step("vertex buffers, draws and the rest");
     return true;
 }
 

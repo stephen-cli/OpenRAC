@@ -4,6 +4,8 @@
 // Fixed storage and nonblocking slot claims, including when a fault interrupts a writer.
 #include "common/breadcrumbs.h"
 
+#include "common/log.h"
+
 #include <algorithm>
 #include <chrono>
 
@@ -107,7 +109,19 @@ void breadcrumb(
 }
 
 void level_breadcrumb(std::string_view message, int level) noexcept {
-    breadcrumbs().record(BreadcrumbThread::Main, message, level, tick(), BreadcrumbValue::Level);
+    const std::uint64_t now = tick();
+    breadcrumbs().record(BreadcrumbThread::Main, message, level, now, BreadcrumbValue::Level);
+    // The steps of a level's load in the log, each with the time since the step before it: what a
+    // load's seconds go on.
+    static std::atomic<std::uint64_t> last{0};
+    const std::uint64_t before = last.exchange(now, std::memory_order_relaxed);
+    try {
+        log::verbose(
+            "level {}: {} ({} ms after the step before)", level, message,
+            before == 0 ? 0 : (now - before) / 1000
+        );
+    } catch (...) {
+    }
 }
 
 void breadcrumb(std::string_view message) noexcept {

@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1545,6 +1546,14 @@ void pair_programs(WordReader reference, int program, const Functions& own,
     }
 }
 
+// Milliseconds since `began`, for the lines that say how long a program's pairing took.
+long long ms_since(std::chrono::steady_clock::time_point began) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now() - began
+    )
+        .count();
+}
+
 LevelMap& level_map(int overlay) {
     auto found = g_level_maps.find(overlay);
     if (found != g_level_maps.end()) {
@@ -1567,11 +1576,12 @@ LevelMap& level_map(int overlay) {
         copies[entry.fn].push_back(address);
     }
     std::map<gaddr, std::int32_t> pairs;
+    const auto began = std::chrono::steady_clock::now();
     pair_programs(exe_reader, 0, exe, std::move(copies), openrac_relocate_low, openrac_relocate_high, true,
                   map.code, pairs);
     map.data.assign(pairs.begin(), pairs.end());
-    info("level program {}: {} functions and {} global addresses relocated", overlay, map.code.size(),
-         map.data.size());
+    info("level program {}: {} functions and {} global addresses relocated in {} ms", overlay,
+         map.code.size(), map.data.size(), ms_since(began));
     return map;
 }
 
@@ -1645,6 +1655,7 @@ LevelMap& level_pair_map(int from, int loaded) {
         copies[entry.fn].push_back(address);
     }
     std::map<gaddr, std::int32_t> pairs;
+    const auto began = std::chrono::steady_clock::now();
     pair_programs(
         level_reader,
         from,
@@ -1657,8 +1668,9 @@ LevelMap& level_pair_map(int from, int loaded) {
         pairs
     );
     map.data.assign(pairs.begin(), pairs.end());
-    info("level program {} for level {}'s functions: {} functions and {} global addresses relocated",
-         loaded, from, map.code.size(), map.data.size());
+    info("level program {} for level {}'s functions: {} functions and {} global addresses relocated "
+         "in {} ms",
+         loaded, from, map.code.size(), map.data.size(), ms_since(began));
     // Which function asked first (the place a level's copy of another level's code starts running).
     for (int depth = 1; depth < 4; ++depth) {
         // Formatted as a C string: libc++ formats a whole char array, past its NUL, and

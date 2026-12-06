@@ -8,6 +8,7 @@
 #include <atomic>
 #include <bit>
 #include <cgltf.h>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -858,6 +859,20 @@ void reserve_geometry(const json::Value& manifest, LevelData& level) {
 
 }  // namespace
 
+// The steps of a level's read in the log, each with its time: what a load's seconds go on.
+// `what` is the step that just ended; none starts the clock.
+static void read_step(const char* what) {
+    static std::chrono::steady_clock::time_point last;
+    const auto now = std::chrono::steady_clock::now();
+    if (what != nullptr) {
+        log::verbose(
+            "level read: {}: {} ms", what,
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - last).count()
+        );
+    }
+    last = now;
+}
+
 bool load_level(
     const fs::path& dir,
     LevelData& out,
@@ -866,6 +881,7 @@ bool load_level(
     const std::vector<fs::path>& mod_roots,
     void (*prepare_geometry)(LevelData&)
 ) {
+    read_step(nullptr);
     const profiling::Zone trace("Load level assets");
 
     // The pack's pictures read ahead for this level and not used are freed, whatever the outcome.
@@ -915,6 +931,7 @@ bool load_level(
         return false;
     }
     out.level = static_cast<int>(manifest["level"].number(-1));
+    read_step("manifest parsed");
     reserve_geometry(manifest, out);
     // Optional extension: older exports remain readable and draw conservatively.
     json::Value pvs;
@@ -1005,6 +1022,7 @@ bool load_level(
         );
     }
 
+    read_step("visibility, lights and sky");
     // Classes: one model each.
     struct ClassModel {
         std::uint32_t model;
@@ -1089,6 +1107,7 @@ bool load_level(
         }
     }
 
+    read_step("classes' models");
     // A mod's classes.json (its assets' level_NN, MODS.md section 3) adds classes, or replaces the
     // level's of the same id, in the manifest's "classes" form; its meshes are read from the mod's
     // folder by the same path. The last mod in the list first, so the first wins.
@@ -1155,12 +1174,14 @@ bool load_level(
         emission_statics.push_back(static_cast<int>(number));
     }
 
+    read_step("mods' classes, emission and bake inputs");
     const std::string placements_file =
         manifest["placements"].is_string() ? manifest["placements"].string() : "placements.json";
     json::Value placements;
     if (!json::parse_file((dir / placements_file).string(), placements, error)) {
         return false;
     }
+    read_step("placements.json parsed");
     // A mod's placements: the lists it has stand for the level's own.
     json::Value edits;
     if (!edited.empty() && fs::exists(edited) && !json::parse_file(edited.string(), edits, error)) {
@@ -1653,6 +1674,7 @@ bool load_level(
     );
     // The pack's HUD and effect pictures, read now behind the loading screen, not while playing.
     renderer::texture_pack::preload();
+    read_step("placements, instances and the rest");
     return true;
 }
 

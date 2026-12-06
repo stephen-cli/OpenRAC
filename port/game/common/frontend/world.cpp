@@ -26,6 +26,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(__lv2ppu__)
+#include <pthread.h>
+#endif
+
 #include "common/breadcrumbs.h"
 #include "common/byte_order.h"
 #include "common/c_boundary.h"
@@ -185,6 +189,38 @@ void configure_level_shadows(State& owner, int level) {
     }
 }
 
+#if defined(__lv2ppu__)
+namespace {
+
+// A level's read on a thread of its own (preload_level), and the thread's body.
+struct AheadJob {
+    std::promise<Preload::Read> result;
+    LevelSources sources;
+};
+
+void* read_ahead(void* arg) {
+    const std::unique_ptr<AheadJob> job(static_cast<AheadJob*>(arg));
+    Preload::Read read;
+    try {
+        read.ok = scene::load_level(
+            job->sources.dir,
+            read.level,
+            read.error,
+            job->sources.edited,
+            job->sources.mod_roots,
+            job->sources.prepare_geometry
+        );
+    } catch (const std::exception& e) {
+        read.ok = false;
+        read.error = e.what();
+    }
+    job->result.set_value(std::move(read));
+    return nullptr;
+}
+
+}  // namespace
+#endif
+
 // Starts reading level `number`'s files on another thread, for when the game goes there (the
 // flight between planets, whose few seconds would otherwise be followed by the whole read, the
 // game stopped and its sound running ahead). Nothing for a level drawn or read ahead already.
@@ -197,14 +233,42 @@ void preload_level(int number) {
     }
     // A read of another level still under way is waited for here (its future ends with it).
     // Where the system gives the process a fixed share of memory (the PS3), two levels do not
-    // fit in it: the level is read when it comes, after the last one is let go.
-    if (stats::process_memory().available != 0) {
+    // fit in it: a level is read ahead only once the last one is let go, which the flight's own
+    // small world (or the title's) being the one held says. Read when it comes, Kerwan's files
+    // stopped the game for 12 seconds after its loading screen, its sound running on.
+    if (stats::process_memory().available != 0 && g->loaded < kFlightWorld) {
         return;
     }
     crash::level_breadcrumb("level preload requested", number);
+#if defined(__lv2ppu__)
+    // The read of another level still under way ends first: its thread is not joined by its
+    // future here, and two levels' files do not fit.
+    if (g_preload.read.valid()) {
+        g_preload.read.wait();
+    }
+#endif
     g_preload.level = number;
     g_preload.generation = openrac_game_mods_generation;
     log::info("reading level {} ahead", number);
+#if defined(__lv2ppu__)
+    // A thread of the C++ library's gets 64 KB of stack on the PS3, and a level's read needs more
+    // (the materials' file hash alone keeps 64 KB there): one made here, with room.
+    auto job = std::make_unique<AheadJob>();
+    job->sources = level_sources(number);
+    g_preload.read = job->result.get_future();
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, std::size_t{1} << 20);
+    pthread_t thread;
+    if (pthread_create(&thread, &attr, read_ahead, job.get()) == 0) {
+        (void)job.release();
+        pthread_detach(thread);
+    } else {
+        g_preload.read = {};
+        g_preload.level = -1;
+    }
+    pthread_attr_destroy(&attr);
+#else
     g_preload.read = std::async(std::launch::async, [sources = level_sources(number)] {
         Preload::Read read;
         read.ok = scene::load_level(
@@ -217,6 +281,7 @@ void preload_level(int number) {
         );
         return read;
     });
+#endif
     crash::level_breadcrumb("level preload queued", number);
 }
 

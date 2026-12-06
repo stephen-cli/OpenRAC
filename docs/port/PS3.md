@@ -1218,6 +1218,29 @@ minutes of a recorded Kerwan run, 25.4 ticks and 49.7 updates a second before):
 The texture's sums stay scalar: the compiler made vector instructions of them, the vector unit
 rounds to nearest whatever the mode, and one texel byte in ten came out a step off the game's C.
 
+### A level's load (2026-12-06)
+
+The port reads a level in the files the other builds use (glTF models, PNG textures, JSON
+placements), after the game has loaded its own data. On the console Kerwan's took 18 seconds with
+the picture stopped and the landing's sound running on. The log has each step's time (`level N:
+<step> (ms after the step before)`, `level read:` and `level upload:` lines, verbose):
+
+| Step | Kerwan |
+|---|---|
+| The classes' models (366 glTF files) | 5.5 s |
+| The textures, decoded from PNG one at a time and uploaded | 5.4 s |
+| The visibility grid, the lights and the sky's pictures | 3.2 s |
+| The placements' instances, the materials' identities | 1.8 s |
+| placements.json parsed | 1.4 s |
+| Vertex buffers and the rest | 0.5 s |
+
+The files are read ahead during the flight (`preload_level`), as on the other systems, once the
+flight's small world is the one held: two levels do not fit in the console's memory, and by then
+the last one is let go. The read has a thread of its own with 1 MB of stack: a thread of the C++
+library's gets 64 KB there, which the materials' file hash alone fills. Kerwan's read then ends
+before the game's own load does, and the stop after the loading screen is the upload's 6.5 s,
+5.8 s of it the textures. 31 MB of main memory are left in the level, as before (33).
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.
