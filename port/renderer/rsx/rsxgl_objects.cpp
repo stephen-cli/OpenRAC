@@ -421,6 +421,62 @@ Image* bound_texture(GLenum target) {
     return &g.images[g.texture[g.unit]];
 }
 
+// A side of the level below one of `side` texels.
+u32 halved(u32 side) {
+    return std::max(side / 2, 1u);
+}
+
+// The levels of a chain from a first level of that size, and the rows they take together.
+u32 chain_levels(u32 wide, u32 high, u32& rows) {
+    u32 levels = 1;
+    rows = high;
+    while (wide > 1 || high > 1) {
+        wide = halved(wide);
+        high = halved(high);
+        rows += high;
+        ++levels;
+    }
+    return levels;
+}
+
+// Memory for a whole chain and its first level from GL's RGBA bytes, in one pass: the level's
+// texels (A8R8G8B8 words) stay in g.staged for generate_mipmap, which then neither reads the
+// RSX's memory back (slow for the processor) nor moves the level to a chain's memory. False
+// when there is no memory for it, the image as it was.
+bool store_chain(Image& into, u32 wide, u32 high, const void* pixels) {
+    u32 rows = 0;
+    const u32 levels = chain_levels(wide, high, rows);
+    const u32 pitch = wide * 4;
+    const Memory chain = allocate(rows * pitch);
+    if (chain.address == nullptr) {
+        return false;
+    }
+    std::vector<float>().swap(into.floats);
+    std::vector<u32>().swap(into.kept);
+    light_texture_gone(into);
+    retire(into.memory);
+    into.memory = chain;
+    into.width = wide;
+    into.height = high;
+    into.pitch = pitch;
+    into.levels = levels;
+    into.depth = false;
+    into.surface = false;
+    g.target_stale = true;
+
+    g.staged.resize(static_cast<std::size_t>(wide) * high);
+    const auto* from = static_cast<const unsigned char*>(pixels);
+    for (u32& texel : g.staged) {
+        texel = static_cast<u32>(from[3]) << 24 | static_cast<u32>(from[0]) << 16
+                | static_cast<u32>(from[1]) << 8 | static_cast<u32>(from[2]);
+        from += 4;
+    }
+    write_memory(chain.address, g.staged.data(), g.staged.size() * 4);
+    g.staged_for = &into;
+    g.staged_written = into.written + 1;
+    return true;
+}
+
 void tex_image(
     GLenum target,
     GLint level,
@@ -456,6 +512,15 @@ void tex_image(
             log::info("rsxgl: texture format {:#x} has no memory yet", internal);
         }
         retire(into->memory);
+        return;
+    }
+    // Texels for a texture that is to have a chain: the chain's memory at once, its first level
+    // written there and kept in g.staged for glGenerateMipmap to make the others from.
+    if (into->chain_wanted && pixels != nullptr && internal != GL_RGBA16F && format == GL_RGBA
+        && type == GL_UNSIGNED_BYTE && !is_depth_format(internal) && width > 0 && height > 0
+        && (width > 1 || height > 1)
+        && store_chain(*into, static_cast<u32>(width), static_cast<u32>(height), pixels)) {
+        ++into->written;
         return;
     }
     // A texture given no texels is one to draw into or to copy into: a framebuffer's.
@@ -513,20 +578,16 @@ void tex_sub_image(
     );
 }
 
-// A side of the level below one of `side` texels.
-u32 halved(u32 side) {
-    return std::max(side / 2, 1u);
-}
-
-// The mean of four texels, channel by channel.
+// The mean of four texels, channel by channel, rounded to nearest: two channels at a time, each
+// with eight bits of room above it for the sum.
 u32 mean(u32 a, u32 b, u32 c, u32 d) {
-    u32 texel = 0;
-    for (u32 shift = 0; shift < 32; shift += 8) {
-        const u32 sum =
-            (a >> shift & 255) + (b >> shift & 255) + (c >> shift & 255) + (d >> shift & 255);
-        texel |= (sum + 2) / 4 << shift;
-    }
-    return texel;
+    constexpr u32 kPair = 0x00FF00FFu;
+    constexpr u32 kHalf = 0x00020002u;
+    const u32 low = ((a & kPair) + (b & kPair) + (c & kPair) + (d & kPair) + kHalf) >> 2 & kPair;
+    const u32 high =
+        ((a >> 8 & kPair) + (b >> 8 & kPair) + (c >> 8 & kPair) + (d >> 8 & kPair) + kHalf) >> 2
+        & kPair;
+    return high << 8 | low;
 }
 
 // The bound texture's chain from its first level: each texel the mean of the four above it.
@@ -537,13 +598,8 @@ void generate_mipmap(GLenum target) {
         || (of->width == 1 && of->height == 1)) {
         return;
     }
-    u32 levels = 1;
-    u32 rows = of->height;
-    for (u32 wide = of->width, high = of->height; wide > 1 || high > 1; ++levels) {
-        wide = halved(wide);
-        high = halved(high);
-        rows += high;
-    }
+    u32 rows = 0;
+    const u32 levels = chain_levels(of->width, of->height, rows);
     before_write(of->used);
     const auto row_at = [of](const Memory& memory, u32 row) {
         return static_cast<unsigned char*>(memory.address)
@@ -551,12 +607,22 @@ void generate_mipmap(GLenum target) {
     };
     u32 wide = of->width;
     u32 high = of->height;
-    std::vector<u32> above(static_cast<std::size_t>(wide) * high);
-    for (u32 row = 0; row < high; ++row) {
-        read_memory(
-            &above[static_cast<std::size_t>(row) * wide], row_at(of->memory, row), wide * 4
-        );
+    std::vector<u32> above;
+    // The first level's texels: tex_image's own when it has just written them (store_chain),
+    // else read back from the RSX's memory.
+    if (g.staged_for == of && g.staged_written == of->written
+        && g.staged.size() == static_cast<std::size_t>(wide) * high) {
+        above.swap(g.staged);
+    } else {
+        above.resize(static_cast<std::size_t>(wide) * high);
+        for (u32 row = 0; row < high; ++row) {
+            read_memory(
+                &above[static_cast<std::size_t>(row) * wide], row_at(of->memory, row), wide * 4
+            );
+        }
     }
+    g.staged_for = nullptr;
+    std::vector<u32>().swap(g.staged);
     if (of->levels != levels) {
         const Memory chain = allocate(rows * of->pitch);
         if (chain.address == nullptr) {
@@ -622,6 +688,11 @@ void set_parameter(GLenum& min, GLenum& mag, GLenum& s, GLenum& t, GLenum name, 
 
 void tex_parameter(GLenum target, GLenum name, GLint value) {
     if (Image* of = bound_texture(target)) {
+        // The highest level its owner will give it: above 0 before its texels come, a chain is
+        // to be made of them (tex_image).
+        if (name == GL_TEXTURE_MAX_LEVEL) {
+            of->chain_wanted = value > 0;
+        }
         set_parameter(of->min_filter, of->mag_filter, of->wrap_s, of->wrap_t, name, value);
     }
 }
@@ -645,6 +716,9 @@ void delete_images(GLsizei count, const GLuint* names) {
         }
         light_texture_gone(found->second);
         retire(found->second.memory);
+        if (g.staged_for == &found->second) {
+            g.staged_for = nullptr;
+        }
         g.images.erase(found);
         for (GLuint& bound : g.texture) {
             if (bound == names[i]) {

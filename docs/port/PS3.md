@@ -1241,6 +1241,15 @@ library's gets 64 KB there, which the materials' file hash alone fills. Kerwan's
 before the game's own load does, and the stop after the loading screen is the upload's 6.5 s,
 5.8 s of it the textures. 31 MB of main memory are left in the level, as before (33).
 
+Of the textures' 5.2 s, 2.1 s were PNG decoding and 3 s the layer's own: `glTexImage2D` wrote a
+level texel by texel, and `glGenerateMipmap` read it back from the RSX's memory (slow for the
+processor), took new memory for the chain and wrote the level again. A texture whose owner says a
+chain follows (`GL_TEXTURE_MAX_LEVEL` above 0 before its texels, `TexturePool::upload_gl`) now
+gets the chain's memory at once (`store_chain`, `rsxgl_objects.cpp`): the level is written once
+and the levels below are made from its texels in main memory, the same means. The textures then
+take 1.5 s, 1.3 s of it decoding, and the stop after the loading screen is 2.1 s. RPCS3's pictures
+of Kerwan are the same pixel for pixel.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

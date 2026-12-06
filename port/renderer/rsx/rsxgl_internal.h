@@ -58,6 +58,9 @@ struct Image {
     // the mobys' joint matrices, which a draw hands the RSX as constants.
     std::vector<float> floats;
     u32 written = 0;  // counts the writes of its texels by glTexImage2D and glTexSubImage2D
+    // GL_TEXTURE_MAX_LEVEL above 0 was set: the texels glTexImage2D gives it next get a chain's
+    // memory at once (store_chain), which glGenerateMipmap fills.
+    bool chain_wanted = false;
     // Its first level's texels (A8R8G8B8, row after row) in the program's memory too, once a draw
     // has read it for the instances' colours (the light texture), and written with it from then
     // on: the RSX's memory is slow for the processor to read.
@@ -278,7 +281,12 @@ struct State {
     Memory depth;
     u32 drawn = 0;  // the colour buffer drawn into
     u32 label = 1;
-    u32 sync = 1;   // counts wait_idle: what was used at an earlier count the RSX has done with
+    u32 sync = 1;  // counts wait_idle: what was used at an earlier count the RSX has done with
+    // The first level glTexImage2D last wrote into a chain's memory (store_chain), for the
+    // glGenerateMipmap that follows: its texels, its image and the image's count of writes then.
+    std::vector<u32> staged;
+    const Image* staged_for = nullptr;
+    u32 staged_written = 0;
     u32 frame = 1;  // counts present
     bool open = false;
     bool flip_queued = false;  // a flip the RSX may not have come to yet

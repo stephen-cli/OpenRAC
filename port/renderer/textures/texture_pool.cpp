@@ -1060,6 +1060,9 @@ unsigned TexturePool::upload_gl(const Entry& e, const Rgba8Image& image) {
     glGenTextures(1, &gl);
     glBindTexture(GL_TEXTURE_2D, gl);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);  // rows of whole RGBA8 texels, four bytes each
+    // Whether a chain follows, said before the texels: GL's own default for one that does (1000),
+    // and what the PS3's layer makes the chain's memory by, once, as the first level comes.
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, e.mipmaps ? 1000 : 0);
     glTexImage2D(
         GL_TEXTURE_2D,
         0,
