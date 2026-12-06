@@ -1213,6 +1213,7 @@ minutes of a recorded Kerwan run, 25.4 ticks and 49.7 updates a second before):
 | The pose matrices the game asks for (`openrac_game_moby_chain`), some 14 an update: in the host's floats as the drawn palettes are | 0.1 ms each | 26.5 |
 | The liquid grid's animated texture (`rac1-pal/host/liquid_texture.c`): the palette's products tabled, the texels crossing game memory a run at a time, the conversions read back only after a run | 1.5 ms a tick | 27.1 |
 | An executable global's address in a level (`OPENRAC_DATA`), some 19,000 an update: the answers kept where the translated code looks itself (`openrac_relocate_known`) | a call each | 27.4 |
+| FastArcTan, its level copy and euler_to_matrix (`rac1-pal/host/fast_math.c`), some 570 calls an update: a float's sign and exponent from comparisons, not from its bits through a union in game memory; the same bits over 30,000 calls of each | 2.4 microseconds an arc tangent | 27.7 |
 
 The texture's sums stay scalar: the compiler made vector instructions of them, the vector unit
 rounds to nearest whatever the mode, and one texel byte in ten came out a step off the game's C.

@@ -97,3 +97,6 @@ func_001EDFF8	boot	rac1-pal	a part of the tick timed for the profiler: PAL's C r
 func_001F4C30	boot	rac1-pal	a part of the tick timed for the profiler: PAL's C runs under a host function that reads the clock before and after it (rac1-pal/host/tick_parts.c); the game is the same
 func_001F9478	boot	rac1-pal	a part of the tick timed for the profiler: PAL's C runs under a host function that reads the clock before and after it (rac1-pal/host/tick_parts.c); the game is the same
 func_L02_00250C78	02	rac1-pal	the liquid grid's animated texture: PAL's host function does the sums of the game's C, laid out for the PS3's processor (rac1-pal/host/liquid_texture.c); the image is the same
+func_001FA058	boot	rac1-pal	PAL's host function does the sums of the game's C with a float's sign and exponent taken by comparison, for the PS3's processor (rac1-pal/host/fast_math.c); the results are the same bits
+func_001FA218	boot	rac1-pal	PAL's host function does the sums of the game's C with a float's sign and exponent taken by comparison, for the PS3's processor (rac1-pal/host/fast_math.c); the results are the same bits
+func_L00_001FF860	00	rac1-pal	PAL's host function does the sums of the game's C with a float's sign and exponent taken by comparison, for the PS3's processor (rac1-pal/host/fast_math.c); the results are the same bits
