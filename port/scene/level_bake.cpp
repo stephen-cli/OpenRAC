@@ -4,240 +4,293 @@
 #include "scene/level_bake.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <format>
-#include <iterator>
 #include <optional>
 #include <string>
 #include <system_error>
-#include <type_traits>
 #include <vector>
+
+#include "scene/bake_wire.h"
 
 namespace openrac::scene {
 
 namespace {
 
+using bake_wire::In;
+using bake_wire::Out;
+
 constexpr std::uint32_t kMagic = 0x4F524C56;  // "ORLV"
 constexpr std::uint32_t kDone = 0x444F4E45;   // "DONE"
-constexpr std::uint32_t kVersion = 1;
-constexpr std::uint32_t kLongestText = 4096;
+constexpr std::uint32_t kVersion = 2;
 
-// The records written as they lie in memory.
-static_assert(std::is_trivially_copyable_v<Vertex>);
-static_assert(std::is_trivially_copyable_v<Primitive>);
-static_assert(std::is_trivially_copyable_v<Instance>);
-static_assert(std::is_trivially_copyable_v<LevelData::ShrubRelight>);
+// A vertex in the file: twelve floats (position, normal, uv, colour), four joint bytes, five
+// floats (weights, light slot). Where the host's record is those bytes, the vertices are read and
+// written in one run.
+constexpr std::size_t kVertexBytes = 72;
+constexpr bool kVertexWhole = bake_wire::kHostOrder && sizeof(Vertex) == kVertexBytes
+                              && offsetof(Vertex, normal) == 12 && offsetof(Vertex, uv) == 24
+                              && offsetof(Vertex, colour) == 32 && offsetof(Vertex, joints) == 48
+                              && offsetof(Vertex, weights) == 52
+                              && offsetof(Vertex, light_slot) == 68;
 
-// The sizes of those records: a build that lays one out otherwise does not read the file.
-constexpr std::uint32_t kRecordSizes[] = {
-    sizeof(Vertex),
-    sizeof(Primitive),
-    sizeof(Instance),
-    sizeof(LevelData::ShrubRelight),
-    sizeof(Material),
-    sizeof(std::size_t),
-};
-
-class Writer {
-public:
-    explicit Writer(std::FILE* file) : m_file(file) {}
-
-    bool ok() const { return m_ok; }
-
-    void bytes(const void* from, std::size_t count) {
-        m_ok = m_ok && (count == 0 || std::fwrite(from, 1, count, m_file) == count);
+template <typename Floats>
+void put_floats(Out& w, const Floats& v) {
+    for (const float f : v) {
+        w.f32(f);
     }
+}
 
-    template <typename T>
-    void value(const T& v) {
-        static_assert(std::is_trivially_copyable_v<T>);
-        bytes(&v, sizeof v);
+template <typename Floats>
+void get_floats(In& r, Floats& v) {
+    for (float& f : v) {
+        f = r.f32();
     }
+}
 
-    void text(const std::string& s) {
-        value(static_cast<std::uint32_t>(s.size()));
-        bytes(s.data(), s.size());
+void put(Out& w, const std::vector<Vertex>& vertices) {
+    w.u32(static_cast<std::uint32_t>(vertices.size()));
+    if (kVertexWhole) {
+        w.bytes(vertices.data(), vertices.size() * kVertexBytes);
+        return;
     }
-
-    template <typename T>
-    void records(const std::vector<T>& v) {
-        static_assert(std::is_trivially_copyable_v<T>);
-        value(static_cast<std::uint64_t>(v.size()));
-        bytes(v.data(), v.size() * sizeof(T));
+    for (const Vertex& v : vertices) {
+        put_floats(w, v.position);
+        put_floats(w, v.normal);
+        put_floats(w, v.uv);
+        put_floats(w, v.colour);
+        w.bytes(v.joints, 4);
+        put_floats(w, v.weights);
+        w.f32(v.light_slot);
     }
+}
 
-    void flags(const std::vector<bool>& v) {
-        value(static_cast<std::uint64_t>(v.size()));
-        for (const bool flag : v) {
-            value(static_cast<std::uint8_t>(flag ? 1 : 0));
-        }
+void get(In& r, std::vector<Vertex>& vertices) {
+    const std::size_t n = r.count(kVertexBytes);
+    if (!r.ok()) {
+        return;
     }
-
-    template <typename T>
-    void optional(const std::optional<T>& v) {
-        value(static_cast<std::uint8_t>(v ? 1 : 0));
-        value(v ? *v : T{});
+    // Within the room load_level() reserved, where it did.
+    vertices.resize(n);
+    if (kVertexWhole) {
+        r.bytes(vertices.data(), n * kVertexBytes);
+        return;
     }
-
-private:
-    std::FILE* m_file;
-    bool m_ok = true;
-};
-
-class Reader {
-public:
-    Reader(std::FILE* file, std::uint64_t file_bytes) : m_file(file), m_left(file_bytes) {}
-
-    bool ok() const { return m_ok; }
-
-    void bytes(void* to, std::size_t count) {
-        if (!m_ok || count > m_left || (count != 0 && std::fread(to, 1, count, m_file) != count)) {
-            m_ok = false;
-            return;
-        }
-        m_left -= count;
+    for (Vertex& v : vertices) {
+        get_floats(r, v.position);
+        get_floats(r, v.normal);
+        get_floats(r, v.uv);
+        get_floats(r, v.colour);
+        r.bytes(v.joints, 4);
+        get_floats(r, v.weights);
+        v.light_slot = r.f32();
     }
+}
 
-    template <typename T>
-    void value(T& v) {
-        static_assert(std::is_trivially_copyable_v<T>);
-        bytes(&v, sizeof v);
+// A primitive: 40 bytes.
+void put(Out& w, const Primitive& p) {
+    w.u32(p.first_index);
+    w.u32(p.index_count);
+    w.i32(p.material);
+    w.i32(p.shell);
+    w.i32(p.terrain_fragment);
+    w.i32(p.terrain_chunk);
+    w.u16(p.occlusion);
+    w.u8(static_cast<std::uint8_t>((p.glow_vertices ? 1 : 0) | (p.enhanced_only ? 2 : 0)));
+    w.u8(0);
+    w.u32(p.glow_first);
+    w.u32(p.glow_count);
+    w.i32(p.appearance_material);
+}
+
+void get(In& r, Primitive& p) {
+    p.first_index = r.u32();
+    p.index_count = r.u32();
+    p.material = r.i32();
+    p.shell = r.i32();
+    p.terrain_fragment = r.i32();
+    p.terrain_chunk = r.i32();
+    p.occlusion = r.u16();
+    const std::uint8_t flags = r.u8();
+    p.glow_vertices = (flags & 1) != 0;
+    p.enhanced_only = (flags & 2) != 0;
+    r.u8();
+    p.glow_first = r.u32();
+    p.glow_count = r.u32();
+    p.appearance_material = r.i32();
+}
+constexpr std::size_t kPrimitiveBytes = 40;
+
+// An instance: 156 bytes.
+void put(Out& w, const Instance& i) {
+    w.u32(i.model);
+    put_floats(w, i.matrix);
+    put_floats(w, i.tint);
+    w.i32(i.palette);
+    w.i32(i.lights);
+    put_floats(w, i.moby_light);
+    put_floats(w, i.moby_ambient);
+    w.i32(i.blend);
+    w.u32(
+        (i.hero_shadow_caster ? 1u : 0u) | (i.bake_static ? 2u : 0u) | (i.stand_in ? 4u : 0u)
+        | (i.hero_shadow_anchor ? 8u : 0u) | (i.floats_on_water ? 16u : 0u)
+        | (i.lighting_only ? 32u : 0u) | (i.gameplay_essential ? 64u : 0u)
+    );
+    put_floats(w, i.world_sphere);
+    w.u16(i.occlusion);
+    w.u16(0);
+    w.u64(i.temporal_id);
+}
+
+void get(In& r, Instance& i) {
+    i.model = r.u32();
+    get_floats(r, i.matrix);
+    get_floats(r, i.tint);
+    i.palette = r.i32();
+    i.lights = r.i32();
+    get_floats(r, i.moby_light);
+    get_floats(r, i.moby_ambient);
+    i.blend = r.i32();
+    const std::uint32_t flags = r.u32();
+    i.hero_shadow_caster = (flags & 1) != 0;
+    i.bake_static = (flags & 2) != 0;
+    i.stand_in = (flags & 4) != 0;
+    i.hero_shadow_anchor = (flags & 8) != 0;
+    i.floats_on_water = (flags & 16) != 0;
+    i.lighting_only = (flags & 32) != 0;
+    i.gameplay_essential = (flags & 64) != 0;
+    get_floats(r, i.world_sphere);
+    i.occlusion = r.u16();
+    r.u16();
+    i.temporal_id = r.u64();
+}
+constexpr std::size_t kInstanceBytes = 156;
+
+void put(Out& w, const std::vector<Instance>& instances) {
+    w.u32(static_cast<std::uint32_t>(instances.size()));
+    for (const Instance& i : instances) {
+        put(w, i);
     }
+}
 
-    void text(std::string& s) {
-        std::uint32_t size = 0;
-        value(size);
-        if (!m_ok || size > kLongestText) {
-            m_ok = false;
-            return;
-        }
-        s.resize(size);
-        bytes(s.data(), size);
+void get(In& r, std::vector<Instance>& instances) {
+    instances.resize(r.count(kInstanceBytes));
+    for (Instance& i : instances) {
+        get(r, i);
     }
+}
 
-    // How many of a record of `size` bytes follow: no more than the file has left.
-    std::size_t count(std::size_t size) {
-        std::uint64_t n = 0;
-        value(n);
-        if (!m_ok || n > m_left / std::max<std::size_t>(size, 1)) {
-            m_ok = false;
-            return 0;
-        }
-        return static_cast<std::size_t>(n);
-    }
+void put_optional(Out& w, const std::optional<float>& v) {
+    w.u8(v ? 1 : 0);
+    w.f32(v ? *v : 0.0f);
+}
 
-    // Into a vector's own room when it has it (the geometry's, reserved with room to spare).
-    template <typename T>
-    void records(std::vector<T>& v) {
-        static_assert(std::is_trivially_copyable_v<T>);
-        const std::size_t n = count(sizeof(T));
-        if (!m_ok) {
-            return;
-        }
-        v.resize(n);
-        bytes(v.data(), n * sizeof(T));
-    }
+std::optional<float> get_optional(In& r) {
+    const bool has = r.u8() != 0;
+    const float v = r.f32();
+    return has ? std::optional<float>(v) : std::nullopt;
+}
 
-    void flags(std::vector<bool>& v) {
-        const std::size_t n = count(1);
-        v.assign(n, false);
-        for (std::size_t i = 0; m_ok && i < n; ++i) {
-            std::uint8_t flag = 0;
-            value(flag);
-            v[i] = flag != 0;
-        }
-    }
-
-    template <typename T>
-    void optional(std::optional<T>& v) {
-        std::uint8_t has = 0;
-        T held{};
-        value(has);
-        value(held);
-        v = has != 0 ? std::optional<T>(held) : std::nullopt;
-    }
-
-private:
-    std::FILE* m_file;
-    std::uint64_t m_left;
-    bool m_ok = true;
-};
-
-void put(Writer& w, const Material& m) {
-    w.value(m.image);
-    w.value(m.metal);
-    w.value(m.cutout);
-    w.value(m.blend);
-    w.value(m.clamp_s);
-    w.value(m.clamp_t);
-    w.value(m.colour);
-    w.value(m.emission);
-    w.value(m.authored_emission);
-    w.optional(m.bake_intensity);
-    w.optional(m.bake_mesh_rgb);
-    w.value(m.bake_use_cutout);
-    w.optional(m.source_slot);
-    w.value(m.emission_image);
-    w.value(m.emission_vertex_colour);
-    w.value(m.average_emission_for_bake);
-    w.value(m.emission_contrast);
-    w.value(m.diffuse_scale);
+void put(Out& w, const Material& m) {
+    w.i32(m.image);
+    w.u8(static_cast<std::uint8_t>(
+        (m.metal ? 1 : 0) | (m.cutout ? 2 : 0) | (m.blend ? 4 : 0) | (m.clamp_s ? 8 : 0)
+        | (m.clamp_t ? 16 : 0) | (m.authored_emission ? 32 : 0) | (m.bake_use_cutout ? 64 : 0)
+        | (m.emission_vertex_colour ? 128 : 0)
+    ));
+    w.u8(m.average_emission_for_bake ? 1 : 0);
+    put_floats(w, m.colour);
+    put_floats(w, m.emission);
+    put_optional(w, m.bake_intensity);
+    w.u8(m.bake_mesh_rgb ? 1 : 0);
+    put_floats(w, m.bake_mesh_rgb ? *m.bake_mesh_rgb : Vec3{});
+    w.u8(m.source_slot ? 1 : 0);
+    w.i32(m.source_slot ? *m.source_slot : 0);
+    w.i32(m.emission_image);
+    w.f32(m.emission_contrast);
+    w.f32(m.diffuse_scale);
     w.text(m.name);
 }
 
-void get(Reader& r, Material& m) {
-    r.value(m.image);
-    r.value(m.metal);
-    r.value(m.cutout);
-    r.value(m.blend);
-    r.value(m.clamp_s);
-    r.value(m.clamp_t);
-    r.value(m.colour);
-    r.value(m.emission);
-    r.value(m.authored_emission);
-    r.optional(m.bake_intensity);
-    r.optional(m.bake_mesh_rgb);
-    r.value(m.bake_use_cutout);
-    r.optional(m.source_slot);
-    r.value(m.emission_image);
-    r.value(m.emission_vertex_colour);
-    r.value(m.average_emission_for_bake);
-    r.value(m.emission_contrast);
-    r.value(m.diffuse_scale);
-    r.text(m.name);
+void get(In& r, Material& m) {
+    m.image = r.i32();
+    const std::uint8_t flags = r.u8();
+    m.metal = (flags & 1) != 0;
+    m.cutout = (flags & 2) != 0;
+    m.blend = (flags & 4) != 0;
+    m.clamp_s = (flags & 8) != 0;
+    m.clamp_t = (flags & 16) != 0;
+    m.authored_emission = (flags & 32) != 0;
+    m.bake_use_cutout = (flags & 64) != 0;
+    m.emission_vertex_colour = (flags & 128) != 0;
+    m.average_emission_for_bake = r.u8() != 0;
+    get_floats(r, m.colour);
+    get_floats(r, m.emission);
+    m.bake_intensity = get_optional(r);
+    const bool has_rgb = r.u8() != 0;
+    Vec3 rgb{};
+    get_floats(r, rgb);
+    m.bake_mesh_rgb = has_rgb ? std::optional<Vec3>(rgb) : std::nullopt;
+    const bool has_slot = r.u8() != 0;
+    const std::int32_t slot = r.i32();
+    m.source_slot = has_slot ? std::optional<int>(slot) : std::nullopt;
+    m.emission_image = r.i32();
+    m.emission_contrast = r.f32();
+    m.diffuse_scale = r.f32();
+    m.name = r.text();
 }
 
-void put(Writer& w, const Model& m) {
+void put(Out& w, const Model& m) {
     w.text(m.name);
-    w.records(m.primitives);
-    w.value(m.min);
-    w.value(m.max);
-    w.value(static_cast<std::uint64_t>(m.bones.size()));
+    w.u32(static_cast<std::uint32_t>(m.primitives.size()));
+    for (const Primitive& p : m.primitives) {
+        put(w, p);
+    }
+    put_floats(w, m.min);
+    put_floats(w, m.max);
+    w.u32(static_cast<std::uint32_t>(m.bones.size()));
     for (const ModelJoint& bone : m.bones) {
         w.text(bone.name);
-        w.value(bone.bind);
-        w.value(bone.parent);
+        put_floats(w, bone.bind);
+        w.i32(bone.parent);
     }
-    w.value(m.joints);
+    w.i32(m.joints);
 }
 
-void get(Reader& r, Model& m) {
-    r.text(m.name);
-    r.records(m.primitives);
-    r.value(m.min);
-    r.value(m.max);
+void get(In& r, Model& m) {
+    m.name = r.text();
+    m.primitives.resize(r.count(kPrimitiveBytes));
+    for (Primitive& p : m.primitives) {
+        get(r, p);
+    }
+    get_floats(r, m.min);
+    get_floats(r, m.max);
     m.bones.resize(r.count(sizeof(Mat4)));
     for (ModelJoint& bone : m.bones) {
-        r.text(bone.name);
-        r.value(bone.bind);
-        r.value(bone.parent);
+        bone.name = r.text();
+        get_floats(r, bone.bind);
+        bone.parent = r.i32();
     }
-    r.value(m.joints);
+    m.joints = r.i32();
 }
 
 std::filesystem::path bake_file(const std::filesystem::path& dir) {
     return dir / "level.baked";
+}
+
+// A texture file's path as the file has it: from the level's folder, with forward slashes. Empty
+// for one that is not under the folder.
+std::string path_in(const std::filesystem::path& dir, const std::string& path) {
+    const std::string in =
+        std::filesystem::path(path).lexically_relative(dir).generic_string();
+    return in.empty() || in.starts_with("..") ? std::string() : in;
+}
+
+// And as load_level() has it (image_index).
+std::string path_from(const std::filesystem::path& dir, const std::string& in) {
+    return (dir / in).lexically_normal().generic_string();
 }
 
 }  // namespace
@@ -247,7 +300,7 @@ std::string level_bake_signature(
     const std::string& manifest_version,
     const std::string& placements_file
 ) {
-    std::string signature = std::format("{}|{}", manifest_version, dir.generic_string());
+    std::string signature = manifest_version;
     for (const char* name : {"manifest.json", placements_file.c_str(), "textures.baked"}) {
         std::error_code error;
         const auto bytes = std::filesystem::file_size(dir / name, error);
@@ -273,8 +326,16 @@ bool level_bake_holds(const LevelData& level) {
            && level.tie_slots.empty() && none(level.image_animations) && none(level.image_blocks)
            && level.texture_bake != nullptr && !level.texture_bake->making()
            && level.baked_images.size() == level.images.size()
-           && std::ranges::all_of(level.images, [](const renderer::Rgba8Image& image) {
-                  return image.pixels.empty();
+           && level.deferred_images.size() == level.images.size()
+           && level.translucent_images.size() == level.images.size()
+           && level.image_paths.size() >= level.images.size()
+           && std::ranges::all_of(
+               level.images, [](const renderer::Rgba8Image& image) { return image.pixels.empty(); }
+           )
+           // Every texture's file under the level's folder, its path the same read back.
+           && std::ranges::all_of(level.image_paths, [&level](const std::string& path) {
+                  const std::string in = path_in(level.dir, path);
+                  return !in.empty() && path_from(level.dir, in) == path;
               });
 }
 
@@ -285,72 +346,90 @@ bool write_level_bake(
     if (file == nullptr) {
         return false;
     }
-    Writer w(file);
-    w.value(kMagic);
-    w.value(kVersion);
-    w.value(kRecordSizes);
-    w.text(signature);
+    bool written = false;
+    {
+        Out w(file);
+        w.u32(kMagic);
+        w.u32(kVersion);
+        w.text(signature);
 
-    w.text(level.game);
-    w.value(level.level);
-    w.records(level.pvs.grid);
-    w.records(level.bake_surfaces);
-    w.records(level.vertices);
-    w.records(level.indices);
-    w.value(static_cast<std::uint64_t>(level.models.size()));
-    for (const Model& model : level.models) {
-        put(w, model);
+        w.text(level.game);
+        w.i32(level.level);
+        w.u32(static_cast<std::uint32_t>(level.pvs.grid.size()));
+        w.bytes(level.pvs.grid.data(), level.pvs.grid.size());
+        put(w, level.bake_surfaces);
+        put(w, level.vertices);
+        w.words(level.indices);
+        w.u32(static_cast<std::uint32_t>(level.models.size()));
+        for (const Model& model : level.models) {
+            put(w, model);
+        }
+        w.u32(static_cast<std::uint32_t>(level.materials.size()));
+        for (const Material& material : level.materials) {
+            put(w, material);
+        }
+        w.u32(static_cast<std::uint32_t>(level.images.size()));
+        for (std::size_t i = 0; i < level.images.size(); ++i) {
+            w.i32(level.images[i].width);
+            w.i32(level.images[i].height);
+            w.text(path_in(dir, level.image_paths[i]));
+            w.text(i < level.image_identities.size() ? level.image_identities[i] : std::string());
+            w.i32(level.baked_images[i]);
+            w.u8(static_cast<std::uint8_t>(
+                (level.deferred_images[i] ? 1 : 0) | (level.translucent_images[i] ? 2 : 0)
+            ));
+        }
+        // The textures that could not be read have a path and no image.
+        w.u32(static_cast<std::uint32_t>(level.image_paths.size() - level.images.size()));
+        for (std::size_t i = level.images.size(); i < level.image_paths.size(); ++i) {
+            w.text(path_in(dir, level.image_paths[i]));
+        }
+        w.u32(static_cast<std::uint32_t>(kLayerCount));
+        for (const std::vector<Instance>& layer : level.instances) {
+            put(w, layer);
+        }
+        w.u32(static_cast<std::uint32_t>(level.moby_classes.size()));
+        for (const auto& [cls, model] : level.moby_classes) {
+            w.i32(cls);
+            w.u32(model.first);
+            w.u8(model.second ? 1 : 0);
+        }
+        for (const std::vector<float>& layer : level.draw_distances) {
+            w.words(layer);
+        }
+        w.words(level.shrub_billboards);
+        w.words(level.light_colours);
+        w.u32(static_cast<std::uint32_t>(level.shrub_relight_classes.size()));
+        for (const auto& cls : level.shrub_relight_classes) {
+            for (const auto& normal : cls) {
+                for (const std::int16_t lane : normal) {
+                    w.i16(lane);
+                }
+            }
+        }
+        w.u32(static_cast<std::uint32_t>(level.shrub_relight.size()));
+        for (const LevelData::ShrubRelight& shrub : level.shrub_relight) {
+            w.i32(shrub.cls);
+            for (const std::int32_t channel : shrub.colour) {
+                w.i32(channel);
+            }
+            w.i32(shrub.select);
+        }
+        w.words(level.light_sets);
+        put_floats(w, level.background);
+        w.i32(level.sky_panorama.width);
+        w.i32(level.sky_panorama.height);
+        w.u32(static_cast<std::uint32_t>(level.sky_panorama.pixels.size()));
+        w.bytes(level.sky_panorama.pixels.data(), level.sky_panorama.pixels.size());
+        put_floats(w, level.bounds_min);
+        put_floats(w, level.bounds_max);
+        w.i32(level.missing_images);
+        w.i32(level.variant_image);
+        w.words(level.variant_images);
+        w.u32(kDone);
+        written = w.ok();
     }
-    w.value(static_cast<std::uint64_t>(level.materials.size()));
-    for (const Material& material : level.materials) {
-        put(w, material);
-    }
-    // An image: its size, its file, its identity and its entry in the textures' baked file.
-    w.value(static_cast<std::uint64_t>(level.images.size()));
-    for (std::size_t i = 0; i < level.images.size(); ++i) {
-        w.value(static_cast<std::int32_t>(level.images[i].width));
-        w.value(static_cast<std::int32_t>(level.images[i].height));
-        w.text(i < level.image_paths.size() ? level.image_paths[i] : std::string());
-        w.text(i < level.image_identities.size() ? level.image_identities[i] : std::string());
-        w.value(static_cast<std::int32_t>(level.baked_images[i]));
-    }
-    // Paths of images that could not be read have no image.
-    w.value(static_cast<std::uint64_t>(level.image_paths.size()));
-    for (std::size_t i = level.images.size(); i < level.image_paths.size(); ++i) {
-        w.text(level.image_paths[i]);
-    }
-    w.flags(level.deferred_images);
-    w.flags(level.translucent_images);
-    for (const std::vector<Instance>& layer : level.instances) {
-        w.records(layer);
-    }
-    w.value(static_cast<std::uint64_t>(level.moby_classes.size()));
-    for (const auto& [cls, model] : level.moby_classes) {
-        w.value(static_cast<std::int32_t>(cls));
-        w.value(model.first);
-        w.value(static_cast<std::uint8_t>(model.second ? 1 : 0));
-    }
-    for (const std::vector<float>& layer : level.draw_distances) {
-        w.records(layer);
-    }
-    w.records(level.shrub_billboards);
-    w.records(level.light_colours);
-    w.records(level.shrub_relight_classes);
-    w.records(level.shrub_relight);
-    w.records(level.light_sets);
-    w.value(level.background);
-    w.value(static_cast<std::int32_t>(level.sky_panorama.width));
-    w.value(static_cast<std::int32_t>(level.sky_panorama.height));
-    w.records(level.sky_panorama.pixels);
-    w.value(level.bounds_min);
-    w.value(level.bounds_max);
-    w.value(level.missing_images);
-    w.value(level.variant_image);
-    w.records(level.variant_images);
-    w.value(kDone);
-
-    const bool written = std::fclose(file) == 0 && w.ok();
-    return written;
+    return std::fclose(file) == 0 && written;
 }
 
 bool read_level_bake(
@@ -369,33 +448,25 @@ bool read_level_bake(
         return false;
     }
     // The footer first: a file cut short is no file.
-    std::uint32_t done = 0;
-    bool whole = std::fseek(file, -static_cast<long>(sizeof done), SEEK_END) == 0
-                 && std::fread(&done, 1, sizeof done, file) == sizeof done && done == kDone
+    std::uint8_t done[4] = {};
+    bool whole = std::fseek(file, -4, SEEK_END) == 0 && std::fread(done, 1, 4, file) == 4
+                 && done[0] == 'D' && done[1] == 'O' && done[2] == 'N' && done[3] == 'E'
                  && std::fseek(file, 0, SEEK_SET) == 0;
     LevelData read;
     // The geometry in the room load_level() reserved for it.
     read.vertices = std::move(out.vertices);
     read.indices = std::move(out.indices);
     if (whole) {
-        Reader r(file, static_cast<std::uint64_t>(file_bytes));
-        std::uint32_t magic = 0, version = 0;
-        std::remove_const_t<decltype(kRecordSizes)> sizes{};
-        std::string made_from;
-        r.value(magic);
-        r.value(version);
-        r.value(sizes);
-        r.text(made_from);
-        whole = r.ok() && magic == kMagic && version == kVersion
-                && std::equal(std::begin(sizes), std::end(sizes), std::begin(kRecordSizes))
-                && made_from == signature;
+        In r(file, static_cast<std::uint64_t>(file_bytes));
+        whole = r.u32() == kMagic && r.u32() == kVersion && r.text() == signature && r.ok();
         if (whole) {
-            r.text(read.game);
-            r.value(read.level);
-            r.records(read.pvs.grid);
-            r.records(read.bake_surfaces);
-            r.records(read.vertices);
-            r.records(read.indices);
+            read.game = r.text();
+            read.level = r.i32();
+            read.pvs.grid.resize(r.count(1));
+            r.bytes(read.pvs.grid.data(), read.pvs.grid.size());
+            get(r, read.bake_surfaces);
+            get(r, read.vertices);
+            r.words(read.indices);
             read.models.resize(r.count(1));
             for (Model& model : read.models) {
                 get(r, model);
@@ -409,70 +480,73 @@ bool read_level_bake(
             read.image_paths.resize(images);
             read.image_identities.resize(images);
             read.baked_images.resize(images);
-            for (std::size_t i = 0; r.ok() && i < images; ++i) {
-                std::int32_t width = 0, height = 0, baked = -1;
-                r.value(width);
-                r.value(height);
-                r.text(read.image_paths[i]);
-                r.text(read.image_identities[i]);
-                r.value(baked);
-                read.images[i].width = width;
-                read.images[i].height = height;
-                read.baked_images[i] = baked;
-                // An entry the textures' file does not have is another file's.
-                if (baked >= static_cast<std::int32_t>(out.texture_bake->size())) {
-                    whole = false;
-                }
-            }
-            const std::size_t paths = r.count(1);
-            if (paths >= images) {
-                read.image_paths.resize(paths);
-                for (std::size_t i = images; r.ok() && i < paths; ++i) {
-                    r.text(read.image_paths[i]);
-                }
-            } else {
-                whole = false;
-            }
+            read.deferred_images.assign(images, false);
+            read.translucent_images.assign(images, false);
             read.image_animations.resize(images);
             read.image_blocks.resize(images);
-            r.flags(read.deferred_images);
-            r.flags(read.translucent_images);
-            for (std::vector<Instance>& layer : read.instances) {
-                r.records(layer);
+            for (std::size_t i = 0; r.ok() && i < images; ++i) {
+                read.images[i].width = r.i32();
+                read.images[i].height = r.i32();
+                read.image_paths[i] = path_from(dir, r.text());
+                read.image_identities[i] = r.text();
+                read.baked_images[i] = r.i32();
+                const std::uint8_t flags = r.u8();
+                read.deferred_images[i] = (flags & 1) != 0;
+                read.translucent_images[i] = (flags & 2) != 0;
+                // An entry the textures' file does not have is another file's.
+                if (read.baked_images[i] >= static_cast<int>(out.texture_bake->size())) {
+                    r.fail();
+                }
             }
-            const std::size_t classes = r.count(1);
+            const std::size_t unread = r.count(1);
+            for (std::size_t i = 0; r.ok() && i < unread; ++i) {
+                read.image_paths.push_back(path_from(dir, r.text()));
+            }
+            if (r.u32() != kLayerCount) {
+                r.fail();
+            }
+            for (std::vector<Instance>& layer : read.instances) {
+                get(r, layer);
+            }
+            const std::size_t classes = r.count(9);
             for (std::size_t i = 0; r.ok() && i < classes; ++i) {
-                std::int32_t cls = 0;
-                std::uint32_t model = 0;
-                std::uint8_t stand_in = 0;
-                r.value(cls);
-                r.value(model);
-                r.value(stand_in);
-                read.moby_classes[cls] = {model, stand_in != 0};
+                const std::int32_t cls = r.i32();
+                const std::uint32_t model = r.u32();
+                read.moby_classes[cls] = {model, r.u8() != 0};
             }
             for (std::vector<float>& layer : read.draw_distances) {
-                r.records(layer);
+                r.words(layer);
             }
-            r.records(read.shrub_billboards);
-            r.records(read.light_colours);
-            r.records(read.shrub_relight_classes);
-            r.records(read.shrub_relight);
-            r.records(read.light_sets);
-            r.value(read.background);
-            std::int32_t width = 0, height = 0;
-            r.value(width);
-            r.value(height);
-            r.records(read.sky_panorama.pixels);
-            read.sky_panorama.width = width;
-            read.sky_panorama.height = height;
-            r.value(read.bounds_min);
-            r.value(read.bounds_max);
-            r.value(read.missing_images);
-            r.value(read.variant_image);
-            r.records(read.variant_images);
-            done = 0;
-            r.value(done);
-            whole = whole && r.ok() && done == kDone;
+            r.words(read.shrub_billboards);
+            r.words(read.light_colours);
+            read.shrub_relight_classes.resize(r.count(24 * 4 * 2));
+            for (auto& cls : read.shrub_relight_classes) {
+                for (auto& normal : cls) {
+                    for (std::int16_t& lane : normal) {
+                        lane = r.i16();
+                    }
+                }
+            }
+            read.shrub_relight.resize(r.count(20));
+            for (LevelData::ShrubRelight& shrub : read.shrub_relight) {
+                shrub.cls = r.i32();
+                for (std::int32_t& channel : shrub.colour) {
+                    channel = r.i32();
+                }
+                shrub.select = r.i32();
+            }
+            r.words(read.light_sets);
+            get_floats(r, read.background);
+            read.sky_panorama.width = r.i32();
+            read.sky_panorama.height = r.i32();
+            read.sky_panorama.pixels.resize(r.count(1));
+            r.bytes(read.sky_panorama.pixels.data(), read.sky_panorama.pixels.size());
+            get_floats(r, read.bounds_min);
+            get_floats(r, read.bounds_max);
+            read.missing_images = r.i32();
+            read.variant_image = r.i32();
+            r.words(read.variant_images);
+            whole = r.u32() == kDone && r.ok();
         }
     }
     std::fclose(file);

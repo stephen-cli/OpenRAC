@@ -12,11 +12,11 @@
 // each for Kerwan's on the console. With the file the read decodes nothing and the upload reads
 // each texture's texels from it in turn.
 //
-// The file is made on the system that reads it, by the load that finds none, and holds numbers in
-// that system's byte order: a file header, each texture's texels, then the index and a footer that
-// says where the index is. A texture of 256 colours or fewer is kept as a palette and a byte a
+// The file is made by the load that finds none, and is the same bytes from any system that makes
+// it (docs/port/BAKED_LEVELS.md): a file header, each texture's texels, then the index and a footer
+// that says where the index is, their numbers big-endian. A texture of 256 colours or fewer is kept as a palette and a byte a
 // texel, as most of a PlayStation 2 game's were made; any other as its RGBA texels. An entry is
-// its source file's by the file's path and size; a load that finds one of its textures missing
+// its source file's by the file's path from the level's folder and its size; a load that finds one of its textures missing
 // from the file removes the file, and the next load makes it again.
 
 #include <cstdint>
@@ -33,7 +33,7 @@ namespace openrac::scene {
 class TextureBake {
 public:
     struct Entry {
-        std::string key;  // the texture's file, as LevelData::image_paths has it
+        std::string key;  // the texture's file, from the level's folder, with forward slashes
         std::uint64_t source_bytes = 0;
         std::int32_t width = 0;
         std::int32_t height = 0;
@@ -53,8 +53,9 @@ public:
     // format: begin() then starts a new one.
     bool open();
 
-    // The entry of the texture file `key` of `source_bytes` bytes; -1 when the file has none.
-    int find(const std::string& key, std::uint64_t source_bytes) const;
+    // The entry of the texture file `path` (as LevelData::image_paths has it) of `source_bytes`
+    // bytes; -1 when the file has none.
+    int find(const std::string& path, std::uint64_t source_bytes) const;
     const Entry& entry(int index) const { return m_entries[static_cast<std::size_t>(index)]; }
 
     // The texels of an entry, read from the file; empty when they cannot be read.
@@ -63,10 +64,10 @@ public:
     // Starts the file again, in place: until finish() writes its footer it is no file to open().
     bool begin();
     bool making() const { return m_out != nullptr; }
-    // Adds a texture to the file being made and returns its entry; -1 when it could not be
-    // written (the file is then given up).
+    // Adds a texture to the file being made and returns its entry; -1 when its file is not under
+    // the level's folder, or it could not be written (the file is then given up).
     int add(
-        const std::string& key,
+        const std::string& path,
         std::uint64_t source_bytes,
         const renderer::Rgba8Image& image,
         bool translucent,
@@ -85,6 +86,8 @@ public:
 
 private:
     void give_up();
+    // `path` as the file's keys are: from the level's folder; empty when it is not under it.
+    std::string key_in_file(const std::string& path) const;
 
     std::filesystem::path m_file;
     std::vector<Entry> m_entries;

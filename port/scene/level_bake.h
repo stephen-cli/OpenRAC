@@ -10,10 +10,10 @@
 //
 // For a system whose memory is a fixed share (the PS3), with the level's textures baked beside it
 // (scene/texture_bake.h): the images here are the sizes and the entries of that file. The file is
-// made on the system that reads it and holds its records as they lie in memory there, so it is
-// that build's alone: its header carries the records' sizes and a signature of what it was made
-// from (level_bake_signature), and a file of another is made again. It is written in place and is
-// whole once its footer is.
+// the same bytes from any system that makes it (docs/port/BAKED_LEVELS.md has every field): its
+// numbers are big-endian, its texture paths from the level's folder. Its header carries a
+// signature of what it was made from (level_bake_signature), and a file of another is made again.
+// It is written in place and is whole once its footer is.
 
 #include <filesystem>
 #include <string>

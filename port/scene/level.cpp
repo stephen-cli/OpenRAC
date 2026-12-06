@@ -935,15 +935,6 @@ bool load_level(
 
     out = LevelData{};
     out.dir = dir;
-    // Where the texels are let go between the read and the upload (image_index): the level's
-    // textures baked, or the file made by this load.
-    if (stats::process_memory().available != 0 && !renderer::texture_pack::has_pictures()
-        && !renderer::pcsx2_pack::enabled()) {
-        out.texture_bake = std::make_shared<TextureBake>(dir / "textures.baked");
-        if (!out.texture_bake->open() && !out.texture_bake->begin()) {
-            out.texture_bake.reset();
-        }
-    }
     for (const fs::path& root : mod_roots) {
         std::error_code ignored;
         if (fs::is_directory(root, ignored)) {
@@ -954,6 +945,16 @@ bool load_level(
         std::error_code ignored;
         if (fs::is_directory(edited.parent_path(), ignored)) {
             out.overrides = fs::absolute(edited.parent_path(), ignored);
+        }
+    }
+    // Where the texels are let go between the read and the upload (image_index): the level's
+    // textures baked, or the file made by this load. Not with a mod's files in the level, whose
+    // textures are not under its folder.
+    if (stats::process_memory().available != 0 && !renderer::texture_pack::has_pictures()
+        && !renderer::pcsx2_pack::enabled() && out.overrides.empty() && out.mod_roots.empty()) {
+        out.texture_bake = std::make_shared<TextureBake>(dir / "textures.baked");
+        if (!out.texture_bake->open() && !out.texture_bake->begin()) {
+            out.texture_bake.reset();
         }
     }
     json::Value manifest;

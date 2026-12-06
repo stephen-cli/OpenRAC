@@ -3,6 +3,8 @@
 
 #include "scene/texture_bake.h"
 
+#include "scene/bake_wire.h"
+
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -14,7 +16,7 @@ namespace {
 
 constexpr std::uint32_t kMagic = 0x4F525458;  // "ORTX"
 constexpr std::uint32_t kDone = 0x444F4E45;   // "DONE"
-constexpr std::uint32_t kVersion = 1;
+constexpr std::uint32_t kVersion = 2;
 constexpr std::size_t kMostColours = 256;
 // No texture file's path or identity is longer; a longer one in an index is not an index.
 constexpr std::uint32_t kLongestText = 4096;
@@ -23,31 +25,35 @@ bool put(std::FILE* file, const void* bytes, std::size_t count) {
     return count == 0 || std::fwrite(bytes, 1, count, file) == count;
 }
 
-template <typename T>
-bool put(std::FILE* file, const T& value) {
-    return put(file, &value, sizeof value);
-}
-
-bool put(std::FILE* file, const std::string& text) {
-    return put(file, static_cast<std::uint32_t>(text.size())) && put(file, text.data(), text.size());
-}
-
 bool get(std::FILE* file, void* bytes, std::size_t count) {
     return count == 0 || std::fread(bytes, 1, count, file) == count;
 }
 
-template <typename T>
-bool get(std::FILE* file, T& value) {
-    return get(file, &value, sizeof value);
+// The index and the footer: numbers big-endian, a field at a time (scene/bake_wire.h).
+constexpr long kFooterBytes = 8 + 4 + 4;
+
+void put_entry(bake_wire::Out& w, const TextureBake::Entry& e) {
+    w.text(e.key);
+    w.u64(e.source_bytes);
+    w.i32(e.width);
+    w.i32(e.height);
+    w.u8(e.translucent ? 1 : 0);
+    w.u16(e.colours);
+    w.text(e.identity);
+    w.u64(e.offset);
+    w.u32(e.bytes);
 }
 
-bool get(std::FILE* file, std::string& text) {
-    std::uint32_t size = 0;
-    if (!get(file, size) || size > kLongestText) {
-        return false;
-    }
-    text.resize(size);
-    return get(file, text.data(), size);
+void get_entry(bake_wire::In& r, TextureBake::Entry& e) {
+    e.key = r.text();
+    e.source_bytes = r.u64();
+    e.width = r.i32();
+    e.height = r.i32();
+    e.translucent = r.u8() != 0;
+    e.colours = r.u16();
+    e.identity = r.text();
+    e.offset = r.u64();
+    e.bytes = r.u32();
 }
 
 // The image as a palette and a byte a texel, when it has 256 colours or fewer: the palette's
@@ -113,29 +119,33 @@ bool TextureBake::open() {
         return false;
     }
     bool whole = false;
-    std::uint32_t magic = 0, version = 0, count = 0, done = 0;
-    std::uint64_t index_at = 0;
-    const long footer = static_cast<long>(sizeof index_at + sizeof count + sizeof done);
-    if (get(file, magic) && get(file, version) && magic == kMagic && version == kVersion
-        && std::fseek(file, -footer, SEEK_END) == 0) {
+    if (std::fseek(file, 0, SEEK_END) == 0) {
         const long end = std::ftell(file);
-        if (get(file, index_at) && get(file, count) && get(file, done) && done == kDone
-            && end > 0 && index_at <= static_cast<std::uint64_t>(end)
-            && std::fseek(file, static_cast<long>(index_at), SEEK_SET) == 0) {
-            m_file_bytes = static_cast<std::uint64_t>(end) + static_cast<std::uint64_t>(footer);
-            m_entries.resize(count);
-            whole = true;
-            for (Entry& e : m_entries) {
-                std::uint8_t translucent = 0;
-                if (!get(file, e.key) || !get(file, e.source_bytes) || !get(file, e.width)
-                    || !get(file, e.height) || !get(file, translucent) || !get(file, e.colours)
-                    || !get(file, e.identity) || !get(file, e.offset) || !get(file, e.bytes)
-                    || e.width <= 0 || e.height <= 0 || e.colours > kMostColours
-                    || e.offset + e.bytes > index_at) {
-                    whole = false;
-                    break;
+        if (end > 8 + kFooterBytes && std::fseek(file, 0, SEEK_SET) == 0) {
+            bake_wire::In header(file, 8);
+            const bool ours = header.u32() == kMagic && header.u32() == kVersion && header.ok();
+            if (ours && std::fseek(file, end - kFooterBytes, SEEK_SET) == 0) {
+                bake_wire::In footer(file, static_cast<std::uint64_t>(kFooterBytes));
+                const std::uint64_t index_at = footer.u64();
+                const std::uint32_t count = footer.u32();
+                const bool done = footer.u32() == kDone && footer.ok();
+                const auto index_end = static_cast<std::uint64_t>(end - kFooterBytes);
+                if (done && index_at >= 8 && index_at <= index_end
+                    && count <= (index_end - index_at) / 35
+                    && std::fseek(file, static_cast<long>(index_at), SEEK_SET) == 0) {
+                    bake_wire::In index(file, index_end - index_at);
+                    m_file_bytes = static_cast<std::uint64_t>(end);
+                    m_entries.resize(count);
+                    whole = true;
+                    for (Entry& e : m_entries) {
+                        get_entry(index, e);
+                        if (!index.ok() || e.width <= 0 || e.height <= 0
+                            || e.colours > kMostColours || e.offset + e.bytes > index_at) {
+                            whole = false;
+                            break;
+                        }
+                    }
                 }
-                e.translucent = translucent != 0;
             }
         }
     }
@@ -146,8 +156,15 @@ bool TextureBake::open() {
     return whole;
 }
 
-int TextureBake::find(const std::string& key, std::uint64_t source_bytes) const {
-    for (std::size_t i = 0; i < m_entries.size(); ++i) {
+std::string TextureBake::key_in_file(const std::string& path) const {
+    const std::string in =
+        std::filesystem::path(path).lexically_relative(m_file.parent_path()).generic_string();
+    return in.empty() || in.starts_with("..") ? std::string() : in;
+}
+
+int TextureBake::find(const std::string& path, std::uint64_t source_bytes) const {
+    const std::string key = key_in_file(path);
+    for (std::size_t i = 0; !key.empty() && i < m_entries.size(); ++i) {
         if (m_entries[i].source_bytes == source_bytes && m_entries[i].key == key) {
             return static_cast<int>(i);
         }
@@ -205,22 +222,31 @@ bool TextureBake::begin() {
     if (m_out == nullptr) {
         return false;
     }
-    if (!put(m_out, kMagic) || !put(m_out, kVersion)) {
+    bool written = false;
+    {
+        bake_wire::Out header(m_out);
+        header.u32(kMagic);
+        header.u32(kVersion);
+        written = header.ok();
+    }
+    if (!written) {
         give_up();
         return false;
     }
-    m_out_at = sizeof kMagic + sizeof kVersion;
+    m_out_at = 8;
     return true;
 }
 
 int TextureBake::add(
-    const std::string& key,
+    const std::string& path,
     std::uint64_t source_bytes,
     const renderer::Rgba8Image& image,
     bool translucent,
     const std::string& identity
 ) {
-    if (m_out == nullptr || image.width <= 0 || image.height <= 0) {
+    const std::string key = key_in_file(path);
+    // A texture from outside the level's folder (a mod's) is not the file's to keep.
+    if (m_out == nullptr || image.width <= 0 || image.height <= 0 || key.empty()) {
         return -1;
     }
     Entry e;
@@ -256,15 +282,17 @@ bool TextureBake::finish() {
         return false;
     }
     const std::uint64_t index_at = m_out_at;
-    bool written = true;
-    for (const Entry& e : m_entries) {
-        const std::uint8_t translucent = e.translucent ? 1 : 0;
-        written = written && put(m_out, e.key) && put(m_out, e.source_bytes) && put(m_out, e.width)
-                  && put(m_out, e.height) && put(m_out, translucent) && put(m_out, e.colours)
-                  && put(m_out, e.identity) && put(m_out, e.offset) && put(m_out, e.bytes);
+    bool written = false;
+    {
+        bake_wire::Out w(m_out);
+        for (const Entry& e : m_entries) {
+            put_entry(w, e);
+        }
+        w.u64(index_at);
+        w.u32(static_cast<std::uint32_t>(m_entries.size()));
+        w.u32(kDone);
+        written = w.ok();
     }
-    written = written && put(m_out, index_at)
-              && put(m_out, static_cast<std::uint32_t>(m_entries.size())) && put(m_out, kDone);
     const long end = written ? std::ftell(m_out) : -1;
     written = std::fclose(m_out) == 0 && written;
     m_out = nullptr;

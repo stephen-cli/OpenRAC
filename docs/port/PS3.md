@@ -1266,11 +1266,14 @@ The read itself is baked the same way (`scene/level_bake.h`): the first load wri
 `load_level` made of the level's files to `level.baked` (the vertices and indices, the models,
 the materials, the images' sizes and their entries in `textures.baked`, the instances, the lights
 and the visibility grid: 29 MB for Kerwan), and later loads read it back in place of the glTF and
-JSON. Only the material overrides are worked out again, 1.6 s. It holds its records as they lie
-in memory, with their sizes and a signature of what it was made from (the manifest's version, the
-sizes of the manifest, the placements, the grid and `textures.baked`) in its header; a file of
-another signature, or cut short, is made again, and a level with a mod's files, a texture pack or
-another game's relighting data is read from its files as before. Kerwan's read on the other
+JSON. Only the material overrides are worked out again, 1.6 s. Its header has a signature of
+what it was made from (the manifest's version, the sizes of the manifest, the placements, the grid
+and `textures.baked`); a file of another signature, or cut short, is made again, and a level with
+a mod's files, a texture pack or another game's relighting data is read from its files as before.
+Both files are the same bytes from any system that makes them, their numbers big-endian and their
+texture paths from the level's folder ([BAKED_LEVELS.md](BAKED_LEVELS.md) has every field): what
+a build tool writes ahead of play, the game reads. Files RPCS3 made on a PC, put in the console's
+level folders, were read there as its own. Kerwan's read on the other
 thread is 4.9 s, from 10.7, and 54 MB of main memory are left in the level, from 31: the JSON
 trees and the parsers' buffers no longer break the heap up. RPCS3's pictures are the same pixel
 for pixel, read from the files and from the bake.
