@@ -1250,6 +1250,18 @@ and the levels below are made from its texels in main memory, the same means. Th
 take 1.5 s, 1.3 s of it decoding, and the stop after the loading screen is 2.1 s. RPCS3's pictures
 of Kerwan are the same pixel for pixel.
 
+A level's texels are let go between its read and its upload there (19 to 27 MB a level), so each
+PNG was decoded twice a load. The first load of a level now writes them to `textures.baked` beside
+the level's files (`scene/texture_bake.h`): each texture decoded, with its size, its translucency
+and its material identity, a texture of 256 colours or fewer as a palette and a byte a texel
+(Kerwan's 447 textures in 5.5 MB). Later loads decode nothing: the read takes what it needs from
+the file's index, and the upload reads each texture's texels in turn. Kerwan's textures then take
+0.4 s and the stop after its loading screen 1.0 s; its read on the other thread is 2.4 s shorter.
+An entry is its source file's by path and size, and a load that misses a texture removes the file
+for the next to make again. The file is written in place and is whole once its footer is: made
+under another name and renamed by the read's thread, the game's thread stopped at its next file
+read, twice of twice on the console and not in RPCS3.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

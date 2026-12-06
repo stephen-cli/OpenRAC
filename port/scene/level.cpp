@@ -275,6 +275,33 @@ int image_index(const fs::path& requested, LevelData& level) {
     }
     level.image_paths.push_back(key);
     level.overridden_images += overridden;
+    // The texture in the level's baked file: what its texels would say is there, and the texels
+    // are read from the file at the upload (read_image()).
+    std::error_code size_error;
+    const std::uint64_t file_bytes =
+        level.texture_bake ? static_cast<std::uint64_t>(fs::file_size(key, size_error)) : 0;
+    if (level.texture_bake && !level.texture_bake->making() && !size_error) {
+        if (const int baked = level.texture_bake->find(key, file_bytes); baked >= 0) {
+            const TextureBake::Entry& entry = level.texture_bake->entry(baked);
+            renderer::Rgba8Image image;
+            image.width = entry.width;
+            image.height = entry.height;
+            level.image_identities.resize(level.images.size());
+            level.image_identities.push_back(entry.identity);
+            level.image_animations.resize(level.images.size());
+            level.image_animations.emplace_back();
+            level.image_blocks.resize(level.images.size());
+            level.image_blocks.emplace_back();
+            level.deferred_images.resize(level.images.size());
+            level.deferred_images.push_back(true);
+            level.baked_images.resize(level.images.size(), -1);
+            level.baked_images.push_back(baked);
+            level.images.push_back(std::move(image));
+            level.translucent_images.push_back(entry.translucent);
+            return static_cast<int>(level.images.size() - 1);
+        }
+        level.texture_bake->missed();
+    }
     int w = 0;
     int h = 0;
     int channels = 0;
@@ -321,13 +348,21 @@ int image_index(const fs::path& requested, LevelData& level) {
     const bool deferred = pixels != nullptr && stats::process_memory().available != 0
                           && !renderer::texture_pack::has_pictures()
                           && !renderer::pcsx2_pack::enabled();
+    int baked = -1;
     if (deferred) {
         if (level.image_identities.back().empty()) {
             level.image_identities.back() =
                 materials::texture_identity(image.width, image.height, image.pixels);
         }
+        if (level.texture_bake && level.texture_bake->making() && !size_error) {
+            baked = level.texture_bake->add(
+                key, file_bytes, image, translucent, level.image_identities.back()
+            );
+        }
         std::vector<std::uint8_t>().swap(image.pixels);
     }
+    level.baked_images.resize(level.images.size(), -1);
+    level.baked_images.push_back(baked);
     level.deferred_images.resize(level.images.size());
     level.deferred_images.push_back(deferred);
     level.images.push_back(std::move(image));
@@ -743,6 +778,12 @@ Vec3 bounds_centre(const Model& model, const Mat4& matrix) {
 }
 
 renderer::Rgba8Image read_image(const LevelData& level, std::size_t image) {
+    if (level.texture_bake && image < level.baked_images.size() && level.baked_images[image] >= 0) {
+        renderer::Rgba8Image baked = level.texture_bake->read(level.baked_images[image]);
+        if (baked.width > 0) {
+            return baked;
+        }
+    }
     int w = 0;
     int h = 0;
     int channels = 0;
@@ -893,6 +934,15 @@ bool load_level(
 
     out = LevelData{};
     out.dir = dir;
+    // Where the texels are let go between the read and the upload (image_index): the level's
+    // textures baked, or the file made by this load.
+    if (stats::process_memory().available != 0 && !renderer::texture_pack::has_pictures()
+        && !renderer::pcsx2_pack::enabled()) {
+        out.texture_bake = std::make_shared<TextureBake>(dir / "textures.baked");
+        if (!out.texture_bake->open() && !out.texture_bake->begin()) {
+            out.texture_bake.reset();
+        }
+    }
     for (const fs::path& root : mod_roots) {
         std::error_code ignored;
         if (fs::is_directory(root, ignored)) {
@@ -1674,6 +1724,31 @@ bool load_level(
     );
     // The pack's HUD and effect pictures, read now behind the loading screen, not while playing.
     renderer::texture_pack::preload();
+    if (out.texture_bake) {
+        if (out.texture_bake->making()) {
+            const bool made = out.texture_bake->finish();
+            log::info(
+                "level {}: textures.baked {} ({} textures, {} bytes)",
+                out.level,
+                made ? "made" : "could not be written",
+                out.texture_bake->size(),
+                out.texture_bake->file_bytes()
+            );
+            if (!made) {
+                out.texture_bake.reset();
+                out.baked_images.clear();
+            }
+        } else {
+            log::info(
+                "level {}: {} of {} textures from textures.baked",
+                out.level,
+                std::count_if(
+                    out.baked_images.begin(), out.baked_images.end(), [](int b) { return b >= 0; }
+                ),
+                out.images.size()
+            );
+        }
+    }
     read_step("placements, instances and the rest");
     return true;
 }

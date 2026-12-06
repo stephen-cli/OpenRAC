@@ -30,6 +30,7 @@
 #include "renderer/textures/texture.h"
 #include "renderer/textures/texture_pack.h"
 #include "scene/pvs.h"
+#include "scene/texture_bake.h"
 #include "scene/tie_relight.h"
 
 namespace openrac::scene {
@@ -262,6 +263,11 @@ struct LevelData {
     // texels are 19 to 27 MB, held with its vertices until the upload. read_image() reads them
     // again, one image at a time, for the upload.
     std::vector<bool> deferred_images;
+    // The level's textures baked (scene/texture_bake.h), where the texels are let go between the
+    // read and the upload, and each image's entry there (parallel to images or shorter; -1 none):
+    // read_image() reads such an image's texels from the file.
+    std::shared_ptr<TextureBake> texture_bake;
+    std::vector<int> baked_images;
     // Parallel to images: whether some texel is below full alpha (under the chip's 0x80), which
     // the GS blends however the export's alpha mode reads (material_index).
     std::vector<bool> translucent_images;
