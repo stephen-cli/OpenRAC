@@ -1327,6 +1327,21 @@ struct SlotsDrawn {
 
 std::map<std::array<u32, 4>, SlotsDrawn> g_slots_drawn;
 
+// The draws of a picture are the last picture's, and the map is thousands of them deep: a walk
+// down it is memory the processor has to wait for at every step (2 us a draw on a console). The
+// last answers are kept by their keys' sum, one step away.
+struct SlotsFound {
+    std::array<u32, 4> key{};
+    SlotsDrawn* kept = nullptr;
+};
+
+std::array<SlotsFound, 2048> g_slots_found;
+
+SlotsFound& slots_found(const std::array<u32, 4>& key) {
+    const u32 sum = key[0] * 0x9E3779B1u ^ key[1] * 0x85EBCA77u ^ key[2] * 0xC2B2AE3Du ^ key[3];
+    return g_slots_found[(sum ^ sum >> 15) % g_slots_found.size()];
+}
+
 const SlotsDrawn* slots_drawn(u32 first, u32 count, u32 width) {
     const auto array = g.vertex_arrays.find(g.vertex_array);
     if (array == g.vertex_arrays.end()) {
@@ -1341,11 +1356,20 @@ const SlotsDrawn* slots_drawn(u32 first, u32 count, u32 width) {
         return nullptr;
     }
     const u32 written = slot_buffer->second.written + (width != 0 ? elements->second.written : 0);
+    const std::array<u32, 4> key{
+        slot.buffer, width != 0 ? array->second.elements : 0, first, count
+    };
+    SlotsFound& found = slots_found(key);
+    if (found.kept != nullptr && found.key == key && found.kept->read
+        && found.kept->written == written) {
+        return found.kept;
+    }
     if (g_slots_drawn.size() > 16384) {
         g_slots_drawn.clear();  // draws of buffers long gone
+        g_slots_found.fill({});
     }
-    SlotsDrawn& kept =
-        g_slots_drawn[{slot.buffer, width != 0 ? array->second.elements : 0, first, count}];
+    SlotsDrawn& kept = g_slots_drawn[key];
+    found = {key, &kept};
     if (kept.read && kept.written == written) {
         return &kept;
     }
@@ -1418,6 +1442,19 @@ struct LightStreams {
 
 LightStreams g_light_streams;
 
+// The streams found last, by their first texel (as g_slots_found): a picture asks for one an
+// instance, and the map of them is as deep.
+struct StreamFound {
+    u32 first = 0;
+    LightStreams::Stream* stream = nullptr;
+};
+
+std::array<StreamFound, 4096> g_streams_found;
+
+StreamFound& stream_found(u32 first) {
+    return g_streams_found[(first ^ first >> 12) % g_streams_found.size()];
+}
+
 void drop_light_streams() {
     if (!g_light_streams.of.empty()) {
         log::verbose(
@@ -1430,6 +1467,7 @@ void drop_light_streams() {
         retire(block);
     }
     g_light_streams = {};
+    g_streams_found.fill({});
 }
 
 // A piece of the streams' blocks for `bytes`; no address when the RSX has no memory for a block.
@@ -1497,7 +1535,11 @@ bool light_stream(const Image& texture, u32 first, const SlotsDrawn& drawn, u32&
         g_light_streams.buffer = drawn.buffer;
         g_light_streams.buffer_written = buffer->second.written;
     }
-    LightStreams::Stream& stream = g_light_streams.of[first];
+    StreamFound& found = stream_found(first);
+    if (found.stream == nullptr || found.first != first) {
+        found = {first, &g_light_streams.of[first]};
+    }
+    LightStreams::Stream& stream = *found.stream;
     const bool covers = stream.memory.address != nullptr && stream.first_vertex <= drawn.range[0]
                         && drawn.range[1] < stream.first_vertex + stream.vertices;
     if (!covers) {
@@ -1530,6 +1572,7 @@ bool light_stream(const Image& texture, u32 first, const SlotsDrawn& drawn, u32&
         stream.memory = stream_memory((to - from + 1) * 4);
         if (stream.memory.address == nullptr) {
             g_light_streams.of.erase(first);
+            found = {};
             return false;
         }
         stream.first_vertex = from;

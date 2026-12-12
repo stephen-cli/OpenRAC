@@ -1408,6 +1408,19 @@ Two things off it since, each with RPCS3's pictures of Kerwan the same in every 
   times. The layer keeps the blocks given back, by rounded size, for the next request
   (`allocate`, `give_back`: 16 MB at most, a block unused for 600 frames returned): 18.9 to
   16.6 ms a job, 27.7 to 29.2 pictures a second.
+- A draw's light slots and an instance's colours were each found by a walk down a sorted map
+  thousands of entries deep (2 of a draw's 7 us of state, measured a step at a time). The last
+  answers are kept by their keys' sum (`g_slots_found`, `g_streams_found`): 17.6 to 16.8 ms a
+  job over the benchmark, 29.1 to 29.5 pictures a second.
+
+Tried and taken out: telling the RSX a vertex array, a texture or a draw's constants only when
+they change. The pictures were the same and the job no shorter (17.9 ms): the words written to
+the command buffer are not what a draw's state costs.
+
+What a heavy picture of Kerwan costs the render thread (a capture of 20 s, 23.5 ms a job): ties
+10.6 (their visibility 2.2, solid 4.1, cutout 1.1, translucent 3.1), mobys 3.8, terrain 2.5,
+effects 1.6, the 2D layer 1.5, the hero's shadow 1.5, shrubs 0.9. No one step holds it: a draw
+is 7 us of state and an instance 1.3 us, of some 450 draws and 2,500 to 3,900 instances.
 
 ## 7. Next steps
 
