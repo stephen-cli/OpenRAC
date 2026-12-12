@@ -133,6 +133,10 @@ struct MobySequence {
 // game's memory, where a moby's +0x68 / +0x6c point at its two keys.
 MobyFrame parse_frame(ByteView base, std::size_t offset);
 
+// The same keyframe read into `into`, whose vectors keep the memory they have: for a reader of
+// hundreds of keys a tick. What `into` holds after a throw is not a frame.
+void parse_frame(ByteView base, std::size_t offset, MobyFrame& into);
+
 // A sequence at `offset` of `base`; frame pointers are relative to `base`
 // (the class blob, or a ratchet_seq lump for Ratchet's own sequences).
 MobySequence parse_sequence(ByteView base, std::size_t offset);

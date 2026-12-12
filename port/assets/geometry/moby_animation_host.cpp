@@ -26,14 +26,23 @@ constexpr std::size_t kRecords = 0x70;
 constexpr F3 kUnit = {1.0f, 1.0f, 1.0f};
 
 // A joint's local values, then (once the chain has reached it) its matrix: three axis rows and
-// the translation row.
+// the translation row. Without initial values: a pose sets those of the joints it has (begin), and
+// the 112 records a pose has room for were 10 KB cleared for a moby of ten joints.
 struct Joint {
-    F4 quat{};
-    F3 scale = kUnit;
-    bool scaled = false;  // the scale enters the local matrix
-    F3 trans{};
-    F3 trans_b{};
-    std::array<F3, 4> matrix{};
+    F4 quat;
+    F3 scale;
+    bool scaled;  // the scale enters the local matrix
+    F3 trans;
+    F3 trans_b;
+    std::array<F3, 4> matrix;
+
+    // As a joint starts: no turn read yet, no scale, at its rest translation.
+    void begin(const F3& rest) {
+        quat = {};
+        scale = kUnit;
+        scaled = false;
+        trans = trans_b = rest;
+    }
 };
 
 f32 from_bits(u32 bits) {
@@ -153,12 +162,19 @@ std::optional<std::vector<JointMatrix>> evaluate_keys_host(
     }
 
     std::array<Joint, kRecords> joints;
+    for (std::size_t j = 0; j < n; ++j) {
+        joints[j].begin(anim.rest[j]);
+    }
+    // A joint's scale after the chain, by its number, in each key: 1 for a joint only one key
+    // scales so. Only the joints a key names are read, so only those are set.
     std::array<F3, 256> post_a;
     std::array<F3, 256> post_b;
-    post_a.fill(kUnit);
-    post_b.fill(kUnit);
-    for (std::size_t j = 0; j < n; ++j) {
-        joints[j].trans = joints[j].trans_b = anim.rest[j];
+    for (const MobyFrame* key : {fa, fb}) {
+        for (std::size_t r = 0; key != nullptr && r < key->scales.size(); ++r) {
+            if (!key->scales[r].inherited()) {
+                post_a[key->scales[r].joint] = post_b[key->scales[r].joint] = kUnit;
+            }
+        }
     }
     std::vector<u8> post_list;
 

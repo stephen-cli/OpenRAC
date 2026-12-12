@@ -109,6 +109,19 @@ public:
     std::vector<T> read_array(
         std::size_t offset, std::size_t count, std::string_view what = "array"
     ) const {
+        std::vector<T> values;
+        read_array(values, offset, count, what);
+        return values;
+    }
+
+    // The same records into `values`, which keeps the memory it has when they fit in it.
+    template <typename T>
+    void read_array(
+        std::vector<T>& values,
+        std::size_t offset,
+        std::size_t count,
+        std::string_view what = "array"
+    ) const {
         static_assert(std::is_trivially_copyable_v<T>);
 
         // Reject a count whose records cannot fit in the buffer before multiplying count by size.
@@ -117,7 +130,7 @@ public:
         }
 
         check(offset, count * sizeof(T), what);
-        std::vector<T> values(count);
+        values.resize(count);
 
         // memcpy from a null data pointer is undefined, so an empty array copies nothing.
         if (count != 0) {
@@ -128,8 +141,6 @@ public:
                 byte_order::swap_in_place(value);
             }
         }
-
-        return values;
     }
 
     u8 u8_at(std::size_t o) const { return read<u8>(o, "u8"); }

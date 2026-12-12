@@ -51,8 +51,7 @@ std::optional<std::size_t> scratchpad_record(u32 word) {
 
 // Reads and validates the frame at `at`: its header, the quaternion, scale and translation
 // arrays and a copy of the payload. The header's sizes must agree with each other.
-MobyFrame read_frame(ByteView b, std::size_t at) {
-    MobyFrame f;
+void read_frame(ByteView b, std::size_t at, MobyFrame& f) {
     f.header = b.read<MobyFrameHeader>(at, "moby frame header");
     const std::size_t qb = f.header.quat_bytes;
     const std::size_t to = f.header.trans_offset;
@@ -81,10 +80,15 @@ MobyFrame read_frame(ByteView b, std::size_t at) {
     }
 
     const ByteView payload = b.sub(at + 0x10, std::size_t{f.header.qwc} * 16, "moby frame payload");
-    f.quats = payload.read_array<std::array<s16, 4>>(0, qb / 8, "moby frame quaternions");
-    f.scales = payload.read_array<MobyScaleRecord>(qb, (to - qb) / 8, "moby frame scale records");
-    f.trans = payload.read_array<MobyTransRecord>(to, tc, "moby frame translation records");
-    f.payload = payload.to_vector();
+    payload.read_array(f.quats, 0, qb / 8, "moby frame quaternions");
+    payload.read_array(f.scales, qb, (to - qb) / 8, "moby frame scale records");
+    payload.read_array(f.trans, to, tc, "moby frame translation records");
+    f.payload.assign(payload.data(), payload.data() + payload.size());
+}
+
+MobyFrame read_frame(ByteView b, std::size_t at) {
+    MobyFrame f;
+    read_frame(b, at, f);
     return f;
 }
 
@@ -164,6 +168,10 @@ std::array<f32, 3> trans_value(const MobyTransRecord& r) {
 // Reads the frame at `offset` of a blob.
 MobyFrame parse_frame(ByteView base, std::size_t offset) {
     return read_frame(base, offset);
+}
+
+void parse_frame(ByteView base, std::size_t offset, MobyFrame& into) {
+    read_frame(base, offset, into);
 }
 
 // The quaternion of joint `j` from the payload; zero lanes where the payload is short.

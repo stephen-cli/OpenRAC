@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <vector>
@@ -57,20 +59,68 @@ bool inside(std::span<const std::uint8_t> ram, std::uint32_t address, std::size_
     return address != 0 && address + bytes <= ram.size();
 }
 
-// A key where the moby points; none when there is no pointer or what is there is not a
-// frame (a blend's snapshot slot the port never filled is all zero: no quaternions).
-std::optional<rac1::MobyFrame> key_at(
-    std::span<const std::uint8_t> ram, std::uint32_t address, std::size_t joints
+// What a pose is read into, kept from one pose to the next: the keys' frames and the bytes they
+// are parsed from keep their memory, so a pose takes none. A hundred mobys a tick at two keys of
+// four vectors each were some 800 allocations, a quarter of a pose's time on the PS3.
+struct PoseScratch {
+    // The moby's two keys, then two for each of its pose layers.
+    std::array<rac1::MobyFrame, 14> frames;
+    std::size_t used = 0;
+    std::vector<std::uint8_t> bytes;
+};
+
+std::mutex g_scratch_lock;
+std::vector<std::unique_ptr<PoseScratch>> g_scratch;
+
+// A scratch of this call's own, given back at its end.
+class ScratchHold {
+public:
+    ScratchHold() {
+        const std::lock_guard<std::mutex> lock(g_scratch_lock);
+        if (!g_scratch.empty()) {
+            m_scratch = std::move(g_scratch.back());
+            g_scratch.pop_back();
+        }
+        if (!m_scratch) {
+            m_scratch = std::make_unique<PoseScratch>();
+        }
+        m_scratch->used = 0;
+    }
+
+    ~ScratchHold() {
+        const std::lock_guard<std::mutex> lock(g_scratch_lock);
+        g_scratch.push_back(std::move(m_scratch));
+    }
+
+    ScratchHold(const ScratchHold&) = delete;
+    ScratchHold& operator=(const ScratchHold&) = delete;
+
+    PoseScratch& operator*() { return *m_scratch; }
+
+    PoseScratch* operator->() { return m_scratch.get(); }
+
+private:
+    std::unique_ptr<PoseScratch> m_scratch;
+};
+
+// A key where the moby points, in one of `scratch`'s frames; null when there is no pointer, what
+// is there is not a frame (a blend's snapshot slot the port never filled is all zero: no
+// quaternions) or the frames are all taken.
+const rac1::MobyFrame* key_at(
+    std::span<const std::uint8_t> ram,
+    std::uint32_t address,
+    std::size_t joints,
+    PoseScratch& scratch
 ) {
-    if (!inside(ram, address, 0x10)) {
-        return std::nullopt;
+    if (!inside(ram, address, 0x10) || scratch.used == scratch.frames.size()) {
+        return nullptr;
     }
     // The header's quaternion bytes (+8) tell a frame from what is not one before any of it is
     // copied.
     const std::uint32_t frame = ram_address(address, ram.size());
     const auto quat_bytes = guest_memory::read<std::uint16_t>(ram, frame + 8);
     if (quat_bytes == 0 || quat_bytes > 8 * kMaxJoints || joints == 0) {
-        return std::nullopt;
+        return nullptr;
     }
     // The parser reads the console's bytes in a row: the header and the payload its quadword
     // count (+6) gives are copied out for it, some hundreds of bytes for a class's joints; a frame
@@ -79,20 +129,39 @@ std::optional<rac1::MobyFrame> key_at(
         0x10 + 16 * std::size_t{guest_memory::read<std::uint16_t>(ram, frame + 6)},
         ram.size() - frame
     );
-    std::array<std::uint8_t, 0x1000> small;
-    std::vector<std::uint8_t> large;
-    std::uint8_t* copy = small.data();
-    if (bytes > small.size()) {
-        large.resize(bytes);
-        copy = large.data();
-    }
-    guest_memory::read_bytes(copy, ram, frame, bytes);
+    scratch.bytes.resize(bytes);
+    guest_memory::read_bytes(scratch.bytes.data(), ram, frame, bytes);
+    rac1::MobyFrame& into = scratch.frames[scratch.used];
     try {
-        return rac1::parse_frame(assets::ByteView(copy, bytes), 0);
+        rac1::parse_frame(assets::ByteView(scratch.bytes.data(), bytes), 0, into);
     } catch (const assets::AssetError&) {
-        return std::nullopt;
+        return nullptr;
     }
+    ++scratch.used;
+    return &into;
 }
+
+// A class as a pose reads it, with its inverse bind matrices (`bound`) and without (`plain`,
+// for the pose matrices), and the bytes of the game's memory it was read from: its skeleton's,
+// then its rest translations'.
+struct KeptClass {
+    std::uint32_t address = 0;
+    std::size_t joints = 0;
+    std::uint32_t skeleton = 0;
+    std::uint32_t common_trans = 0;
+    std::vector<std::uint8_t> bytes;
+    rac1::MobyAnimClass bound;
+    rac1::MobyAnimClass plain;
+};
+
+// The classes read, by address. A class's skeleton and rest translations are nearly always what
+// they were at the pose before, and reading their numbers again was 6 of a pose's 33 microseconds
+// on the PS3: a kept class is used while the memory's bytes are the ones it was read from (some
+// class's do change in play: kept by the level alone, a recorded Kerwan run left its path).
+// Only where a pose is worked out in the host's floats, whose poses run one at a time.
+std::mutex g_classes_lock;
+std::vector<std::unique_ptr<KeptClass>> g_classes;
+constexpr std::size_t kClassesKept = 512;
 
 // Whether a pose is evaluated in the host's floats (evaluate_keys_host).
 #if defined(__lv2ppu__)
@@ -154,8 +223,9 @@ std::optional<KeyGap> key_gap(
     if (joints == 0 || joints > kMaxJoints) {
         return std::nullopt;
     }
-    const auto ka = key_at(ram, a, joints);
-    const auto kb = key_at(ram, b, joints);
+    ScratchHold scratch;
+    const rac1::MobyFrame* ka = key_at(ram, a, joints, *scratch);
+    const rac1::MobyFrame* kb = key_at(ram, b, joints, *scratch);
     if (!ka || !kb) {
         return std::nullopt;
     }
@@ -238,18 +308,19 @@ std::vector<rac1::JointMatrix> evaluate_moby(
     const auto seq_a = at<std::uint8_t>(ram, fields + 2);
     const auto seq_b = at<std::uint8_t>(ram, fields + 3);
     float t = at<float>(ram, fields + 4);
-    std::optional<rac1::MobyFrame> a =
-        key_at(ram, keys ? keys->a : at<std::uint32_t>(ram, fields + 0x18), joints);
-    std::optional<rac1::MobyFrame> b =
-        key_at(ram, keys ? keys->b : at<std::uint32_t>(ram, fields + 0x1C), joints);
+    ScratchHold scratch;
+    const rac1::MobyFrame* a =
+        key_at(ram, keys ? keys->a : at<std::uint32_t>(ram, fields + 0x18), joints, *scratch);
+    const rac1::MobyFrame* b =
+        key_at(ram, keys ? keys->b : at<std::uint32_t>(ram, fields + 0x1C), joints, *scratch);
     bool plain = keys ? keys->plain : seq_a == seq_b && frame_b == frame_a + 1;
     if (keys) {
         t = keys->t;
     }
     if (!a && b) {
         // Key A missing (a snapshot the port has not written): the target key alone.
-        a = std::move(b);
-        b.reset();
+        a = b;
+        b = nullptr;
         t = 0.0f;
     } else if (a && !b) {
         t = 0.0f;
@@ -263,28 +334,74 @@ std::vector<rac1::JointMatrix> evaluate_moby(
 
     // The class as MobyAnimEval reads it: the inverse bind matrices, the rest translations and
     // the parent words (0x70000000 + 0x40 * parent, the scratchpad record of the parent).
-    rac1::MobyAnimClass anim;
-    anim.joint_count = joints;
-    anim.skeleton.resize(joints);
-    anim.rest.resize(joints);
-    anim.parent_word.resize(joints);
-    // Both tables lie whole in memory (checked above): read in runs, not a number at a time.
-    const std::uint32_t skeleton_at = ram_address(skeleton, ram.size());
-    const std::uint32_t rest_at = ram_address(common_trans, ram.size());
-    for (std::size_t j = 0; j < joints; ++j) {
-        if (bind) {
-            for (std::size_t r = 0; r < 4; ++r) {
-                guest_memory::read_numbers(
-                    anim.skeleton[j][r].data(), ram, skeleton_at + 0x40 * j + 0x10 * r, 4
-                );
+    const auto read_class = [&](rac1::MobyAnimClass& anim, bool with_bind) {
+        anim.joint_count = joints;
+        anim.skeleton.resize(joints);
+        anim.rest.resize(joints);
+        anim.parent_word.resize(joints);
+        // Both tables lie whole in memory (checked above): read in runs, not a number at a time.
+        const std::uint32_t skeleton_at = ram_address(skeleton, ram.size());
+        const std::uint32_t rest_at = ram_address(common_trans, ram.size());
+        for (std::size_t j = 0; j < joints; ++j) {
+            if (with_bind) {
+                for (std::size_t r = 0; r < 4; ++r) {
+                    guest_memory::read_numbers(
+                        anim.skeleton[j][r].data(), ram, skeleton_at + 0x40 * j + 0x10 * r, 4
+                    );
+                }
+            } else {
+                anim.skeleton[j] = rac1::kIdentityJoint;
             }
-        } else {
-            anim.skeleton[j] = rac1::kIdentityJoint;
+            const std::size_t rec = rest_at + 0x10 * j;
+            guest_memory::read_numbers(anim.rest[j].data(), ram, rec, 3);
+            anim.parent_word[j] = guest_memory::read<std::uint32_t>(ram, rec + 0xC);
         }
-        const std::size_t rec = rest_at + 0x10 * j;
-        guest_memory::read_numbers(anim.rest[j].data(), ram, rec, 3);
-        anim.parent_word[j] = guest_memory::read<std::uint32_t>(ram, rec + 0xC);
+    };
+    rac1::MobyAnimClass read_now;
+    const rac1::MobyAnimClass* class_read = nullptr;
+    const std::uint32_t skeleton_bytes_at = ram_address(skeleton, ram.size());
+    const std::uint32_t rest_bytes_at = ram_address(common_trans, ram.size());
+    // Tables at multiples of 16 lie in the memory as runs of whole rows, whatever the memory's
+    // layout (common/guest_memory.h): their bytes can be compared as they lie.
+    if (kHostFloats && skeleton_bytes_at % 16 == 0 && rest_bytes_at % 16 == 0) {
+        const std::lock_guard<std::mutex> lock(g_classes_lock);
+        const std::uint8_t* skeleton_bytes = ram.data() + skeleton_bytes_at;
+        const std::uint8_t* rest_bytes = ram.data() + rest_bytes_at;
+        const std::size_t skeleton_size = 0x40 * joints;
+        const std::size_t rest_size = 0x10 * joints;
+        const auto kept = std::find_if(g_classes.begin(), g_classes.end(), [&](const auto& k) {
+            return k->address == cls;
+        });
+        KeptClass* found = kept != g_classes.end() ? kept->get() : nullptr;
+        if (found == nullptr) {
+            if (g_classes.size() == kClassesKept) {
+                g_classes.clear();
+            }
+            found = g_classes.emplace_back(std::make_unique<KeptClass>()).get();
+            found->address = cls;
+        }
+        if (found->joints != joints || found->skeleton != skeleton
+            || found->common_trans != common_trans
+            || std::memcmp(found->bytes.data(), skeleton_bytes, skeleton_size) != 0
+            || std::memcmp(found->bytes.data() + skeleton_size, rest_bytes, rest_size) != 0) {
+            found->joints = joints;
+            found->skeleton = skeleton;
+            found->common_trans = common_trans;
+            found->bytes.assign(skeleton_bytes, skeleton_bytes + skeleton_size);
+            found->bytes.insert(found->bytes.end(), rest_bytes, rest_bytes + rest_size);
+            read_class(found->bound, true);
+            found->plain = found->bound;
+            std::fill(
+                found->plain.skeleton.begin(), found->plain.skeleton.end(), rac1::kIdentityJoint
+            );
+        }
+        class_read = bind ? &found->bound : &found->plain;
     }
+    if (class_read == nullptr) {
+        read_class(read_now, bind);
+        class_read = &read_now;
+    }
+    const rac1::MobyAnimClass& anim = *class_read;
     // The joint-modifier list (moby +0x64, each node's next at +8): what spins a vendor's
     // hologram and its logo's text, turns an NPC's head. Its order is the game's, head first.
     std::vector<rac1::JointModifier> mods;
@@ -311,8 +428,6 @@ std::vector<rac1::JointMatrix> evaluate_moby(
     // The pose layers (moby +0x60, each node's next at +0x1C, PAL func_L00_00250060 links them in
     // front): Ratchet's weapon arm, its keys at +0x38 / +0x3C ready in his joint layout. Without them
     // his arms kept the unarmed idle and a gun hung from his lowered hand.
-    std::vector<rac1::MobyFrame> layer_keys;
-    layer_keys.reserve(16);
     std::vector<rac1::PoseLayer> layers;
     for (std::uint32_t node = at<std::uint32_t>(ram, fields + 0x10);
          inside(ram, node, 0x40) && layers.size() < 6;
@@ -351,17 +466,19 @@ std::vector<rac1::JointMatrix> evaluate_moby(
         }
         l.plain = at<std::uint8_t>(ram, node + 0x22) == at<std::uint8_t>(ram, node + 0x23)
                   && at<std::uint8_t>(ram, node + 0x21) == at<std::uint8_t>(ram, node + 0x20) + 1;
-        auto ka = key_at(ram, at<std::uint32_t>(ram, node + 0x38), joints);
-        auto kb = l.t != 0.0f ? key_at(ram, at<std::uint32_t>(ram, node + 0x3C), joints) : std::nullopt;
+        // A layer whose keys are not both there gives its frames back.
+        const std::size_t frames_before = scratch->used;
+        const rac1::MobyFrame* ka =
+            key_at(ram, at<std::uint32_t>(ram, node + 0x38), joints, *scratch);
+        const rac1::MobyFrame* kb =
+            l.t != 0.0f ? key_at(ram, at<std::uint32_t>(ram, node + 0x3C), joints, *scratch)
+                        : nullptr;
         if (!ka || (l.t != 0.0f && !kb)) {
+            scratch->used = frames_before;
             continue;
         }
-        layer_keys.push_back(std::move(*ka));
-        l.a = &layer_keys.back();
-        if (kb) {
-            layer_keys.push_back(std::move(*kb));
-            l.b = &layer_keys.back();
-        }
+        l.a = ka;
+        l.b = kb;
         layers.push_back(std::move(l));
     }
     {
@@ -374,13 +491,12 @@ std::vector<rac1::JointMatrix> evaluate_moby(
     // floats: the palette that is drawn and the pose matrices the game reads (bind false, some 14
     // a Kerwan update at 0.1 ms each in integers), a last place apart from the console's.
     if (kHostFloats) {
-        auto on_host =
-            rac1::evaluate_keys_host(anim, &*a, b ? &*b : nullptr, t, plain, mods, layers);
+        auto on_host = rac1::evaluate_keys_host(anim, a, b, t, plain, mods, layers);
         if (on_host) {
             return std::move(*on_host);
         }
     }
-    return rac1::evaluate_keys(anim, &*a, b ? &*b : nullptr, t, plain, mods, layers);
+    return rac1::evaluate_keys(anim, a, b, t, plain, mods, layers);
 }
 
 }  // namespace
