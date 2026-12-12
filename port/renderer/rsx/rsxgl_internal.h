@@ -374,6 +374,9 @@ bool frame_done(u32 frame);
 
 // rsxgl_objects.cpp
 Memory allocate(u32 bytes);
+// Memory nothing queued reads any more, from allocate or allocate_surface: kept for the next
+// allocate of its size, or the RSX allocator's again.
+void give_back(void* address);
 
 // What the RSX draws into is a tiled region of its memory: rows of one of the RSX's own
 // pitches, from a multiple of 64 KB and 64 KB whole, and bound as a region while it is drawn

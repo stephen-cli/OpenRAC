@@ -1398,6 +1398,17 @@ thread waits 3 to 5 ms a tick for it there. The layer's own part of such a job i
 its wait for a flip none, so the RSX is not what holds it: about 20 ms is the renderers' own
 work on the processor. That is the next thing to take apart.
 
+Two things off it since, each with RPCS3's pictures of Kerwan the same in every pixel:
+
+- A texture read in another layout than it was sent in (`reinterpret_at`, the animated textures,
+  a third of the frames) was laid into a copy of GS memory and read back a nibble at a time. The
+  map from the result's nibbles to the rectangle's is kept for each geometry now (0 of 200
+  readings differ from the old way): 19.3 to 18.9 ms a job.
+- The RSX's allocator (`rsxMemalign`, `rsxFree`) is slow on a console, and a frame asked it nine
+  times. The layer keeps the blocks given back, by rounded size, for the next request
+  (`allocate`, `give_back`: 16 MB at most, a block unused for 600 frames returned): 18.9 to
+  16.6 ms a job, 27.7 to 29.2 pictures a second.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

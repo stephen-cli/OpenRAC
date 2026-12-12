@@ -366,7 +366,7 @@ void present() {
         u32 offset = 0;
         rsxAddressToOffset(given_up.memory, &offset);
         unbind_surface(offset);
-        rsxFree(given_up.memory);
+        give_back(given_up.memory);
         return true;
     });
 }

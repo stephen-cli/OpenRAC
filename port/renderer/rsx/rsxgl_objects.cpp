@@ -6,9 +6,12 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstring>
 #include <span>
 #include <string_view>
+#include <unordered_map>
+#include <vector>
 
 #include "common/log.h"
 #include "renderer/rsx/rsxgl_internal.h"
@@ -17,15 +20,88 @@ namespace openrac::rsxgl {
 
 using namespace openrac::gl;
 
+namespace {
+
+// The RSX's allocator takes a tenth of a millisecond a call on a console, and a frame asks nine
+// times (its buffers' new stores, the copies' vertices). Blocks given back are kept by size and
+// handed out again: sizes are rounded up to a few a power of two, so that a buffer a little
+// longer or shorter than last frame's finds one.
+constexpr u32 kLargestKept = 2u << 20;  // a block over this goes back to the allocator
+constexpr u32 kMostKept = 16u << 20;    // of all the blocks kept
+constexpr u32 kKeptFrames = 600;        // a block not asked for in this many frames goes back
+
+struct KeptBlock {
+    void* address = nullptr;
+    u32 size = 0;
+    u32 frame = 0;  // State::frame when it was given back
+};
+
+std::vector<KeptBlock> g_kept;
+u32 g_kept_bytes = 0;
+std::unordered_map<void*, u32> g_block_sizes;  // of every block allocate has out
+
+u32 block_size(u32 bytes) {
+    if (bytes <= 4096) {
+        return std::max<u32>((bytes + 63) & ~63u, 64);
+    }
+    const u32 step = std::bit_floor(bytes) / 4;
+    return (bytes + step - 1) & ~(step - 1);
+}
+
+void drop_kept(u32 older_than) {
+    std::erase_if(g_kept, [&](const KeptBlock& block) {
+        if (block.frame >= older_than) {
+            return false;
+        }
+        g_kept_bytes -= block.size;
+        rsxFree(block.address);
+        return true;
+    });
+}
+
+}  // namespace
+
 Memory allocate(u32 bytes) {
     Memory memory;
-    memory.address = rsxMemalign(64, bytes);
+    const u32 size = block_size(bytes);
+    const auto kept = std::find_if(g_kept.rbegin(), g_kept.rend(), [&](const KeptBlock& block) {
+        return block.size == size;
+    });
+    if (kept != g_kept.rend()) {
+        memory.address = kept->address;
+        g_kept_bytes -= size;
+        g_kept.erase(std::next(kept).base());
+    } else {
+        memory.address = rsxMemalign(64, size);
+        if (memory.address == nullptr && !g_kept.empty()) {
+            drop_kept(~0u);
+            memory.address = rsxMemalign(64, size);
+        }
+    }
     if (memory.address == nullptr) {
         log::error("rsxgl: no RSX memory for {} bytes", bytes);
         return memory;
     }
+    g_block_sizes[memory.address] = size;
     rsxAddressToOffset(memory.address, &memory.offset);
     return memory;
+}
+
+void give_back(void* address) {
+    drop_kept(g.frame > kKeptFrames ? g.frame - kKeptFrames : 0);
+    const auto found = g_block_sizes.find(address);
+    if (found == g_block_sizes.end()) {
+        rsxFree(address);  // a surface's region
+        return;
+    }
+    const u32 size = found->second;
+    g_block_sizes.erase(found);
+    if (size > kLargestKept || g_kept_bytes + size > kMostKept) {
+        rsxFree(address);
+        return;
+    }
+    g_kept.push_back({address, size, g.frame});
+    g_kept_bytes += size;
 }
 
 namespace {
