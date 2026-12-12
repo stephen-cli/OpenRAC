@@ -285,7 +285,7 @@ reading its commands: a queue it has stopped reading is otherwise a
 program that hangs in silence.
 
 Every 120 frames the verbose log has a line of what the layer did
-(`rsxgl: 120 frames: 904 draws, 0 left out, 120 copies`): draws left out
+(`rsxgl: 120 frames: 904 draws (0 written in place) of 904 asked for, 0 left out, 120 copies`): draws left out
 are draws of a program the layer has no RSX program for, and no draws at
 all is a renderer that was given nothing to draw.
 
