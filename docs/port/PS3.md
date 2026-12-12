@@ -1284,6 +1284,75 @@ for pixel, read from the files and from the bake.
 | The level's read | 12 s on the game's thread | 4.9 s on another, during the flight |
 | Main memory left in the level | 33 MB | 54 MB |
 
+### A picture's share of the game's thread (2026-12-12)
+
+Kerwan's benchmark stood at 27.8 ticks, 20.4 pictures and 54.4 updates a second. `pace:` now ends
+with where the window thread's time went, a tick (`PaceSpan`, `frontend/state.h`): the game (what
+is left), the next frame's mobys posed while the last frame is drawn, the wait for the render
+thread, and the tick's read and handoff. It costs two clock reads a part, where a capture costs
+milliseconds a tick.
+
+| Kerwan, ms a tick | the game | posing ahead | waiting for the render thread | the read and handoff |
+|---|---|---|---|---|
+| before | 24.3 | 4.0 | 2.2 | 5.9 |
+| now | 23.0 | 3.3 | 2.0 | 3.9 |
+
+The render thread is hardly waited for: a picture is limited by the game's thread. A tick with a
+picture took some 38 ms of it against the 33.3 ms two updates last, so the game fell a field
+behind every three or four ticks and a frame was left out to catch up. What a picture cost that
+thread beyond the game's own updates, and what was taken off it:
+
+- **A pose's setup.** A moby's pose took 33 microseconds, and half of that was not arithmetic:
+  the class's skeleton and rest translations read again a number at a time (6), the two keys
+  parsed into new vectors (9), and the evaluator's records cleared for 112 joints when a moby
+  has ten. The keys are parsed into frames kept from pose to pose (`PoseScratch`,
+  `parse_frame` into a frame), the evaluator sets the joints it has, and a class is read once
+  and used while the memory's bytes are the ones it was read from (`KeptClass`,
+  `scene/moby_pose.cpp`): a compare of the bytes as they lie, so a class whose tables the game
+  changed is read again.
+- **Poses of what is not seen.** The game's draw distances pass some 160 of Kerwan's mobys a
+  tick, and the scene's own test then leaves about 125 of them out of the picture, after their
+  poses were worked out. A skinned moby whose sphere, twice as large, is outside the camera's
+  four sides opened a little is now left out before its pose (`pose_mobys`, `View`), on a
+  console alone, where the picture is the game's own 4:3 frame from the camera as the game left
+  it. The scene tests the sphere's box against the same frustum, so nothing it would draw is
+  left out: a build that ran the scene's test on every moby left out found none of 505,187 that
+  the scene would have drawn.
+- **The walk of the moby table.** Some 870 mobys are read each tick and the game's draw distance
+  test run on about 780 of them, in the console's arithmetic in software. The test answers in the
+  host's floats when a moby is beyond its distance or well within it by a margin many times
+  what the two arithmetics can differ by (`moby_proc_distance`), and only a moby near a limit
+  goes through the console's arithmetic. A moby is read into its place in the state's list
+  (`read_live_moby_into`): built apart and copied there, its floats were stored and read
+  straight back as words, the processor's fifty-cycle stall for each.
+
+| Kerwan, the console | ticks a second | pictures | updates |
+|---|---|---|---|
+| before | 27.8 | 20.4 | 54.4 |
+| a pose's setup | 28.4 | 22.2 | 55.5 |
+| and only what is seen posed | 29.9 | 24.5 | 55.3 |
+| and the walk | 31.4 | 26.6 | 56.9 |
+
+RPCS3's 43 pictures of Kerwan are the same in every pixel as before the round.
+
+**The recorded run is no proof of a round any more.** A recording has the pad by the game's
+update, and the game takes the pad once a tick. While every tick was late and ran two updates,
+a replay's ticks began where the recording's did. Now some ticks are on time and run one: a
+change of the pad can come an update early or late, and the same build left the recorded path
+at update 17,145 in one run and held it in the next. Nor is the replay unpaced
+(`OPENRAC_UNCAPPED=1`, one update every tick): two runs of a build agree in every line, and a
+build 9% faster ends a few bolts apart, the game's waits on sound falling on other ticks. This
+round was checked in the code itself: a build that worked every pose out the committed way
+beside the new one (the class read anew, the keys parsed anew, the committed evaluator) and
+ran the console's arithmetic beside every quick draw distance answer found 0 of 520,000 poses,
+0 of 1,045,420 keys and 0 of 7,681,602 quick answers apart over the benchmark. A recording
+that keeps each tick's updates, for a replay to run the same, is still to be made.
+
+How the costs were found: `-finstrument-functions` on the
+renderer's, the scene's and the frontend's objects with hooks that charge a function its own
+time, a table for the render thread and one for the window thread; then timers around the parts
+of a pose.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.
