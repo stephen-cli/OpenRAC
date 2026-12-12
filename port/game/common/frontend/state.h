@@ -434,11 +434,53 @@ struct Pacing {
     // The kept tick has not been drawn yet (the cap held its own frame back): the next frame drawn
     // is its first.
     bool first_pending = false;
+    // The window thread's time since the last `pace:` line, by PacePart (PaceSpan adds to it).
+    std::array<std::chrono::steady_clock::duration, 3> spent{};
 };
 
 // When frames reach the display, for the window's whole life. Only the thread that opened the
 // window touches it.
 extern Pacing pacing;
+
+// What the window thread does at a tick besides running the game, for the `pace:` line: the next
+// frame's mobys posed while the last frame is still drawn (prepare_frame), the wait for the render
+// thread and its frame's presentation (finish_render), and the tick's read and handoff (frame).
+enum class PacePart {
+    Posed,
+    Render,
+    Frame
+};
+
+// A stretch of one part, on the window thread alone. A stretch within another is taken off the
+// outer one's time.
+class PaceSpan {
+public:
+    explicit PaceSpan(PacePart part)
+        : m_part(part),
+          m_outer(s_current),
+          m_began(std::chrono::steady_clock::now()) {
+        s_current = this;
+    }
+
+    ~PaceSpan() {
+        const auto took = std::chrono::steady_clock::now() - m_began;
+        pacing.spent[static_cast<std::size_t>(m_part)] += took - m_within;
+        if (m_outer != nullptr) {
+            m_outer->m_within += took;
+        }
+        s_current = m_outer;
+    }
+
+    PaceSpan(const PaceSpan&) = delete;
+    PaceSpan& operator=(const PaceSpan&) = delete;
+
+private:
+    static inline PaceSpan* s_current = nullptr;
+    PacePart m_part;
+    PaceSpan* m_outer;
+    std::chrono::steady_clock::time_point m_began;
+    std::chrono::steady_clock::duration m_within{};
+};
 
 // Where a scripted run is (port/tools/regress): the game mode as frame() last read it, and the
 // window frame at which the player got control (-1 before). Control is a level's game mode 0 (play)

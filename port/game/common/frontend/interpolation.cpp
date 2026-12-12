@@ -569,6 +569,7 @@ bool finish_render() try {
     if (!render_pending()) {
         return !g || !g->render_failed;
     }
+    const PaceSpan span(PacePart::Render);
     const auto started = std::chrono::steady_clock::now();
     bool stall_logged = false;
     while (!g->render_worker->ready_until(

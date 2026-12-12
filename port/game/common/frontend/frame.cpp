@@ -2725,7 +2725,8 @@ void draw_tick_frame() {
 }
 
 // The run's pace in the verbose log, every 300 ticks: the game's ticks, the ticks given a frame
-// of their own and the game's updates (its speed: a field's worth each), a second. A performance
+// of their own and the game's updates (its speed: a field's worth each), a second; then where the
+// window thread's time went, a tick (PacePart; the game is what is left of it). A performance
 // capture costs milliseconds a tick itself; this costs nothing to speak of.
 int g_pace_frames = 0;
 
@@ -2744,14 +2745,27 @@ void note_tick() {
         return;
     }
     const double seconds = std::chrono::duration<double>(now - since).count();
+    const auto ms_a_tick = [](PacePart part) {
+        const auto spent = pacing.spent[static_cast<std::size_t>(part)];
+        return std::chrono::duration<double, std::milli>(spent).count() / ticks;
+    };
+    const double posed = ms_a_tick(PacePart::Posed);
+    const double render = ms_a_tick(PacePart::Render);
+    const double read = ms_a_tick(PacePart::Frame);
     log::verbose(
         "pace: {:.1f} ticks a second, {:.1f} of them with a frame, {:.1f} on time; {:.1f} updates "
-        "a second",
+        "a second; ms a tick: {:.1f} the game, {:.1f} posing ahead, {:.1f} waiting for the render "
+        "thread, {:.1f} the tick's read and handoff",
         ticks / seconds,
         g_pace_frames / seconds,
         on_time / seconds,
-        (openrac_game_updates() - updates) / seconds
+        (openrac_game_updates() - updates) / seconds,
+        seconds * 1000.0 / ticks - posed - render - read,
+        posed,
+        render,
+        read
     );
+    pacing.spent = {};
     updates = openrac_game_updates();
     ticks = g_pace_frames = on_time = 0;
     since = now;
@@ -2789,6 +2803,7 @@ bool finish_tick(
 
 bool prepare_frame(std::span<const std::uint8_t> ram) try {
     const profiling::Zone trace("Prepare next scene");
+    const PaceSpan span(PacePart::Posed);
 
     // A tick prepared on an earlier vsync whose frame() never ran (an undrawn tick keeps the last
     // picture, program/undrawn_ticks.h) is that tick's, not this one's: drawn, the galactic map's
@@ -2852,6 +2867,7 @@ bool frame(std::span<const std::uint8_t> ram, std::uint32_t chain, std::uint32_t
     const profiling::Zone trace("Capture tick");
 
     note_tick();
+    const PaceSpan span(PacePart::Frame);
     // Resource changes require exclusive graphics ownership.
     if (!finish_render()) {
         return false;
