@@ -344,6 +344,8 @@ struct State {
     // Counted for the log (present): glDrawArrays carried out, those left out for want of an RSX
     // program, and copies between framebuffers.
     u32 draws = 0;
+    u32 draws_asked = 0;     // GL's draws: one has an instance or many
+    u32 draws_in_place = 0;  // instances whose commands were written whole (rsxgl_draw.cpp)
     u32 draws_left_out = 0;
     u32 left_out_logged = 0;  // a bit for each reason a draw was left out that the log has had
     u32 copies = 0;

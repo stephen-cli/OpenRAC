@@ -341,11 +341,13 @@ void present() {
     };
     if (g.frame % kFramesALine == 0) {
         log::verbose(
-            "rsxgl: {} frames: {} draws, {} left out, {} copies; ms a frame: {:.1f} a draw's "
-            "state, {:.1f} the instances' constants, {:.1f} the draw commands, {:.1f} waiting for "
-            "the RSX, {:.1f} for the flip",
+            "rsxgl: {} frames: {} draws ({} written in place) of {} asked for, {} left out, {} "
+            "copies; ms a frame: {:.1f} a draw's state, {:.1f} the instances' constants, {:.1f} "
+            "the draw commands, {:.1f} waiting for the RSX, {:.1f} for the flip",
             kFramesALine,
             g.draws,
+            g.draws_in_place,
+            g.draws_asked,
             g.draws_left_out,
             g.copies,
             ms_a_frame(g.ticks_state),
@@ -354,7 +356,7 @@ void present() {
             ms_a_frame(g.ticks_waits),
             ms_a_frame(g.ticks_flip)
         );
-        g.draws = g.draws_left_out = g.copies = 0;
+        g.draws = g.draws_asked = g.draws_in_place = g.draws_left_out = g.copies = 0;
         g.ticks_state = g.ticks_constants = g.ticks_commands = g.ticks_waits = g.ticks_flip = 0;
     }
     ++g.frame;

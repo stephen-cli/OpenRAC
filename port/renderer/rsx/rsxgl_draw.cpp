@@ -1011,13 +1011,16 @@ struct MeshWeights {
 
 // The constants of an instance from its matrix (`model`: 16 numbers, columns, as GL has a matrix,
 // at any word's place) and tint. `lit`: its vertices take its colours of the light texture
-// (light_stream), which mesh.vp scales by c[7].w: a byte of 0x80 is 1. `c` is at a multiple of 16.
+// (light_stream), which mesh.vp scales by c[7].w: a byte of 0x80 is 1. The first eight go to
+// `c` and the ninth to `last`, each at a multiple of 16: the RSX takes nine as a block of eight
+// and a block of one, and instances_in_place writes them where its commands have them.
 void mesh_instance_constants(
     const MeshWeights& weights,
     const float* model,
     const float* tint,
     bool lit,
-    float c[kMeshInstanceConstants][4]
+    float c[kMeshInstanceConstants - 1][4],
+    float last[4]
 ) {
     float(*const first)[4] = c;
     float(*const rest)[4] = c + 4;
@@ -1093,13 +1096,13 @@ void mesh_instance_constants(
     __builtin_vec_st(row1, 0, rest[3]);
     sum3 = __builtin_vec_add(sum3, p32);
     sum4 = __builtin_vec_add(sum4, p42);
-    __builtin_vec_st(row2, 0, rest[4]);
+    __builtin_vec_st(row2, 0, last);
     std::memcpy(rest[1], tint, sizeof(float) * 4);
     sum3 = __builtin_vec_add(sum3, p33);
     sum4 = __builtin_vec_add(sum4, p43);
     rest[2][3] = 0.0f;
     rest[3][3] = kOpaque;
-    rest[4][3] = lit ? 1.0f : 0.0f;
+    last[3] = lit ? 1.0f : 0.0f;
     __builtin_vec_st(sum3, 0, first[3]);
     // The view looks down -z; the game's raw units are 1024 to one.
     const Quad raw = {-1024.0f, -1024.0f, -1024.0f, -1024.0f};
@@ -1443,11 +1446,20 @@ struct LightStreams {
 LightStreams g_light_streams;
 
 // The streams found last, by their first texel (as g_slots_found): a picture asks for one an
-// instance, and the map of them is as deep.
+// instance, and the map of them is as deep. With the stream is what light_stream answered from
+// it, for as long as nothing of the streams has changed (`as_of` is g_streams_as_of then): an
+// instance of the next draw, or of the next picture, is answered from this line alone
+// (Instances::colours_of), not from the stream's own memory and the checks before it.
 struct StreamFound {
     u32 first = 0;
     LightStreams::Stream* stream = nullptr;
+    u32 as_of = 0;
+    u32 first_vertex = 0;
+    u32 vertices = 0;
+    u32 offset = 0;
 };
+
+u32 g_streams_as_of = 1;  // counts the changes that make every answer kept an old one
 
 std::array<StreamFound, 4096> g_streams_found;
 
@@ -1468,6 +1480,7 @@ void drop_light_streams() {
     }
     g_light_streams = {};
     g_streams_found.fill({});
+    ++g_streams_as_of;
 }
 
 // A piece of the streams' blocks for `bytes`; no address when the RSX has no memory for a block.
@@ -1578,6 +1591,7 @@ bool light_stream(const Image& texture, u32 first, const SlotsDrawn& drawn, u32&
         stream.first_vertex = from;
         stream.vertices = to - from + 1;
         stream.stale = true;
+        found.as_of = 0;
     }
     if (stream.stale) {
         const std::vector<u32>& texels = kept_texels(texture);
@@ -1600,6 +1614,10 @@ bool light_stream(const Image& texture, u32 first, const SlotsDrawn& drawn, u32&
         return false;
     }
     offset = stream.memory.offset - stream.first_vertex * 4;
+    found.as_of = g_streams_as_of;
+    found.first_vertex = stream.first_vertex;
+    found.vertices = stream.vertices;
+    found.offset = offset;
     return true;
 }
 
@@ -1614,6 +1632,10 @@ void light_texels_written(const Image& texture, u32 first, u32 end) {
     const auto from = g_light_streams.of.lower_bound(first > kWidest ? first - kWidest : 0);
     for (auto stream = from; stream != g_light_streams.of.end() && stream->first < end; ++stream) {
         stream->second.stale = true;
+        StreamFound& found = stream_found(stream->first);
+        if (found.first == stream->first) {
+            found.as_of = 0;
+        }
     }
 }
 
@@ -2015,6 +2037,7 @@ struct Instances {
     const Image* colours = nullptr;  // the light texture
     u32 joints = 0;
     const SlotsDrawn* slots = nullptr;
+    bool streams_kept = false;  // the light streams are of this draw's texture and vertices
     MeshWeights weights;
 
     Instances(const Program* bound, u32 skinned_with, const SlotsDrawn* slots_named)
@@ -2033,6 +2056,12 @@ struct Instances {
             if (texture != g.images.end()) {
                 colours = &texture->second;
             }
+            if (colours != nullptr && slots != nullptr && g_light_streams.texture == colours
+                && g_light_streams.buffer == slots->buffer) {
+                const auto buffer = g.buffers.find(slots->buffer);
+                streams_kept = buffer != g.buffers.end()
+                               && g_light_streams.buffer_written == buffer->second.written;
+            }
         }
         if (kind == ProgramKind::Moby) {
             palette = instance_values(mesh::kPalette, palette_stride);
@@ -2046,36 +2075,66 @@ struct Instances {
         }
     }
 
+    static const float* of_instance(
+        const float* values, u32 stride, GLsizei instance, const float* none
+    ) {
+        return values != nullptr ? reinterpret_cast<const float*>(
+                                       reinterpret_cast<const unsigned char*>(values)
+                                       + stride * static_cast<u32>(instance)
+                                   )
+                                 : none;
+    }
+
+    // An instance's matrix and tint. Where the vertex array has no such value: the model as
+    // stored, no tint.
+    const float* placed(GLsizei instance) const {
+        alignas(16
+        ) static const float kAsStored[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        return of_instance(model, model_stride, instance, kAsStored);
+    }
+
+    const float* tinted(GLsizei instance) const {
+        static const float kNoTint[4] = {1, 1, 1, 1};
+        return of_instance(tint, tint_stride, instance, kNoTint);
+    }
+
+    // Where the RSX reads a lit tie's or shrub's colours (light_stream); false for an instance
+    // that has none.
+    bool colours_of(GLsizei instance, u32& at) const {
+        // Its first colour in the light texture, -1 for what has none.
+        float first_colour[1] = {-1.0f};
+        stepped(lights, lights_stride, instance, first_colour);
+        if (slots == nullptr || slots->slots == 0 || !(first_colour[0] >= 0.0f)
+            || colours == nullptr) {
+            return false;
+        }
+        const auto first = static_cast<u32>(first_colour[0] + 0.5f);
+        if (streams_kept) {
+            const StreamFound& found = stream_found(first);
+            if (found.first == first && found.as_of == g_streams_as_of
+                && found.first_vertex <= slots->range[0]
+                && slots->range[1] < found.first_vertex + found.vertices) {
+                at = found.offset;
+                return true;
+            }
+        }
+        return light_stream(*colours, first, *slots, at);
+    }
+
     void load(GLsizei instance) const {
         if (program->kind != ProgramKind::Mesh) {
             return;
         }
         const Loaded& loaded = kind == ProgramKind::Moby ? g_moby : g_mesh;
-        // Where the vertex array has no such value: the model as stored, no tint.
-        alignas(16
-        ) static const float kAsStored[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-        static const float kNoTint[4] = {1, 1, 1, 1};
-        const auto of_instance = [instance](const float* values, u32 stride, const float* none) {
-            return values != nullptr ? reinterpret_cast<const float*>(
-                                           reinterpret_cast<const unsigned char*>(values)
-                                           + stride * static_cast<u32>(instance)
-                                       )
-                                     : none;
-        };
-        const float* placed = of_instance(model, model_stride, kAsStored);
-        const float* tinted = of_instance(tint, tint_stride, kNoTint);
-        // A lit tie's or shrub's first colour in the light texture, -1 for what has none.
-        float first_colour[1] = {-1.0f};
-        stepped(lights, lights_stride, instance, first_colour);
+        const float* placed = this->placed(instance);
+        const float* tinted = this->tinted(instance);
         u32 colours_at = 0;
-        const bool has_colours =
-            slots != nullptr && slots->slots != 0 && first_colour[0] >= 0.0f && colours != nullptr
-            && light_stream(*colours, static_cast<u32>(first_colour[0] + 0.5f), *slots, colours_at);
+        const bool has_colours = colours_of(instance, colours_at);
         if (has_colours) {
             bind_attribute(mesh::kLights, colours_at, 4, 4, GCM_VERTEX_DATA_TYPE_U8);
         }
         alignas(16) float constants[kMeshInstanceConstants][4];
-        mesh_instance_constants(weights, placed, tinted, has_colours, constants);
+        mesh_instance_constants(weights, placed, tinted, has_colours, constants, constants[8]);
         rsxLoadVertexProgramParameterBlock(
             g.context, loaded.vertex->const_start, kMeshInstanceConstants, &constants[0][0]
         );
@@ -2122,6 +2181,188 @@ const SlotsDrawn* slots_of_draw(const Program& program, u32 first, u32 count, u3
     return drawn_kind(program) == ProgramKind::Mesh ? slots_drawn(first, count, width) : nullptr;
 }
 
+// ---- Instances written in place ----
+//
+// A tie's or a shrub's instance is to the RSX the binding of its colours, nine constants and
+// the draw's own words, and a picture has thousands. librsx writes a command through a call
+// that copies its numbers a word at a time; here an instance's commands are laid out once, in
+// lines of 16 bytes, and written where the command buffer has come to: the vector unit's sums
+// straight into their places, the draw's words copied from the first instance's.
+
+// librsx's words for a command, written somewhere they are only read from.
+struct Words {
+    alignas(16) u32 words[1024];
+    gcmContextData context{};
+
+    Words() {
+        context.begin = context.current = words;
+        context.end = words + std::size(words);
+        context.callback = nullptr;
+    }
+
+    u32 count() const { return static_cast<u32>(context.current - context.begin); }
+};
+
+// The most indices of a draw whose words are sure to fit there (librsx writes a word for every
+// 256 of them).
+constexpr GLsizei kMostIndicesInPlace = 200'000;
+
+// An instance's commands in lines of four words: the binding of its colours (or nothing), two
+// words of nothing and the first block's two, the block's eight constants, the same for the
+// ninth, then the draw's words.
+constexpr u32 kLinesBeforeDraw = 12;
+
+// What those commands have that no draw changes, read out of librsx once: the binding and the
+// two words before each block. Not usable where librsx's words are not laid out so.
+struct InstanceWords {
+    bool usable = false;
+    u32 bind[4] = {};
+    u32 bind_offset = 0;
+    u32 block_base = 0;  // the first constant the blocks' words were read for
+    u32 first_block[2] = {};
+    u32 second_block[2] = {};
+
+    InstanceWords() {
+        constexpr u32 kSomewhere = 0x00ABCDE0;
+        Words bound;
+        rsxBindVertexArrayAttrib(
+            &bound.context,
+            mesh::kLights,
+            0,
+            kSomewhere,
+            4,
+            4,
+            GCM_VERTEX_DATA_TYPE_U8,
+            GCM_LOCATION_RSX
+        );
+        // Words of nothing bring the command buffer to a multiple of 16 bytes and to its next
+        // piece: three of them are three zero words.
+        Words nothing;
+        nothing.words[0] = nothing.words[1] = nothing.words[2] = ~0u;
+        rsxSetNopCommand(&nothing.context, 3);
+        if (bound.count() != 4 || nothing.count() != 3 || nothing.words[0] != 0
+            || nothing.words[1] != 0 || nothing.words[2] != 0) {
+            return;
+        }
+        const auto offset = std::find(bound.words, bound.words + 4, kSomewhere);
+        if (offset == bound.words + 4) {
+            return;
+        }
+        std::copy(bound.words, bound.words + 4, bind);
+        bind_offset = static_cast<u32>(offset - bound.words);
+        usable = blocks(0);
+    }
+
+    // The blocks' words for constants from `base`. False when the nine are not a block of
+    // eight and a block of one, each two words and its numbers.
+    bool blocks(u32 base) {
+        float numbers[kMeshInstanceConstants * 4];
+        for (u32 i = 0; i < std::size(numbers); ++i) {
+            numbers[i] = 1000.0f + static_cast<float>(i);
+        }
+        Words block;
+        rsxLoadVertexProgramParameterBlock(&block.context, base, kMeshInstanceConstants, numbers);
+        if (block.count() != 40 || std::memcmp(block.words + 2, numbers, 32 * 4) != 0
+            || std::memcmp(block.words + 36, numbers + 32, 4 * 4) != 0) {
+            return false;
+        }
+        block_base = base;
+        std::copy(block.words, block.words + 2, first_block);
+        std::copy(block.words + 34, block.words + 36, second_block);
+        return true;
+    }
+};
+
+// The first of a draw's instances written in place, for a tie's or a shrub's draw: how many
+// (the rest are the caller's, an instance at a time). `draw_one` writes the draw's own words.
+template <typename DrawOne>
+GLsizei instances_in_place(
+    const Instances& each, GLsizei instances, GLsizei indices, DrawOne&& draw_one
+) {
+    if (each.kind != ProgramKind::Mesh || each.program->kind != ProgramKind::Mesh
+        || indices > kMostIndicesInPlace) {
+        return 0;
+    }
+    static InstanceWords fixed;
+    const u32 base = g_mesh.vertex->const_start;
+    if (!fixed.usable || (fixed.block_base != base && !fixed.blocks(base))) {
+        return 0;
+    }
+    static Words drawn;
+    drawn.context.current = drawn.context.begin;
+    draw_one(&drawn.context);
+    const u32 draw_lines = (drawn.count() + 3) / 4;
+    std::fill(drawn.words + drawn.count(), drawn.words + draw_lines * 4, 0u);
+    const u32 words = (kLinesBeforeDraw + draw_lines) * 4;  // of an instance
+    const auto place = [] {
+        return static_cast<u32*>(g.context->current);
+    };
+    const auto off_a_line = [&] {
+        return static_cast<u32>(reinterpret_cast<std::uintptr_t>(place()) & 15) / 4;
+    };
+    GLsizei written = 0;
+    while (written < instances) {
+        // From a multiple of 16 bytes, as many instances as the command buffer's piece has room
+        // for; a piece without room for one is left for the next (librsx goes there for a
+        // command that does not fit).
+        if (off_a_line() != 0) {
+            rsxSetNopCommand(g.context, 4 - off_a_line());
+        }
+        auto room = static_cast<u32>(static_cast<u32*>(g.context->end) - place());
+        if (off_a_line() != 0 || room < words) {
+            rsxSetNopCommand(g.context, words);
+            if (off_a_line() != 0) {
+                rsxSetNopCommand(g.context, 4 - off_a_line());
+            }
+            room = static_cast<u32>(static_cast<u32*>(g.context->end) - place());
+            if (off_a_line() != 0 || room < words) {
+                break;
+            }
+        }
+        const auto count =
+            static_cast<GLsizei>(std::min(static_cast<u32>(instances - written), room / words));
+        u32* out = place();
+        for (GLsizei i = 0; i < count; ++i, out += words) {
+            const GLsizei instance = written + i;
+            u32 colours_at = 0;
+            const bool lit = each.colours_of(instance, colours_at);
+            if (lit) {
+                std::copy(fixed.bind, fixed.bind + 4, out);
+                out[fixed.bind_offset] = colours_at;
+                g.attributes_bound |= 1u << mesh::kLights;
+            } else {
+                out[0] = out[1] = out[2] = out[3] = 0;
+            }
+            out[4] = out[5] = 0;
+            out[6] = fixed.first_block[0];
+            out[7] = fixed.first_block[1];
+            mesh_instance_constants(
+                each.weights,
+                each.placed(instance),
+                each.tinted(instance),
+                lit,
+                reinterpret_cast<float(*)[4]>(out + 8),
+                reinterpret_cast<float*>(out + 44)
+            );
+            out[40] = out[41] = 0;
+            out[42] = fixed.second_block[0];
+            out[43] = fixed.second_block[1];
+            for (u32 line = 0; line < draw_lines; ++line) {
+                __builtin_vec_st(
+                    __builtin_vec_ld(0, drawn.words + line * 4),
+                    0,
+                    out + (kLinesBeforeDraw + line) * 4
+                );
+            }
+        }
+        g.context->current = out;
+        g.draws += static_cast<u32>(count);
+        g.draws_in_place += static_cast<u32>(count);
+        written += count;
+    }
+    return written;
+}
+
 // A draw with a program the layer has for the RSX; one without is left out. The RSX has no
 // instances: each is a draw of its own.
 void draw_arrays_instanced(GLenum mode, GLint first, GLsizei count, GLsizei instances) {
@@ -2149,6 +2390,7 @@ void draw_arrays_instanced(GLenum mode, GLint first, GLsizei count, GLsizei inst
     );
     u64 before = __builtin_ppc_get_timebase();
     g.ticks_state += before - began;
+    ++g.draws_asked;
     for (GLsizei instance = 0; instance < instances; ++instance) {
         ++g.draws;
         each.load(instance);
@@ -2202,18 +2444,27 @@ void draw_elements_instanced(
     );
     u64 before = __builtin_ppc_get_timebase();
     g.ticks_state += before - began;
-    for (GLsizei instance = 0; instance < instances; ++instance) {
-        ++g.draws;
-        each.load(instance);
-        const u64 loaded = __builtin_ppc_get_timebase();
+    ++g.draws_asked;
+    const u32 indices_at = elements->second.memory.offset + first;
+    const auto draw_one = [mode, indices_at, count, width](gcmContextData* context) {
         rsxDrawIndexArray(
-            g.context,
+            context,
             primitive(mode),
-            elements->second.memory.offset + first,
+            indices_at,
             static_cast<u32>(count),
             width == 4 ? GCM_INDEX_TYPE_32B : GCM_INDEX_TYPE_16B,
             GCM_LOCATION_RSX
         );
+    };
+    const GLsizei in_place = instances_in_place(each, instances, count, draw_one);
+    const u64 written = __builtin_ppc_get_timebase();
+    g.ticks_constants += written - before;
+    before = written;
+    for (GLsizei instance = in_place; instance < instances; ++instance) {
+        ++g.draws;
+        each.load(instance);
+        const u64 loaded = __builtin_ppc_get_timebase();
+        draw_one(g.context);
         const u64 drawn = __builtin_ppc_get_timebase();
         g.ticks_constants += loaded - before;
         g.ticks_commands += drawn - loaded;

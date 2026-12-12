@@ -1412,6 +1412,14 @@ Two things off it since, each with RPCS3's pictures of Kerwan the same in every 
   thousands of entries deep (2 of a draw's 7 us of state, measured a step at a time). The last
   answers are kept by their keys' sum (`g_slots_found`, `g_streams_found`): 17.6 to 16.8 ms a
   job over the benchmark, 29.1 to 29.5 pictures a second.
+- A tie's or a shrub's instance is written whole into the command buffer
+  (`instances_in_place`): its commands laid out in lines of 16 bytes, the vector unit's sums
+  stored where the RSX reads them, the draw's words copied from a pattern made once a draw;
+  nine in ten of a picture's draws go that way. Its colours are answered from one line of a
+  table while the light streams are as they were (`Instances::colours_of`). 16.8 to 16.0 ms a
+  job. An instance is still 0.7 us, most of it the wait for its record in memory (timed a step
+  at a time: finding the colours, the first to read the record, 0.48; the sums 0.23; the
+  draw's words 0.05): the processor's two threads share one cache with the game.
 
 Tried and taken out: telling the RSX a vertex array, a texture or a draw's constants only when
 they change. The pictures were the same and the job no shorter (17.9 ms): the words written to
