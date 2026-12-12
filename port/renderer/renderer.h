@@ -106,6 +106,9 @@ struct EffectQuad {
     std::uint32_t parent = 0;
     // Physical attachment for current-tick geometry; callback ownership alone does not imply this.
     std::uint32_t attachment = 0;
+    // One of the sky's sprites (a star): drawn with the sky, between its shells, where the frame
+    // says so (FrameInput::sky_sprites_apart).
+    bool sky = false;
 };
 
 // A strip the game sent to its VU1 strip program (rac1: func_L00_001FDE48's packets: the seas,
@@ -233,6 +236,12 @@ struct FrameInput {
     // in the sky's own units; a shell without one is drawn as it is stored.
     std::array<Mat4, 8> sky_shells{};
     unsigned sky_shell_mask = 0;
+    // The sky's sprites are drawn where the game drew them, after the shells it had drawn by then
+    // and before the rest (bit k of sky_late_shells: shell k came after the sprites): the title's
+    // stars lie behind its planets. Without it the sprites are drawn with the other effect quads,
+    // after the world.
+    bool sky_sprites_apart = false;
+    unsigned sky_late_shells = 0;
     std::span<const EffectVertex> strip_vertices{};
     std::span<const EffectStrip> strips{};
     // The 2D layer's quads drawn natively (UiQuad), indexed by their markers in the 2D path.

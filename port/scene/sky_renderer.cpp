@@ -76,7 +76,9 @@ void LevelScene::prepare_atmosphere(
     prepare_atmosphere_inputs(input, state);
 }
 
-void LevelScene::record_sky(const renderer::FrameInput& input, renderer::RenderState& state) {
+void LevelScene::record_sky(
+    const renderer::FrameInput& input, renderer::RenderState& state, bool late
+) {
     prepare_atmosphere_inputs(input, state);
     const stats::Scope timing("sky colour", stats::kGpu);
     // Allocation/preparation callbacks may leave a shadow target bound instead of world colour.
@@ -87,7 +89,7 @@ void LevelScene::record_sky(const renderer::FrameInput& input, renderer::RenderS
         const auto result = renderer::colour_pass(
             "authored sky",
             state.target,
-            [this, &input, &state] { draw_sky(input, state); },
+            [this, &input, &state, late] { draw_sky(input, state, late); },
             renderer::ColourAttachments::Colour
         );
         // A rejected colour phase cannot silently leave part of the sky unrendered.
@@ -95,29 +97,51 @@ void LevelScene::record_sky(const renderer::FrameInput& input, renderer::RenderS
             throw std::runtime_error(result.error().message);
         }
     } else {
-        draw_sky(input, state);
+        draw_sky(input, state, late);
     }
-    // The fog overlay reads transport after the authored sky has preserved the background.
-    if (m_lighting) {
+    // The fog overlay reads transport after the authored sky has preserved the background: after
+    // the last of its shells, which the late pass draws when the frame has any.
+    if (m_lighting && (late || !late_sky_shells(input))) {
         m_lighting->draw_atmosphere_sky(state.target);
     }
 }
 
-void LevelScene::render_sky(const renderer::FrameInput& input, renderer::RenderState& state) {
+bool LevelScene::late_sky_shells(const renderer::FrameInput& input) {
+    return input.sky_sprites_apart && input.sky_late_shells != 0;
+}
+
+void LevelScene::render_late_sky(const renderer::FrameInput& input, renderer::RenderState& state) {
+    if (late_sky_shells(input)) {
+        render_sky(input, state, true);
+    }
+}
+
+void LevelScene::render_sky(
+    const renderer::FrameInput& input, renderer::RenderState& state, bool late
+) {
     // Unknown providers and reference options retain immediate preparation and draw ordering.
     if (!can_prepare_atmosphere(input) || renderer::collecting_surface_chain()) {
-        record_sky(input, state);
+        record_sky(input, state, late);
         return;
     }
-    const auto result =
-        renderer::run_surface_chain([this, &input, &state] { record_sky(input, state); });
+    const auto result = renderer::run_surface_chain([this, &input, &state, late] {
+        record_sky(input, state, late);
+    });
     // Compilation precedes every deferred shadow, transport and sky command.
     if (!result) {
         throw std::runtime_error(result.error().message);
     }
 }
 
-void LevelScene::draw_sky(const renderer::FrameInput& input, renderer::RenderState& state) {
+void LevelScene::draw_sky(
+    const renderer::FrameInput& input, renderer::RenderState& state, bool late
+) {
+    // The shells of this pass: those the game drew before its sprites, or (`late`) after them.
+    const unsigned late_shells = late_sky_shells(input) ? input.sky_late_shells : 0u;
+    const auto drawn_now = [&](int shell) {
+        const bool after = shell >= 0 && shell < 32 && (late_shells >> shell & 1u) != 0;
+        return after == late;
+    };
     // The shells sit around the camera and never move with it: the view's
     // rotation only. Each is blended over the last, without depth.
     renderer::Mat4 rotation = input.camera.view;
@@ -138,6 +162,9 @@ void LevelScene::draw_sky(const renderer::FrameInput& input, renderer::RenderSta
         glBindVertexArray(group.vao);
         // Each primitive can select its own texture and live shell transform.
         for (const Primitive& primitive : m_models[group.model].primitives) {
+            if (!drawn_now(primitive.shell)) {
+                continue;
+            }
             const Material& material = m_materials[static_cast<std::size_t>(primitive.material)];
             // Untextured shells use the existing white texture.
             const renderer::TextureHandle texture =

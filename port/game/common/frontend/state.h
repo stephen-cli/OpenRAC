@@ -106,6 +106,8 @@ struct Kept {
     std::uint64_t effects_frame = ~0ull;
     std::array<renderer::Mat4, 8> sky_shells{};
     unsigned sky_shell_mask = 0;
+    unsigned sky_late_shells = 0;  // the shells drawn after the sky's sprites (sky_shell)
+    bool sky_sprites_apart = false;  // State::sky_sprites_apart when the tick was kept
     std::vector<renderer::UiQuad> ui_quads;
     // The mods' heat haze (interface 1.12): each patch's place (x, y, z), radius and strength.
     std::vector<std::array<float, 5>> haze;
@@ -300,9 +302,15 @@ struct State {
     // The world effect quads the game drew since the last frame (effect_quad).
     std::vector<renderer::EffectQuad> effects;
     std::vector<renderer::ImageUpload> effect_uploads;  // the quads' textures (EffectQuad::uploads)
-    // The sky shells the game drew since the last frame, with their matrices (sky_shell).
+    // The sky shells the game drew since the last frame, with their matrices (sky_shell), and
+    // which of them it drew after its sprites (bit k: shell k): the renderer draws those over the
+    // sprites, as the game did.
     std::array<renderer::Mat4, 8> sky_shells{};
     unsigned sky_shell_mask = 0;
+    unsigned sky_late_shells = 0;
+    // The renderers in use draw the sky's sprites with the sky (use_level registered the effect
+    // renderer of the sky's part and the late sky after the sky's layer).
+    bool sky_sprites_apart = false;
 
     // The live particles the game drew since the last frame (particle): record, texture source.
     struct Particle {

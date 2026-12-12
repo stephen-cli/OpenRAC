@@ -91,6 +91,8 @@ public:
     void drop_textures(renderer::TexturePool& textures);
 
     void draw_layer(Layer layer, const renderer::FrameInput& input, renderer::RenderState& state);
+    // The sky's shells the game drew after its sprites, when the frame has any (LateSkyRenderer).
+    void render_late_sky(const renderer::FrameInput& input, renderer::RenderState& state);
     // The mod-only animated scenery layer at this presentation time (seconds since startup).
     std::vector<Instance> animated_instances(double seconds) const;
     bool needs_early_lighting(const renderer::FrameInput& input) const;
@@ -475,11 +477,15 @@ private:
     // Prepares transport before terrain colour when the level has no sky bucket.
     void prepare_atmosphere(const renderer::FrameInput& input, renderer::RenderState& state);
     // Queues authored sky and its transport overlay after preparing their shadow/atmosphere inputs.
-    void record_sky(const renderer::FrameInput& input, renderer::RenderState& state);
+    void record_sky(const renderer::FrameInput& input, renderer::RenderState& state, bool late);
     // Executes eligible shadows, transport and sky from one shared plan; references stay immediate.
-    void render_sky(const renderer::FrameInput& input, renderer::RenderState& state);
+    void render_sky(
+        const renderer::FrameInput& input, renderer::RenderState& state, bool late = false
+    );
+    // Whether the frame has shells for the late pass (FrameInput::sky_late_shells).
+    static bool late_sky_shells(const renderer::FrameInput& input);
     // Draws authored sky shells with the original material blending and camera-relative transforms.
-    void draw_sky(const renderer::FrameInput& input, renderer::RenderState& state);
+    void draw_sky(const renderer::FrameInput& input, renderer::RenderState& state, bool late);
     // Updates the hero projection and renders its separate map when the atlas is unavailable.
     void prepare_hero_shadow(const renderer::FrameInput& input, renderer::RenderState& state);
     // Updates cascade/caster views and renders separate maps when the atlas is unavailable.
@@ -882,6 +888,24 @@ private:
 };
 
 // One layer of a LevelScene, as a bucket of the renderer.
+// The sky's shells the game drew after its sprites, over them (FrameInput::sky_late_shells):
+// registered after the sky's layer and the effect renderer of the sky's part.
+class LateSkyRenderer : public renderer::BucketRenderer {
+public:
+    explicit LateSkyRenderer(LevelScene& scene)
+        : BucketRenderer("late sky", renderer::Bucket::Sky),
+          m_scene(scene) {}
+
+    void render(const renderer::FrameInput& input, renderer::RenderState& state) override {
+        m_scene.render_late_sky(input, state);
+    }
+
+    bool prepares_colour_chain() const override { return false; }
+
+private:
+    LevelScene& m_scene;
+};
+
 class LayerRenderer : public renderer::BucketRenderer {
 public:
     LayerRenderer(LevelScene& scene, Layer layer);

@@ -326,6 +326,7 @@ void use_level(int number) {
     // display list, the fonts) across the change.
     const bool fresh = !g->renderer;
     g->hud = nullptr;
+    g->sky_sprites_apart = false;
     if (fresh) {
         g->renderer = std::make_unique<renderer::Renderer>();
         // The enhanced renderer's ambient occlusion, drawn when the player's settings ask for it.
@@ -448,6 +449,22 @@ void use_level(int number) {
             std::make_unique<scene::LayerRenderer>(g->scene, static_cast<scene::Layer>(layer)),
             error
         );
+        // The sky's sprites where the game draws them: after the shells it has drawn by then,
+        // under the rest (the title's stars behind its planets).
+        if (static_cast<scene::Layer>(layer) == scene::Layer::Sky) {
+            if (g->renderer->add(
+                    std::make_unique<renderer::EffectRenderer>(
+                        "sky sprites", renderer::EffectPart::Sky, renderer::Bucket::Sky
+                    ),
+                    error
+                )
+                == nullptr) {
+                log::error("sky sprite renderer: {}", error);
+            } else {
+                g->sky_sprites_apart = true;
+                g->renderer->add(std::make_unique<scene::LateSkyRenderer>(g->scene), error);
+            }
+        }
         if (static_cast<scene::Layer>(layer) == scene::Layer::Ties
             && g->game.starts_with("rac1-")) {
             split_opaque_effects = g->renderer->add(
@@ -569,6 +586,7 @@ void savestate_restored(std::uint64_t tick) {
     g->effects.clear();
     g->effect_uploads.clear();
     g->sky_shell_mask = 0;
+    g->sky_late_shells = 0;
     g->sky_sprites.clear();
     g->particles.clear();
     g->particle_textures.clear();
@@ -795,6 +813,10 @@ void sky_shell(int shell, const float* matrix) {
     }
     std::memcpy(g->sky_shells[static_cast<std::size_t>(shell)].data(), matrix, sizeof(float) * 16);
     g->sky_shell_mask |= 1u << shell;
+    // After the tick's sprites (sky_sprite): over them.
+    if (!g->sky_sprites.empty()) {
+        g->sky_late_shells |= 1u << shell;
+    }
 }
 
 int hud_side() {
@@ -919,6 +941,7 @@ void sky_sprite_quads(const host::GameState& state) {
         q.clamp = 5;
         q.tex1 = 0xFF9000000120ull;
         q.alpha = r[3];
+        q.sky = true;
         quads.push_back(q);
     }
     if (!quads.empty()) {

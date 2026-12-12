@@ -1353,6 +1353,23 @@ renderer's, the scene's and the frontend's objects with hooks that charge a func
 time, a table for the render thread and one for the window thread; then timers around the parts
 of a pose.
 
+### The sky's sprites between its shells (2026-12-12)
+
+The title's stars lay over its two planets and its logo, on the console as in the x86 build:
+the sky's sprites were drawn with the other effect quads, after the world, where only the
+world's depth hides them, and a sky shell writes none. The game's own order is in its sky
+routine (the title's: shells 0 and 1, `SkySpriteProc`, shells 2 and 3, the planets), and the
+retail disc in PCSX2 shows the stars behind both planets. The colours are the game's: it gives
+each star another tint every frame.
+
+The window now keeps the order the game called them in: `sky_shell` notes the shells that came
+after the tick's sprites (`sky_late_shells`), the sprites are quads of the sky's
+(`EffectQuad::sky`), and three renderers of the sky's bucket draw the early shells, the sprites
+(`EffectPart::Sky`) and the late shells (`LateSkyRenderer`). No shader is changed. RPCS3's
+pictures of Kerwan are the same in every pixel; the title world's two have the stars behind the
+planets, dimmer under the shell that covers them, as the disc has them. Not run yet: the x86
+build, and a level whose sky has sprites.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

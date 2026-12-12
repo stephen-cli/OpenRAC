@@ -184,6 +184,8 @@ void set_packets(SceneFrame& frame) {
     set_effects(frame);
     input.sky_shells = scene.sky_shells;
     input.sky_shell_mask = scene.sky_shell_mask;
+    input.sky_late_shells = scene.sky_late_shells;
+    input.sky_sprites_apart = scene.sky_sprites_apart;
     input.effect_uploads = scene.effect_uploads;
     input.ui_quads = scene.ui_quads;
     effects_dump::offer(input, input.water_interactor);

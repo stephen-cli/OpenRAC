@@ -363,6 +363,10 @@ void EffectRenderer::draw_prepared(
     std::vector<std::size_t> quad_uploads;
     for (const EffectQuad& q :
          quads&& m_part != EffectPart::Opaque ? input.effects : std::span<const EffectQuad>{}) {
+        // The sky part sends no other quad's texture ahead of the world.
+        if (m_part == EffectPart::Sky && !q.sky) {
+            continue;
+        }
         // A complete texture/palette pair must exist before either is uploaded.
         if (q.uploads >= 0
             && static_cast<std::size_t>(q.uploads) + 1 < input.effect_uploads.size()) {

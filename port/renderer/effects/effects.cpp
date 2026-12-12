@@ -141,6 +141,9 @@ bool opaque_effect_quad(const EffectQuad& quad) {
 }
 
 bool EffectRenderer::draws(const EffectStrip& strip, const FrameInput& input) const {
+    if (m_part == EffectPart::Sky) {
+        return false;
+    }
     const bool uploads = strip.uploads >= 0 && strip.upload_count > 0;
     if (input.opaque_effects && (m_split_opaque || m_part == EffectPart::Opaque)
         && opaque_effect_strip(strip, input.strip_vertices) && !uploads
@@ -157,6 +160,7 @@ bool EffectRenderer::draws(const EffectStrip& strip, const FrameInput& input) co
             return liquid;
         case EffectPart::Rest:
             return !liquid;
+        case EffectPart::Sky:
         case EffectPart::All:
             break;
     }
@@ -164,6 +168,13 @@ bool EffectRenderer::draws(const EffectStrip& strip, const FrameInput& input) co
 }
 
 bool EffectRenderer::draws(const EffectQuad& quad, const FrameInput& input) const {
+    // The sky's sprites are the sky part's alone where the frame has them drawn apart.
+    if (m_part == EffectPart::Sky) {
+        return quad.sky && input.sky_sprites_apart;
+    }
+    if (quad.sky && input.sky_sprites_apart) {
+        return false;
+    }
     if (input.opaque_effects && (m_split_opaque || m_part == EffectPart::Opaque)
         && opaque_effect_quad(quad) && offscreen_texture(quad.tex0, quad.tbp) == 0) {
         // Content keys are placed before rendering. Raw GS addresses must stay with the original
@@ -390,7 +401,7 @@ void EffectRenderer::prepare_colour_reads() {
 
 // Collect material meshes before drawing effects so providers can snapshot the untouched scene.
 void EffectRenderer::render(const FrameInput& input, RenderState& state) {
-    const bool quads = m_part == EffectPart::Opaque
+    const bool quads = m_part == EffectPart::Opaque || m_part == EffectPart::Sky
                            ? std::ranges::any_of(
                                  input.effects, [&](const EffectQuad& q) { return draws(q, input); }
                              )

@@ -2613,6 +2613,8 @@ void keep_effects(
     k.effect_uploads = std::move(g->effect_uploads);
     k.sky_shells = g->sky_shells;
     k.sky_shell_mask = std::exchange(g->sky_shell_mask, 0u);
+    k.sky_late_shells = std::exchange(g->sky_late_shells, 0u);
+    k.sky_sprites_apart = g->sky_sprites_apart;
     // The list's own tick's quads (above). The game's FadeToBlack (after a story card, between
     // scenes) sends the last display list again for each of its frames, with its black over it,
     // and draws nothing itself: its markers still name the tick that built it, which is kept.
@@ -2998,6 +3000,7 @@ bool frame(std::span<const std::uint8_t> ram, std::uint32_t chain, std::uint32_t
         g->particles.clear();
         g->sky_sprites.clear();
         g->sky_shell_mask = 0;
+        g->sky_late_shells = 0;
         return true;
     }
     part.emplace("moby poses");
