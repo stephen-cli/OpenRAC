@@ -4,7 +4,12 @@
 #include "renderer/textures/texture.h"
 
 #include <algorithm>
+#include <compare>
 #include <cstring>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
 
 #include "common/byte_order.h"
 
@@ -461,6 +466,98 @@ std::vector<std::uint8_t> reinterpret(
                           to_bw);
 }
 
+namespace {
+
+// A reading's geometry: everything reinterpret_at is given but the bytes.
+struct Reading {
+    std::uint8_t from_psm, to_psm;
+    int from_x, from_y, from_width, from_height, to_width, to_height;
+    std::uint32_t from_bw, to_block, to_bw;
+    auto operator<=>(const Reading&) const = default;
+};
+
+// For each nibble of a reading's result, the nibble of the rectangle's bytes it is (counted from
+// 1; 0 for a nibble the rectangle does not cover). The game sends the same rectangles frame after
+// frame (its animated textures), so a geometry is worked out once: where each of the rectangle's
+// pixels lies in GS memory, then which of them each texel of the texture reads.
+std::vector<std::uint32_t> nibble_sources(const Reading& r) {
+    const std::uint8_t from_layout = layout_of(r.from_psm);
+    const std::uint8_t to_layout = layout_of(r.to_psm);
+    const int from_nibbles = stored_nibbles(r.from_psm);
+    const int to_nibbles = stored_nibbles(r.to_psm);
+    const std::uint32_t from_high = high_offset(r.from_psm);
+    const std::uint32_t to_high = high_offset(r.to_psm);
+
+    // GS memory's nibbles the rectangle fills, by address: a later pixel's replace an earlier's.
+    std::unordered_map<std::uint64_t, std::uint32_t> stored;
+    stored.reserve(
+        static_cast<std::size_t>(r.from_width) * static_cast<std::size_t>(r.from_height)
+        * static_cast<std::size_t>(from_nibbles)
+    );
+    const int from_raster = raster_nibbles(r.from_psm);
+    for (int y = 0; y < r.from_height; ++y) {
+        for (int x = 0; x < r.from_width; ++x) {
+            const std::uint64_t at =
+                swizzle::nibble_address(from_layout, x + r.from_x, y + r.from_y, 0, r.from_bw)
+                + from_high;
+            const auto source = static_cast<std::uint64_t>(y * r.from_width + x)
+                                * static_cast<std::uint64_t>(from_raster);
+            for (int n = 0; n < from_nibbles; ++n) {
+                stored[at + static_cast<std::uint64_t>(n)] =
+                    static_cast<std::uint32_t>(source + static_cast<std::uint64_t>(n) + 1);
+            }
+        }
+    }
+
+    const int to_raster = raster_nibbles(r.to_psm);
+    std::vector<std::uint32_t> sources(
+        static_cast<std::size_t>(r.to_width) * static_cast<std::size_t>(r.to_height)
+        * static_cast<std::size_t>(to_raster)
+    );
+    for (int y = 0; y < r.to_height; ++y) {
+        for (int x = 0; x < r.to_width; ++x) {
+            const std::uint64_t at =
+                swizzle::nibble_address(to_layout, x, y, r.to_block, r.to_bw) + to_high;
+            const auto dest = static_cast<std::size_t>(y * r.to_width + x)
+                              * static_cast<std::size_t>(to_raster);
+            for (int n = 0; n < to_nibbles; ++n) {
+                const auto found = stored.find(at + static_cast<std::uint64_t>(n));
+                if (found != stored.end()) {
+                    sources[dest + static_cast<std::size_t>(n)] = found->second;
+                }
+            }
+        }
+    }
+    return sources;
+}
+
+// The geometries worked out, kept while they are few: the lot is dropped past kMostKept nibbles
+// (4 MB of them), and worked out again as they come.
+std::shared_ptr<const std::vector<std::uint32_t>> kept_sources(const Reading& reading) {
+    constexpr std::size_t kMostKept = 1u << 20;
+    static std::mutex mutex;
+    static std::map<Reading, std::shared_ptr<const std::vector<std::uint32_t>>> kept;
+    static std::size_t nibbles = 0;
+    {
+        const std::lock_guard lock(mutex);
+        if (const auto found = kept.find(reading); found != kept.end()) {
+            return found->second;
+        }
+    }
+    auto made = std::make_shared<const std::vector<std::uint32_t>>(nibble_sources(reading));
+    const std::lock_guard lock(mutex);
+    if (nibbles + made->size() > kMostKept) {
+        kept.clear();
+        nibbles = 0;
+    }
+    if (kept.emplace(reading, made).second) {
+        nibbles += made->size();
+    }
+    return made;
+}
+
+}  // namespace
+
 std::vector<std::uint8_t> reinterpret_at(
     std::span<const std::uint8_t> data,
     std::uint8_t from_psm,
@@ -475,64 +572,26 @@ std::vector<std::uint8_t> reinterpret_at(
     int to_height,
     std::uint32_t to_bw
 ) {
-    const std::uint8_t from_layout = layout_of(from_psm);
-    const std::uint8_t to_layout = layout_of(to_psm);
-    const int from_nibbles = stored_nibbles(from_psm);
-    const int to_nibbles = stored_nibbles(to_psm);
-    const std::uint32_t from_high = high_offset(from_psm);
-    const std::uint32_t to_high = high_offset(to_psm);
-
-    // Only the span both rectangles touch is held, for this one texture.
-    std::uint64_t end = 0;
-    for (int y = 0; y < from_height; ++y) {
-        for (int x = 0; x < from_width; ++x) {
-            end = std::max(end, swizzle::nibble_address(from_layout, x + from_x, y + from_y, 0, from_bw) + 8);
+    const Reading reading{from_psm,   to_psm,    from_x,  from_y,   from_width, from_height,
+                          to_width,   to_height, from_bw, to_block, to_bw};
+    const auto sources = kept_sources(reading);
+    // A nibble past the bytes given reads as 0, as one the rectangle does not cover does.
+    const std::uint64_t given = static_cast<std::uint64_t>(data.size()) * 2;
+    const auto nibble = [&](std::size_t of) -> unsigned {
+        const std::uint64_t source = (*sources)[of];
+        if (source == 0 || source > given) {
+            return 0;
         }
+        const std::uint8_t byte = data[static_cast<std::size_t>((source - 1) / 2)];
+        return ((source - 1) & 1) != 0 ? byte >> 4 : byte & 0x0Fu;
+    };
+    std::vector<std::uint8_t> out((sources->size() + 1) / 2);
+    const std::size_t pairs = sources->size() / 2;
+    for (std::size_t i = 0; i < pairs; ++i) {
+        out[i] = static_cast<std::uint8_t>(nibble(2 * i) | nibble(2 * i + 1) << 4);
     }
-    for (int y = 0; y < to_height; ++y) {
-        for (int x = 0; x < to_width; ++x) {
-            end = std::max(end, swizzle::nibble_address(to_layout, x, y, to_block, to_bw) + 8);
-        }
-    }
-    std::vector<std::uint8_t> scratch(static_cast<std::size_t>((end + 1) / 2));
-
-    const int from_raster = raster_nibbles(from_psm);
-    for (int y = 0; y < from_height; ++y) {
-        for (int x = 0; x < from_width; ++x) {
-            const std::uint64_t at =
-                swizzle::nibble_address(from_layout, x + from_x, y + from_y, 0, from_bw) + from_high;
-            const auto source = static_cast<std::uint64_t>(y * from_width + x)
-                                * static_cast<std::uint64_t>(from_raster);
-            for (int n = 0; n < from_nibbles; ++n) {
-                put_nibble(
-                    scratch,
-                    at + static_cast<std::uint64_t>(n),
-                    get_nibble(data, source + static_cast<std::uint64_t>(n))
-                );
-            }
-        }
-    }
-
-    const int to_raster = raster_nibbles(to_psm);
-    std::vector<std::uint8_t> out(
-        (static_cast<std::size_t>(to_width) * static_cast<std::size_t>(to_height)
-             * static_cast<std::size_t>(to_raster)
-         + 1)
-        / 2
-    );
-    for (int y = 0; y < to_height; ++y) {
-        for (int x = 0; x < to_width; ++x) {
-            const std::uint64_t at = swizzle::nibble_address(to_layout, x, y, to_block, to_bw) + to_high;
-            const auto dest = static_cast<std::uint64_t>(y * to_width + x)
-                              * static_cast<std::uint64_t>(to_raster);
-            for (int n = 0; n < to_nibbles; ++n) {
-                put_nibble(
-                    out,
-                    dest + static_cast<std::uint64_t>(n),
-                    get_nibble(scratch, at + static_cast<std::uint64_t>(n))
-                );
-            }
-        }
+    if ((sources->size() & 1) != 0) {
+        out[pairs] = static_cast<std::uint8_t>(nibble(sources->size() - 1));
     }
     return out;
 }
