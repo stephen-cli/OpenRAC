@@ -46,7 +46,23 @@ inline void read_bytes(
         std::memcpy(to, memory.data() + offset, size);
     } else {
         auto* out = static_cast<std::uint8_t*>(to);
-        for (std::size_t i = 0; i < size; ++i) {
+        std::size_t i = 0;
+        // Up to a row's start a byte at a time, then whole rows: a row's sixteen bytes lie in
+        // the memory in reverse, eight at a time turned round. (A display list of 100 KB is read
+        // so each tick; a byte at a time it took a millisecond on the PS3.)
+        for (; i < size && ((offset + i) & 15u) != 0; ++i) {
+            out[i] = memory[(offset + i) ^ 15u];
+        }
+        for (; i + 16 <= size; i += 16) {
+            std::uint64_t first, second;
+            std::memcpy(&first, memory.data() + offset + i + 8, 8);
+            std::memcpy(&second, memory.data() + offset + i, 8);
+            first = byte_order::byte_swapped(first);
+            second = byte_order::byte_swapped(second);
+            std::memcpy(out + i, &first, 8);
+            std::memcpy(out + i + 8, &second, 8);
+        }
+        for (; i < size; ++i) {
             out[i] = memory[(offset + i) ^ 15u];
         }
     }

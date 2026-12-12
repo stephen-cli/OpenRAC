@@ -2248,7 +2248,9 @@ void keep_tick(
         g->water_impulses.clear();
     }
     const bool adjacent = g->index == k.frame + 1;
-    k.prev_state = k.state;
+    // The last tick's state goes to its place whole (a level's 900 mobys are not copied), and
+    // is this tick's again only once it is written below.
+    k.prev_state = std::move(k.state);
     k.has_prev_state = k.has_state && adjacent;
     k.prev_matrices.clear();
     k.prev_spheres.clear();
@@ -2263,7 +2265,7 @@ void keep_tick(
     k.water_impulses.swap(g->water_impulses);
     g->water_impulses.clear();
     if (adjacent && k.has_state) {
-        water_projectile_impulses(*g->profile, state.mobys, k.state.mobys, k.water_impulses);
+        water_projectile_impulses(*g->profile, state.mobys, k.prev_state.mobys, k.water_impulses);
     }
     k.prev_palette = std::move(k.palette);
     k.prev_shadows = std::move(k.shadows);
