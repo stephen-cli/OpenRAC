@@ -110,10 +110,13 @@ void flush() {
 
 namespace {
 
-constexpr u32 kCommandBufferSize = 0x80000;  // 512 KB of commands between flushes
+// Room for the commands of more than a frame: the RSX stops at a flip until the vertical blank,
+// and the program writes the next frame's meanwhile. In a buffer the frame does not fit, the
+// program waits with it (measured on Kerwan: 512 KB cost four pictures a second).
+constexpr u32 kCommandBufferSize = 0x300000;
 // Main memory the RSX may read (rsxInit's, megabytes whole): the command buffer alone, as buffers
 // and textures are in the RSX's own memory. It comes out of the 213 MB a program has.
-constexpr u32 kHostSize = 1024 * 1024;
+constexpr u32 kHostSize = 4 * 1024 * 1024;
 constexpr u32 kHostAlignment = 1024 * 1024;
 
 const GLubyte* get_string(GLenum name) {
@@ -203,7 +206,7 @@ void set_fixed_state() {
 
 }  // namespace
 
-bool open(const Config& config, std::string& error) {
+bool open(std::string& error) {
     void* host = memalign(kHostAlignment, kHostSize);
     if (host == nullptr) {
         error = "no memory for the RSX's command buffer";
@@ -238,7 +241,8 @@ bool open(const Config& config, std::string& error) {
     }
     *static_cast<vu32*>(gcmGetLabelAddress(kFrameLabel)) = 0;
     wait_idle();
-    gcmSetFlipMode(config.vsync ? GCM_FLIP_VSYNC : GCM_FLIP_HSYNC);
+    // A picture is shown whole, at a vertical blank, at any picture rate (present).
+    gcmSetFlipMode(GCM_FLIP_VSYNC);
 
     for (u32 i = 0; i < kBuffers; ++i) {
         g.colour[i] = allocate_surface(g.colour_pitch, g.height);
@@ -310,22 +314,23 @@ void present() {
     if (!g.open) {
         return;
     }
-    // The frame's commands are handed over and the program goes on: the RSX comes to the flip
-    // when it has drawn the frame, and waits for it itself before the commands after it. Only
-    // a flip before this one that it has not come to yet is waited for.
+    // The frame's commands are handed over and the RSX draws it; its flip is queued when the
+    // flip before it has been shown (a vertical blank), so one flip waits at a time. The RSX
+    // waits for none: of the three buffers the screen shows the last picture or the one before,
+    // and the next frame is drawn into the third.
+    rsxSetWriteBackendLabel(g.context, kFrameLabel, g.frame);
+    rsxFlushBuffer(g.context);
     u32 waited = 0;
     const u64 flip_began = __builtin_ppc_get_timebase();
     while (g.flip_queued && gcmGetFlipStatus() != 0) {
         wait_a_little("waiting for the flip", waited);
     }
     g.ticks_flip += __builtin_ppc_get_timebase() - flip_began;
-    rsxSetWriteBackendLabel(g.context, kFrameLabel, g.frame);
     gcmResetFlipStatus();
     gcmSetFlip(g.context, static_cast<u8>(g.drawn));
     rsxFlushBuffer(g.context);
-    gcmSetWaitFlip(g.context);
     g.flip_queued = true;
-    g.drawn ^= 1;
+    g.drawn = (g.drawn + 1) % kBuffers;
     g.target_stale = true;
     // What the layer did, every two seconds of frames: a black picture with draws left out is a
     // program the layer has no RSX program for (README.md).

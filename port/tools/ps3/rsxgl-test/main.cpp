@@ -1623,7 +1623,7 @@ void effect_checks(int wide, int high) {
 int run() {
     g_report = std::fopen(kReportPath, "w");
     std::string error;
-    if (!rsxgl::open(rsxgl::Config{}, error)) {
+    if (!rsxgl::open(error)) {
         say("FAIL the RSX: %s\n", error.c_str());
         return 2;
     }

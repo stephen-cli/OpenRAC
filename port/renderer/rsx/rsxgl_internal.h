@@ -24,7 +24,7 @@
 
 namespace openrac::rsxgl {
 
-inline constexpr u32 kBuffers = 2;      // the screen's colour buffers
+inline constexpr u32 kBuffers = 3;      // the screen's colour buffers (present says why three)
 inline constexpr u32 kAttributes = 16;  // the RSX's vertex attributes
 // The units the layer keeps: the one its programs sample, and the palette's and the light
 // texture's, which it reads itself (mesh::kPaletteUnit, mesh::kLightUnit).

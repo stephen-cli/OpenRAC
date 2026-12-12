@@ -1370,6 +1370,25 @@ pictures of Kerwan are the same in every pixel; the title world's two have the s
 planets, dimmer under the shell that covers them, as the disc has them. Not run yet: the x86
 build, and a level whose sky has sprites.
 
+### A picture shown whole (2026-12-12)
+
+The console's flip was `GCM_FLIP_HSYNC`: the screen changed buffers at the next line, wherever
+the beam was, and a picture that did not come every blank tore. The flip is `GCM_FLIP_VSYNC`
+now, the only mode the layer has. Two things came with it, each measured on the Kerwan
+benchmark (28.1 pictures a second before, tearing):
+
+- With two buffers the RSX has to wait at each flip for the blank (`gcmSetWaitFlip`) before it
+  may draw into the buffer the screen leaves, and a picture's time on the RSX is rounded up to
+  whole blanks: 24.1 pictures a second. The screen has three buffers now and the RSX waits for
+  none. `present` queues a frame's flip once the flip before it is shown, so the screen shows
+  the last picture or the one before it and the frame being drawn has the third: 27.3 to 27.8.
+- The command buffer was 512 KB, less than a frame's commands: the program waited in it for the
+  RSX. It is 3 MB of a 4 MB region (3 MB more of main memory, of 54 MB left on Kerwan), and
+  the writing of a frame's commands fell from 4.0 to 2.6 ms.
+
+RPCS3's 44 pictures of Kerwan are the same in every pixel. Not seen yet: the television, where
+tearing shows and a captured picture does not.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

@@ -11,7 +11,7 @@ function pointers of `renderer/gl/gl.h`.
 | File | What |
 |---|---|
 | `rsxgl.h` | `open`, `close`, `present`, `get_proc`, the picture's size |
-| `rsxgl.cpp` | the display (the console's video mode, two colour buffers and a depth buffer in RSX memory, the flip), GL's questions about the context, the RSX's state that GL has no say in (alpha test, stencil, logic op, antialiasing control: off, said once at the start), the table of every GL function `gl::load` asks for |
+| `rsxgl.cpp` | the display (the console's video mode, three colour buffers and a depth buffer in RSX memory, the flip), GL's questions about the context, the RSX's state that GL has no say in (alpha test, stencil, logic op, antialiasing control: off, said once at the start), the table of every GL function `gl::load` asks for |
 | `rsxgl_internal.h` | GL's objects and state as the layer keeps them |
 | `rsxgl_objects.cpp` | RSX memory and the only functions that read and write it, textures and renderbuffers in it, buffers, vertex arrays, samplers, framebuffers, shaders, programs and their uniforms |
 | `rsxgl_draw.cpp` | what reaches the RSX: the surface drawn into, GL's state, the programs and their numbers, draws, clears, copies, the read-back |
@@ -272,9 +272,12 @@ with them the winding that faces front.
 ## Waiting for the RSX
 
 The RSX runs behind the program: a draw is queued and reads its vertices
-and textures later. `present` waits for it (a label written at the end of
-the command buffer), queues the flip, waits for that, and makes the other
-colour buffer the one drawn into. Memory GL gave up during the frame
+and textures later. `present` hands over the frame's commands, queues its
+flip once the flip before it has been shown, and makes the next of three
+colour buffers the one drawn into. A flip is shown at the vertical blank
+(`GCM_FLIP_VSYNC`), so the screen never holds parts of two pictures. The
+RSX waits for no flip: the screen shows the last picture or the one before
+it, and the frame being drawn has the third buffer. Memory GL gave up during the frame
 (`glDeleteTextures`, a buffer's old store, a copy's vertices) is given
 back to the RSX's allocator then, when nothing queued reads it. A wait
 that lasts five seconds says so once in the log, with where the RSX is

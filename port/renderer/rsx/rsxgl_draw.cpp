@@ -250,13 +250,13 @@ bool apply_target(Target& target) {
     return true;
 }
 
-// Takes the RSX off the surface it draws into, onto the screen's other colour buffer, where
+// Takes the RSX off the surface it draws into, onto the screen's next colour buffer, where
 // nothing is drawn. RPCS3 writes a surface back to the program's memory when it stops being the
 // target, which a read of that memory waits for.
 void park_target() {
     Target screen;
     target_of(0, screen);
-    set_surface(screen, g.drawn ^ 1);
+    set_surface(screen, (g.drawn + 1) % kBuffers);
     g.target_stale = true;
 }
 

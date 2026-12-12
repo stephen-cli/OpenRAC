@@ -526,9 +526,7 @@ bool Window::open_vulkan(const WindowConfig& config, std::string& error) {
 
 bool Window::open_rsx([[maybe_unused]] const WindowConfig& config, std::string& error) {
 #if defined(OPENRAC_RSX)
-    rsxgl::Config rsx;
-    rsx.vsync = config.vsync;
-    if (!rsxgl::open(rsx, error)) {
+    if (!rsxgl::open(error)) {
         return false;
     }
     // SDL's window is the dummy driver's, for the events and the sizes the program asks it: as

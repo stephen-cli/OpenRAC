@@ -14,13 +14,10 @@
 
 namespace openrac::rsxgl {
 
-struct Config {
-    bool vsync = true;  // the flip waits for the vertical blank
-};
-
-// Starts the RSX: the console's video mode as it is set, the command buffer, two colour buffers
+// Starts the RSX: the console's video mode as it is set, the command buffer, three colour buffers
 // and a depth buffer in the RSX's memory. False, with `error`, when the display cannot be had.
-bool open(const Config& config, std::string& error);
+// A flip waits for the vertical blank: the screen never shows parts of two pictures.
+bool open(std::string& error);
 
 // Lets the RSX finish. The process ends with its memory; nothing is given back before.
 void close();
