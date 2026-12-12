@@ -120,17 +120,21 @@ renderer::Mat4 rotation_z(float a) {
 
 }  // namespace
 
-std::optional<host::LiveMoby> read_live_moby(std::span<const std::uint8_t> ram, std::uint32_t m) {
+namespace {
+
+// read_live_moby into `live`, which is as LiveMoby starts. A level's 900 mobys are read each tick,
+// each into its place in the state's list: built apart and copied there, a moby's floats were
+// stored and read straight back as words, which the PS3's processor stalls on.
+bool read_live_moby_into(std::span<const std::uint8_t> ram, std::uint32_t m, host::LiveMoby& live) {
     if (m == 0 || m + 0x100 > ram.size()) {
-        return std::nullopt;
+        return false;
     }
     const renderer::Vec3 pos = vec3(ram, m + 0x10);
     const renderer::Vec3 rot = vec3(ram, m + 0x40);
     const float scale = at<float>(ram, m + 0x2C);
     if (!std::isfinite(pos[0]) || !std::isfinite(scale) || scale <= 0.0f || scale > 1000.0f) {
-        return std::nullopt;
+        return false;
     }
-    host::LiveMoby live;
     live.address = m;
     live.class_id = at<std::int16_t>(ram, m + 0xA6);
     live.occlusion = at<std::uint16_t>(ram, m + 0x36);
@@ -159,7 +163,7 @@ std::optional<host::LiveMoby> read_live_moby(std::span<const std::uint8_t> ram, 
                        r1[0] * scale, r1[1] * scale, r1[2] * scale, 0,
                        r2[0] * scale, r2[1] * scale, r2[2] * scale, 0,
                        pos[0], pos[1], pos[2], 1};
-        return live;
+        return true;
     }
     // No rows yet (a moby not built since it was made): X first, then Y, then Z, as the
     // game's Euler matrices.
@@ -173,6 +177,16 @@ std::optional<host::LiveMoby> read_live_moby(std::span<const std::uint8_t> ram, 
             )
         )
     );
+    return true;
+}
+
+}  // namespace
+
+std::optional<host::LiveMoby> read_live_moby(std::span<const std::uint8_t> ram, std::uint32_t m) {
+    std::optional<host::LiveMoby> live(std::in_place);
+    if (!read_live_moby_into(ram, m, *live)) {
+        live.reset();
+    }
     return live;
 }
 
@@ -274,6 +288,7 @@ host::GameState read_game_state(std::span<const std::uint8_t> ram, const GameAdd
     if (first == 0 || end <= first || end > ram.size() || (end - first) % 0x100 != 0) {
         return s;
     }
+    s.mobys.reserve((end - first) / 0x100);
     for (std::uint32_t m = first; m < end; m += 0x100) {
         // A state with its sign bit set is no moby any more: 0xFD a deleted moby of the level's own
         // (its slot is never used again, and it keeps its last position: a bolt picked up), 0xFE a
@@ -286,8 +301,8 @@ host::GameState read_game_state(std::span<const std::uint8_t> ram, const GameAdd
         if (const auto centre = nanotech_centre(ram, m, state)) {
             s.nanotech_orbs.push_back(*centre);
         }
-        if (const auto live = read_live_moby(ram, m)) {
-            s.mobys.push_back(*live);
+        if (!read_live_moby_into(ram, m, s.mobys.emplace_back())) {
+            s.mobys.pop_back();
         }
     }
     return s;

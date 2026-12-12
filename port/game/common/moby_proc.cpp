@@ -83,6 +83,33 @@ std::optional<std::uint8_t> moby_proc_distance(
     u32 sphere[4];
     guest_memory::read_numbers(sphere, ram, moby, 4);
     const auto distance = guest_memory::read<std::int16_t>(ram, moby + 0x32);
+    // Most of a level's mobys are far beyond their draw distance, or well within it: those are
+    // told in the host's floats, with a margin many times what the two arithmetics can differ
+    // by, and the answer is the one below (a moby more than the fade's 16 units within is 0x80).
+    // Only a moby near a limit goes through the console's arithmetic, which is dear in software
+    // (some 800 mobys a tick on Kerwan).
+    {
+        float s[4];
+        guest_memory::read_numbers(s, ram, moby, 4);
+        const float reach_h =
+            static_cast<float>(std::min<std::int32_t>(distance, view.draw_cap)) * 1024.0f;
+        float z_h = 0.0f;
+        float size = std::fabs(s[3]) + std::fabs(reach_h) + std::fabs(view.near_plane);
+        for (int i = 0; i < 3; ++i) {
+            const float eye_h = eye[static_cast<std::size_t>(i)] * 1024.0f;
+            z_h += view.depth_axis[static_cast<std::size_t>(i)] * (s[i] - eye_h);
+            size += std::fabs(s[i]) + std::fabs(eye_h);
+        }
+        const float margin = size * 1.0e-4f + 16.0f;
+        const float far_h = reach_h - z_h;
+        const float near_h = view.near_plane - (s[3] + z_h);
+        if (far_h < -margin || near_h > margin) {
+            return std::nullopt;
+        }
+        if (far_h > 16384.0f + margin && near_h < -margin) {
+            return std::uint8_t{0x80};
+        }
+    }
     const u32 units = bits(1024.0f);
     u32 v[3];
     for (int i = 0; i < 3; ++i) {
