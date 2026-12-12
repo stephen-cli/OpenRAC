@@ -1578,6 +1578,54 @@ TickMobys pose_mobys(
     }
 #endif
     const bool free_camera = debug_overlay::free_camera_enabled();
+
+    // Where the picture is the game's own (a console: its 4:3 frame from the camera as the game
+    // left it, a frame a tick), a skinned moby the world's camera cannot see is left out, as the
+    // scene's own test would leave it out of the picture after its pose was worked out: of some
+    // 160 mobys Kerwan's draw distances pass, about 36 are in view. The scene tests the box of
+    // the moby's sphere against the frustum; here the sphere, twice as large, against the four
+    // sides opened a little, so nothing the scene would draw is left out.
+    struct View {
+        bool known = false;
+        renderer::Vec3 eye{}, forward{}, left{}, up{};
+        float sin_x = 0, cos_x = 1, sin_y = 0, cos_y = 1;
+
+        bool hides(const std::array<float, 4>& sphere) const {
+            if (!known || !(sphere[3] > 0.0f)) {
+                return false;
+            }
+            const renderer::Vec3 c{sphere[0] - eye[0], sphere[1] - eye[1], sphere[2] - eye[2]};
+            const auto along = [&](const renderer::Vec3& axis) {
+                return c[0] * axis[0] + c[1] * axis[1] + c[2] * axis[2];
+            };
+            const float depth = along(forward);
+            const float reach = 2.0f * sphere[3] + 0.5f;
+            // Its distance outside a side's plane, at either hand, is more than its reach.
+            return std::fabs(along(left)) * cos_x - depth * sin_x > reach
+                   || std::fabs(along(up)) * cos_y - depth * sin_y > reach;
+        }
+    } view;
+
+    if (settings::kRetailOnly && world_ran && !under_menu && !free_camera
+        && state.tan_half_fov_x > 0.0f && state.tan_half_fov_y > 0.0f) {
+        view.eye = state.camera_position;
+        view.forward = state.forward;
+        view.left = state.left;
+        view.up = state.up;
+        const float tan_x = state.tan_half_fov_x * 1.1f + 0.05f;
+        const float tan_y = state.tan_half_fov_y * 1.1f + 0.05f;
+        view.cos_x = 1.0f / std::sqrt(1.0f + tan_x * tan_x);
+        view.sin_x = tan_x * view.cos_x;
+        view.cos_y = 1.0f / std::sqrt(1.0f + tan_y * tan_y);
+        view.sin_y = tan_y * view.cos_y;
+        bool finite = true;
+        for (const renderer::Vec3* v : {&view.eye, &view.forward, &view.left, &view.up}) {
+            for (const float x : *v) {
+                finite = finite && std::isfinite(x);
+            }
+        }
+        view.known = finite;
+    }
     stats::game_part("pose cameras", pose_since);
     pose_since = stats::game_part_clock();
     for (std::size_t index = 0; index < state.mobys.size(); ++index) {
@@ -1656,6 +1704,15 @@ TickMobys pose_mobys(
             cls = g->level.moby_classes.find(m.class_id);
         }
         if (cls == g->level.moby_classes.end()) {
+            continue;
+        }
+        // Out of the camera's view (`view`): a skinned moby of the world's with the game's own
+        // sphere for its bounds, as the scene bounds it (LevelScene::instance_bounds), and not the
+        // hero or what he holds, which his shadow's pass draws from elsewhere.
+        if (!extra && !own_camera && !light_only && animate && m.class_id != 0
+            && !cls->second.second && g->level.overridden_models == 0
+            && g->level.models[cls->second.first].joints > 0 && !hero_rig.owns(m.address)
+            && !hero_rig.anchors(m.address, false) && view.hides(m.world_sphere)) {
             continue;
         }
         scene::Instance instance{cls->second.first, m.matrix, {1, 1, 1, 1}};
