@@ -2787,7 +2787,8 @@ void draw_tick_frame() {
 
 // The run's pace in the verbose log, every 300 ticks: the game's ticks, the ticks given a frame
 // of their own and the game's updates (its speed: a field's worth each), a second; then where the
-// window thread's time went, a tick (PacePart; the game is what is left of it). A performance
+// window thread's time went, a tick (PacePart; the game is what is left of it), and what a job of
+// the render thread took, where there is one. A performance
 // capture costs milliseconds a tick itself; this costs nothing to speak of.
 int g_pace_frames = 0;
 
@@ -2813,10 +2814,12 @@ void note_tick() {
     const double posed = ms_a_tick(PacePart::Posed);
     const double render = ms_a_tick(PacePart::Render);
     const double read = ms_a_tick(PacePart::Frame);
+    const RenderWorker::Worked worked =
+        g && g->render_worker ? g->render_worker->take_worked() : RenderWorker::Worked{};
     log::verbose(
         "pace: {:.1f} ticks a second, {:.1f} of them with a frame, {:.1f} on time; {:.1f} updates "
         "a second; ms a tick: {:.1f} the game, {:.1f} posing ahead, {:.1f} waiting for the render "
-        "thread, {:.1f} the tick's read and handoff",
+        "thread, {:.1f} the tick's read and handoff; {:.1f} ms a job of the render thread",
         ticks / seconds,
         g_pace_frames / seconds,
         on_time / seconds,
@@ -2824,7 +2827,10 @@ void note_tick() {
         seconds * 1000.0 / ticks - posed - render - read,
         posed,
         render,
-        read
+        read,
+        worked.jobs != 0
+            ? std::chrono::duration<double, std::milli>(worked.time).count() / worked.jobs
+            : 0.0
     );
     pacing.spent = {};
     updates = openrac_game_updates();

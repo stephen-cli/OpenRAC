@@ -38,6 +38,12 @@ public:
     [[nodiscard]] bool finish(std::string& error);
     // Waits until completion or a pacing deadline, without consuming the completed job.
     [[nodiscard]] bool ready_until(std::chrono::steady_clock::time_point deadline);
+    // The time the jobs finished since the last call took, and how many they were (the pace line).
+    struct Worked {
+        std::chrono::steady_clock::duration time{};
+        int jobs = 0;
+    };
+    [[nodiscard]] Worked take_worked();
 
 private:
     // Executes jobs without holding the handoff lock; exceptions are returned to the producer.
@@ -49,6 +55,7 @@ private:
     bool m_busy = false;                // Includes queued and executing work.
     bool m_stopping = false;            // Set only after the final job completes.
     std::string m_error;                // A worker failure, reported by finish/submit.
+    Worked m_worked;                    // Since the last take_worked.
     const std::fenv_t
         m_environment;       // Producer's rounding and denormal mode, fixed before thread startup.
     JoiningThread m_thread;  // Joined before the handoff fields disappear.

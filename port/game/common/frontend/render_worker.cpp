@@ -101,6 +101,11 @@ bool RenderWorker::ready_until(std::chrono::steady_clock::time_point deadline) {
 #endif
 }
 
+RenderWorker::Worked RenderWorker::take_worked() {
+    const std::lock_guard lock(m_mutex);
+    return std::exchange(m_worked, {});
+}
+
 void RenderWorker::run() {
     profiling::thread_name("Render");
     // A render fault needs its own alternate signal stack on POSIX hosts.
@@ -122,6 +127,7 @@ void RenderWorker::run() {
         auto job = std::exchange(m_job, {});
         const auto frame = m_frame;
         lock.unlock();
+        const auto began = std::chrono::steady_clock::now();
         std::string error;
         const crash::BreadcrumbScope breadcrumbs(crash::BreadcrumbThread::Render, frame);
         crash::breadcrumb(crash::BreadcrumbThread::Render, "render job started", frame);
@@ -148,7 +154,10 @@ void RenderWorker::run() {
         // Release captured owners before publishing completion.
         job = {};
         crash::breadcrumb(crash::BreadcrumbThread::Render, "render job finished", frame);
+        const auto took = std::chrono::steady_clock::now() - began;
         lock.lock();
+        m_worked.time += took;
+        ++m_worked.jobs;
         m_error = std::move(error);
         m_busy = false;
         lock.unlock();

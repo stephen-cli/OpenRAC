@@ -1389,6 +1389,15 @@ benchmark (28.1 pictures a second before, tearing):
 RPCS3's 44 pictures of Kerwan are the same in every pixel. Not seen yet: the television, where
 tearing shows and a captured picture does not.
 
+### The render thread's share (2026-12-12)
+
+The pace line ends with what a job of the render thread took (`RenderWorker::take_worked`).
+On Kerwan it is 19.3 ms on average, 11 to 14 in the light stretches and 26 to 33 in the heavy
+ones, and those are the stretches where the picture rate falls to 15 to 22 a second: the game's
+thread waits 3 to 5 ms a tick for it there. The layer's own part of such a job is 8 to 9 ms and
+its wait for a flip none, so the RSX is not what holds it: about 20 ms is the renderers' own
+work on the processor. That is the next thing to take apart.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.
