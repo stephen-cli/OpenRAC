@@ -1433,9 +1433,20 @@ Two things off it since, each with RPCS3's pictures of Kerwan the same in every 
   read the bounds and the PVS words alone: 0.33 to 0.16 us an instance, 15.8 to 14.8 ms a job
   over the benchmark, 28.7 to 29.6 pictures a second.
 
+- A static layer is set again whenever one of its instances passes its draw distance
+  (`choose_scenery`): on Kerwan in three frames of four, and every group of its 2,700 ties was
+  filled, bounded and culled anew. A group set again with the instances it holds is kept as it
+  is (`build_groups`): 1.46 to 0.82 ms a picture for the layers' instances in the heavy
+  stretch, 14.7 to 14.2 ms a job over the benchmark, 30.1 pictures a second.
+
 Tried and taken out: telling the RSX a vertex array, a texture or a draw's constants only when
 they change. The pictures were the same and the job no shorter (17.9 ms): the words written to
-the command buffer are not what a draw's state costs.
+the command buffer are not what a draw's state costs. Nor is working them out: what a vertex
+array's attributes are to the RSX, kept between draws while its buffers stay where they are,
+left the job as long (14.6 ms against 14.7). A scenery draw is 10 us in the layer in a dozen
+steps of 0.2 to 3 us (timed a step at a time: the queue for the SPU 2.8, the vertex array 1.6,
+the light slots 1.3, the constants 1.2, the instances' values 0.9, the texture 0.6), a moby's
+13.5 (its instances 5.9, its joints 1.7).
 
 What a heavy picture of Kerwan costs the render thread (a capture of 20 s, 23.5 ms a job): ties
 10.6 (their visibility 2.2, solid 4.1, cutout 1.1, translucent 3.1), mobys 3.8, terrain 2.5,

@@ -355,10 +355,40 @@ void LevelScene::build_groups(Layer layer, const std::vector<Instance>& instance
         } else {
             g = make_group(model);
         }
-        g.blend = static_cast<int>((m_grouping[i].key >> 1) & 7);
-        g.hero_shadow_caster = (m_grouping[i].key & 1) != 0;
-        g.gameplay_essential = (m_grouping[i].key & 16) != 0;
-        g.floats_on_water = (m_grouping[i].key & 32) != 0;
+        const int blend = static_cast<int>((m_grouping[i].key >> 1) & 7);
+        const bool hero_shadow_caster = (m_grouping[i].key & 1) != 0;
+        const bool gameplay_essential = (m_grouping[i].key & 16) != 0;
+        const bool floats_on_water = (m_grouping[i].key & 32) != 0;
+        // A static layer is set again whenever one of its instances passes its draw distance
+        // (choose_scenery), and most of its groups hold the instances they held: such a group
+        // is kept as it is, its buffer, its bounds and its culled lists with it. (Vulkan's
+        // groups are registered with their bounds below and are made again.)
+        const auto& listed = m_grouping[i];
+        const bool as_it_was =
+            !live && layer != Layer::Animated && !gl::is_vulkan() && g.count > 0
+            && g.blend == blend && g.hero_shadow_caster == hero_shadow_caster
+            && g.gameplay_essential == gameplay_essential && g.floats_on_water == floats_on_water
+            && g.built_sphere_off == sphere_off
+            && g.cpu_instances.size() == listed.instances.size()
+            && std::memcmp(
+                   g.cpu_instances.data(),
+                   listed.instances.data(),
+                   listed.instances.size() * sizeof(InstanceData)
+               ) == 0
+            && g.floating_ids == listed.floating_ids && g.occlusion == listed.occlusion
+            && g.built_spheres == listed.spheres;
+        if (as_it_was) {
+            groups.push_back(std::move(g));
+            continue;
+        }
+        g.blend = blend;
+        g.hero_shadow_caster = hero_shadow_caster;
+        g.gameplay_essential = gameplay_essential;
+        g.floats_on_water = floats_on_water;
+        if (!live) {
+            g.built_spheres = listed.spheres;
+            g.built_sphere_off = sphere_off;
+        }
         fill_group(g, m_grouping[i].instances, live ? GL_STREAM_DRAW : GL_STATIC_DRAW);
         g.cpu_instances = m_grouping[i].instances;
         g.floating_ids = m_grouping[i].floating_ids;

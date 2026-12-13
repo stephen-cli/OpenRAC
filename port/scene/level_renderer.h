@@ -457,6 +457,10 @@ private:
         // Whether any of them may be the 2D layer's (moby_light[3] above 1.5), which no culling
         // leaves out: without one, the culling loops read the bounds and the PVS words alone.
         bool overlay_instances = false;
+        // What a static group was built from besides its instances (build_groups): set again
+        // with the same, the group is kept as it is.
+        std::vector<std::array<float, 4>> built_spheres;
+        bool built_sphere_off = false;
         std::vector<std::uint64_t> floating_ids;  // CPU only, independent of GPU instance layout.
         std::vector<CasterBounds> caster_bounds;
         std::vector<renderer::GpuCullBounds> gpu_bounds;
