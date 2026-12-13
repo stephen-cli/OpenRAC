@@ -1458,6 +1458,26 @@ What a heavy picture of Kerwan costs the render thread (a capture of 20 s, 23.5 
 effects 1.6, the 2D layer 1.5, the hero's shadow 1.5, shrubs 0.9. No one step holds it: a draw
 is 7 us of state and an instance 1.3 us, of some 450 draws and 2,500 to 3,900 instances.
 
+### Main memory in play, and a tick's lists (2026-12-14)
+
+The Kerwan benchmark run on through the vendor (13,600 frames) ends with 20 to 25 MB of the
+console's memory left: the heap is 136 MB after the load and 152 to 157 MB at the end, 25 MB of
+it free in pieces, and the vendor's opening takes 6 to 8 MB. A performance capture earlier in
+the run takes some 20 MB more, and the program then runs out at the vendor: with no handler for
+a fault on the console it stops with its picture up and logs nothing more.
+
+A tick allocates and frees several large blocks, counted by their caller: the game's mobys
+read into a list (160 KB), the display list copied twice (0.3 to 3.5 MB each), a layer's
+resident scenery (180 KB), the terrain's visible indices (280 KB), the mobys' palettes. The two
+display list copies, the mobys' lists and their palettes grew from nothing by doubling, a copy
+each time: they start with the room the last tick's took (the tick's read and handoff 3.5 to
+3.2 ms).
+
+Tried and taken out: an `operator new` that kept freed blocks of 64 KB to 4 MB in size classes
+for the next request of their class. The heap stayed as large as the load left it through ten
+thousand frames, but the 12 MB kept were what it had grown by without: 21 MB left at the end
+either way.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

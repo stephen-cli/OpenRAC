@@ -154,7 +154,12 @@ std::vector<std::uint8_t> direct_packets(
     std::vector<QuadMark>* quad_marks = nullptr,
     std::vector<State::MarkedMobys>* texture_mobys = nullptr
 ) {
+    // Both lists start with the room the last ones took: grown from nothing they doubled their
+    // way to megabytes each tick, with a copy a doubling.
+    thread_local std::size_t vif_room = 0;
+    thread_local std::size_t gif_room = 0;
     std::vector<std::uint8_t> vif;
+    vif.reserve(vif_room);
     std::uint32_t tag_at =
         openrac_guest_ram_address_for_size(chain, static_cast<std::uint32_t>(ram.size())) & ~0xFu;
     std::uint32_t stack[2] = {0, 0};
@@ -256,7 +261,9 @@ std::vector<std::uint8_t> direct_packets(
             std::fclose(f);
         }
     }
+    vif_room = vif.size();
     std::vector<std::uint8_t> gif;
+    gif.reserve(gif_room);
 
     // The GS registers the strips are drawn with, as the DIRECT data before them leaves them (A+D
     // writes), and the strip being unpacked: its GIF tag at VU address 0, then ST (V2-32) at 1,
@@ -690,6 +697,7 @@ std::vector<std::uint8_t> direct_packets(
             (*strips)[i].before_mobys = true;
         }
     }
+    gif_room = gif.size();
     return gif;
 }
 
@@ -1458,6 +1466,13 @@ TickMobys pose_mobys(
     std::vector<std::uint32_t> live_addresses;
     std::vector<int> live_joints;
     std::vector<scene::LevelScene::JointColumns> palette;
+    // With the room the last tick's took (each grew by doubling, a copy each time).
+    thread_local std::size_t live_room = 0;
+    thread_local std::size_t palette_room = 0;
+    live.reserve(live_room);
+    live_addresses.reserve(live_room);
+    live_joints.reserve(live_room);
+    palette.reserve(palette_room);
     std::vector<renderer::ShadowCapsule> shadows;
     std::uint32_t shadow_moby = 0;
     scene::MobyShadowState shadow_state;
@@ -2166,6 +2181,8 @@ TickMobys pose_mobys(
             palette.push_back(c);
         }
     }
+    live_room = live.size();
+    palette_room = palette.size();
     stats::game_part("pose slots", pose_since);
     return {
         std::move(live),
