@@ -1552,7 +1552,9 @@ void LevelScene::draw_layer(
                 continue;
             }
             // Inspection includes blended and chrome geometry in the selected frustum filter.
-            const bool culled = !camera_culling_off && (inspection || (mobys ? !metal : pass <= 1));
+            // A static layer's translucent texels are of the instances its opaque passes draw:
+            // the camera's list serves them too (Kerwan: 130 ties of the 680 the PVS leaves).
+            const bool culled = !camera_culling_off && (inspection || !mobys || !metal);
             const int instances = culled ? g.camera_count : g.pvs_count;
             if (!instances) {
                 continue;

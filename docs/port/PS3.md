@@ -1439,6 +1439,11 @@ Two things off it since, each with RPCS3's pictures of Kerwan the same in every 
   is (`build_groups`): 1.46 to 0.82 ms a picture for the layers' instances in the heavy
   stretch, 14.7 to 14.2 ms a job over the benchmark, 30.1 pictures a second.
 
+- A static layer's translucent pass drew every instance the PVS leaves (680 ties in Kerwan's
+  heavy stretch) where its opaque passes draw the camera's (130): 550 instances a frame the
+  camera does not see, each a draw to the RSX. The pass takes the camera's list: 1,930 to 950
+  draws a frame over the benchmark, 14.2 to 13.6 ms a job, 30.1 to 31.9 pictures a second.
+
 Tried and taken out: telling the RSX a vertex array, a texture or a draw's constants only when
 they change. The pictures were the same and the job no shorter (17.9 ms): the words written to
 the command buffer are not what a draw's state costs. Nor is working them out: what a vertex
