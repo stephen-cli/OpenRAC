@@ -454,6 +454,9 @@ private:
         bool bounded = false;
         renderer::Vec3 low{}, high{};
         std::vector<InstanceData> cpu_instances;
+        // Whether any of them may be the 2D layer's (moby_light[3] above 1.5), which no culling
+        // leaves out: without one, the culling loops read the bounds and the PVS words alone.
+        bool overlay_instances = false;
         std::vector<std::uint64_t> floating_ids;  // CPU only, independent of GPU instance layout.
         std::vector<CasterBounds> caster_bounds;
         std::vector<renderer::GpuCullBounds> gpu_bounds;

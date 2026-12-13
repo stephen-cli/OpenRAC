@@ -1113,8 +1113,9 @@ void LevelScene::draw_layer(
             } else if (!group.pvs_valid || group.pvs_mask != pvs_mask) {
                 m_pvs_survivors.clear();
                 for (std::size_t n = 0; n < group.cpu_instances.size(); ++n) {
-                    if (group.cpu_instances[n].moby_light[3] > 1.5f
-                        || Pvs::visible(pvs_mask, group.occlusion[n])) {
+                    if (Pvs::visible(pvs_mask, group.occlusion[n])
+                        || (group.overlay_instances
+                            && group.cpu_instances[n].moby_light[3] > 1.5f)) {
                         m_pvs_survivors.push_back(group.cpu_instances[n]);
                     }
                 }
@@ -1150,7 +1151,8 @@ void LevelScene::draw_layer(
                 m_camera_survivors.clear();
                 for (std::size_t n = 0; n < group.cpu_instances.size(); ++n) {
                     const auto& bounds = group.caster_bounds[n];
-                    const bool ui = group.cpu_instances[n].moby_light[3] > 1.5f;
+                    const bool ui =
+                        group.overlay_instances && group.cpu_instances[n].moby_light[3] > 1.5f;
                     if (use_pvs && !ui && !Pvs::visible(pvs_mask, group.occlusion[n])) {
                         continue;
                     }

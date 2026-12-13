@@ -1427,6 +1427,12 @@ Two things off it since, each with RPCS3's pictures of Kerwan the same in every 
   15.8 ms a job, the instances' part of a frame 1.56 to 1.09 ms. A job is 1.0 to 1.6 us to
   queue; what is left of that part is the mobys' instances, which the layer writes.
 
+- The scene's camera test read each instance's whole record (120 bytes) for the 2D layer's
+  mark, which no tie or shrub has: 4,500 ties a heavy picture, a wait for memory each. A group
+  knows whether any of its instances has the mark (`Group::overlay_instances`), and the loops
+  read the bounds and the PVS words alone: 0.33 to 0.16 us an instance, 15.8 to 14.8 ms a job
+  over the benchmark, 28.7 to 29.6 pictures a second.
+
 Tried and taken out: telling the RSX a vertex array, a texture or a draw's constants only when
 they change. The pictures were the same and the job no shorter (17.9 ms): the words written to
 the command buffer are not what a draw's state costs.

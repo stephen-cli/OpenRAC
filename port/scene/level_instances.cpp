@@ -376,7 +376,9 @@ void LevelScene::build_groups(Layer layer, const std::vector<Instance>& instance
         // Rigid meshes keep their tighter native boxes. Animated meshes use the
         // game's current world sphere, never their bind-pose box. Missing or
         // malformed spheres remain unbounded. Refresh on every instance upload.
+        g.overlay_instances = false;
         for (std::size_t n = 0; n < g.cpu_instances.size(); ++n) {
+            g.overlay_instances = g.overlay_instances || g.cpu_instances[n].moby_light[3] > 1.5f;
             CasterBounds bounds = instance_bounds(
                 m_models[model],
                 g.cpu_instances[n],
@@ -1071,6 +1073,7 @@ bool LevelScene::rewrite_mobys(const std::vector<Instance>& instances) {
             std::memcmp(&g.cpu_instances[slot], &data, sizeof(data)) != 0
             || std::memcmp(layout.spheres[n].data(), sphere.data(), sizeof(sphere)) != 0;
         g.cpu_instances[slot] = data;
+        g.overlay_instances = g.overlay_instances || data.moby_light[3] > 1.5f;
         if (g.floats_on_water) {
             g.floating_ids[slot] = instances[n].temporal_id;
         }
