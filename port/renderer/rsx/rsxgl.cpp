@@ -13,8 +13,10 @@
 #include <string_view>
 #include <unistd.h>
 
+#include "common/env.h"
 #include "common/log.h"
 #include "renderer/rsx/rsxgl_internal.h"
+#include "renderer/rsx/rsxgl_spu.h"
 
 #include <sys/systime.h>
 #include <sysutil/video.h>
@@ -41,6 +43,93 @@ void wait_a_little(const char* what, u32& waited) {
     }
 }
 
+// Room for the commands of more than a frame: the RSX stops at a flip until the vertical blank,
+// and the program writes the next frame's meanwhile. In a buffer the frame does not fit, the
+// program waits with it (measured on Kerwan: 512 KB cost four pictures a second).
+constexpr u32 kCommandBufferSize = 0x300000;
+
+// Where the RSX reads a word of the command buffer.
+u32 offset_of(const u32* word) {
+    u32 offset = 0;
+    gcmAddressToOffset(const_cast<u32*>(word), &offset);
+    return offset;
+}
+
+// ---- The command buffer's pieces ----
+//
+// librsx writes commands up to the context's end and calls the context's callback from inside
+// the command that no longer fits. The system's own callback hands the RSX what is written and
+// goes on in the next 32 KB of the buffer: forty times a frame, and each time the layer had to
+// wait for the SPU first (join_instances). The layer's callback gives a piece as long as the
+// buffer has room: to the buffer's end, or to where the RSX still reads. What is written is
+// handed over along the way, where no SPU job is before it (hand_over_written).
+struct Pieces {
+    u32* host = nullptr;   // offset 0
+    u32* first = nullptr;  // the first word commands are written to
+    u32* last = nullptr;   // and the last of the buffer
+    opd32 callback{};
+};
+Pieces g_pieces;
+
+// Words the RSX is left between where it reads and a piece's end.
+constexpr std::ptrdiff_t kClearOfRsx = 1024;
+// A jump to an offset (the RSX's old form of it, as the system's callback writes).
+constexpr u32 kJump = 0x20000000;
+
+s32 next_piece(gcmContextData* context, u32 count) {
+    join_instances();
+    gcmControlRegister* const queue = gcmGetControlRegister();
+    u32* const current = context->current;
+    const auto wanted = static_cast<std::ptrdiff_t>(count) + 16;
+    hand_over_to(current);
+    u32* begin = current;
+    const bool around = g_pieces.last - current < wanted;
+    if (around) {
+        *current = kJump | offset_of(g_pieces.first);
+        begin = g_pieces.first;
+    }
+    u32* end = nullptr;
+    u32 waited = 0;
+    for (;;) {
+        // The RSX reads ahead of the piece where it has not yet come around the buffer's end;
+        // at the piece's own begin it is done with all there is, unless the piece went around.
+        u32* const read = g_pieces.host + static_cast<u32>(queue->get) / 4;
+        const bool ahead = around ? read >= begin : read > begin;
+        end = ahead ? read - kClearOfRsx : g_pieces.last;
+        if (end - begin >= wanted) {
+            break;
+        }
+        wait_a_little("waiting for room in the command buffer", waited);
+    }
+    context->begin = begin;
+    context->current = begin;
+    context->end = end;
+    g.handed = begin;
+    return 0;
+}
+
+// Makes next_piece the context's callback: librsx calls it through a descriptor of two 32-bit
+// words, the function's entry and its table of contents.
+void own_pieces(void* host) {
+    Pieces& p = g_pieces;
+    p.host = static_cast<u32*>(host);
+    p.first = static_cast<u32*>(g.context->begin);
+    p.last = p.host + kCommandBufferSize / 4 - 1;
+    g.handed = p.first;
+    if (offset_of(p.host) != 0 || p.first < p.host || p.first >= p.last) {
+        log::warn("rsxgl: the command buffer is not where it was asked for; the system's pieces");
+        return;
+    }
+    const auto* const wide = reinterpret_cast<const u64*>(
+        reinterpret_cast<std::uintptr_t>(&next_piece)
+    );
+    p.callback.func = static_cast<u32>(wide[0]);
+    p.callback.rtoc = static_cast<u32>(wide[1]);
+    g.context->callback =
+        reinterpret_cast<gcmContextCallback>(reinterpret_cast<std::uintptr_t>(&p.callback));
+    g.context->end = p.last;
+}
+
 // The words of commands around an offset the RSX reads at.
 void report_words(const char* what, u32 offset) {
     void* address = nullptr;
@@ -61,6 +150,12 @@ void report_words(const char* what, u32 offset) {
 
 }  // namespace
 
+void hand_over_to(u32* word) {
+    __asm__ volatile("sync");
+    gcmGetControlRegister()->put = offset_of(word);
+    g.handed = word;
+}
+
 void report_queue() {
     if (!g.open) {
         return;
@@ -72,10 +167,7 @@ void report_queue() {
         "{:#x}; frame {}, the RSX has drawn {}",
         get,
         static_cast<u32>(queue->put),
-        static_cast<u32>(
-            reinterpret_cast<std::uintptr_t>(static_cast<u32*>(g.context->current))
-            - reinterpret_cast<std::uintptr_t>(static_cast<u32*>(g.context->begin))
-        ),
+        offset_of(g.context->current),
         g.frame,
         static_cast<u32>(*static_cast<vu32*>(gcmGetLabelAddress(kFrameLabel)))
     );
@@ -86,9 +178,10 @@ void report_queue() {
 // everything before it, and memory GL gave up since the last wait is no longer read.
 void wait_idle() {
     constexpr u32 kLabel = 255;
+    join_instances();
     const u64 began = __builtin_ppc_get_timebase();
     rsxSetWriteBackendLabel(g.context, kLabel, g.label);
-    rsxFlushBuffer(g.context);
+    hand_over_to(g.context->current);
     u32 waited = 0;
     while (*static_cast<vu32*>(gcmGetLabelAddress(kLabel)) != g.label) {
         wait_a_little("waiting for the RSX to catch up", waited);
@@ -104,16 +197,13 @@ bool frame_done(u32 frame) {
 
 void flush() {
     if (g.open) {
-        rsxFlushBuffer(g.context);
+        join_instances();
+        hand_over_to(g.context->current);
     }
 }
 
 namespace {
 
-// Room for the commands of more than a frame: the RSX stops at a flip until the vertical blank,
-// and the program writes the next frame's meanwhile. In a buffer the frame does not fit, the
-// program waits with it (measured on Kerwan: 512 KB cost four pictures a second).
-constexpr u32 kCommandBufferSize = 0x300000;
 // Main memory the RSX may read (rsxInit's, megabytes whole): the command buffer alone, as buffers
 // and textures are in the RSX's own memory. It comes out of the 213 MB a program has.
 constexpr u32 kHostSize = 4 * 1024 * 1024;
@@ -267,6 +357,13 @@ bool open(std::string& error) {
     set_fixed_state();
     gcmResetFlipStatus();
     g.open = true;
+    own_pieces(host);
+    if (env::flag(env::Var::RsxSpu)) {
+        std::string why;
+        if (!spu::start(why)) {
+            log::warn("rsxgl: no SPU ({}); the layer writes every command itself", why);
+        }
+    }
     return true;
 }
 
@@ -275,6 +372,7 @@ void close() {
         return;
     }
     wait_idle();
+    spu::stop();
     g.open = false;
     g.flip_queued = false;
 }
@@ -318,8 +416,9 @@ void present() {
     // flip before it has been shown (a vertical blank), so one flip waits at a time. The RSX
     // waits for none: of the three buffers the screen shows the last picture or the one before,
     // and the next frame is drawn into the third.
+    join_instances();
     rsxSetWriteBackendLabel(g.context, kFrameLabel, g.frame);
-    rsxFlushBuffer(g.context);
+    hand_over_to(g.context->current);
     u32 waited = 0;
     const u64 flip_began = __builtin_ppc_get_timebase();
     while (g.flip_queued && gcmGetFlipStatus() != 0) {
@@ -328,7 +427,7 @@ void present() {
     g.ticks_flip += __builtin_ppc_get_timebase() - flip_began;
     gcmResetFlipStatus();
     gcmSetFlip(g.context, static_cast<u8>(g.drawn));
-    rsxFlushBuffer(g.context);
+    hand_over_to(g.context->current);
     g.flip_queued = true;
     g.drawn = (g.drawn + 1) % kBuffers;
     g.target_stale = true;
@@ -341,12 +440,15 @@ void present() {
     };
     if (g.frame % kFramesALine == 0) {
         log::verbose(
-            "rsxgl: {} frames: {} draws ({} written in place) of {} asked for, {} left out, {} "
-            "copies; ms a frame: {:.1f} a draw's state, {:.1f} the instances' constants, {:.1f} "
-            "the draw commands, {:.1f} waiting for the RSX, {:.1f} for the flip",
+            "rsxgl: {} frames: {} draws ({} written in place, {} of them by the SPU and {} of "
+            "those again) of {} asked for, {} left out, {} copies; ms a frame: {:.1f} a draw's "
+            "state, {:.1f} the instances' constants, {:.1f} the draw commands, {:.1f} waiting for "
+            "the RSX, {:.1f} for the flip",
             kFramesALine,
             g.draws,
             g.draws_in_place,
+            g.draws_by_spu,
+            g.draws_again,
             g.draws_asked,
             g.draws_left_out,
             g.copies,
@@ -357,6 +459,7 @@ void present() {
             ms_a_frame(g.ticks_flip)
         );
         g.draws = g.draws_asked = g.draws_in_place = g.draws_left_out = g.copies = 0;
+        g.draws_by_spu = g.draws_again = 0;
         g.ticks_state = g.ticks_constants = g.ticks_commands = g.ticks_waits = g.ticks_flip = 0;
     }
     ++g.frame;

@@ -17,6 +17,7 @@
 
 #include "common/log.h"
 #include "renderer/rsx/rsxgl_internal.h"
+#include "renderer/rsx/rsxgl_spu.h"
 #include "rsx_programs.h"
 
 namespace openrac::rsxgl {
@@ -1368,6 +1369,7 @@ const SlotsDrawn* slots_drawn(u32 first, u32 count, u32 width) {
         return found.kept;
     }
     if (g_slots_drawn.size() > 16384) {
+        join_instances();       // a queued draw has its entry
         g_slots_drawn.clear();  // draws of buffers long gone
         g_slots_found.fill({});
     }
@@ -1447,27 +1449,57 @@ LightStreams g_light_streams;
 
 // The streams found last, by their first texel (as g_slots_found): a picture asks for one an
 // instance, and the map of them is as deep. With the stream is what light_stream answered from
-// it, for as long as nothing of the streams has changed (`as_of` is g_streams_as_of then): an
-// instance of the next draw, or of the next picture, is answered from this line alone
-// (Instances::colours_of), not from the stream's own memory and the checks before it.
+// it (an SpuStream), for as long as nothing of the stream has changed (`as_of` is
+// g_streams_as_of then): an instance of the next draw, or of the next picture, is answered from
+// this line alone (Instances::colours_of), not from the stream's own memory and the checks
+// before it. The SPU answers its instances from the same lines (rsxgl_spu.h): four streams to a
+// bucket, so that the streams of a picture all have their place, and nothing here is changed
+// while the SPU has a job (join_instances).
+u32 g_streams_as_of = 1;  // counts the changes that make every answer kept an old one
+LightStreams::Stream* g_stream_of[kSpuStreamBuckets][kSpuStreamsABucket];
+
 struct StreamFound {
-    u32 first = 0;
-    LightStreams::Stream* stream = nullptr;
-    u32 as_of = 0;
-    u32 first_vertex = 0;
-    u32 vertices = 0;
-    u32 offset = 0;
+    SpuStream* answer = nullptr;
+    LightStreams::Stream** stream = nullptr;
 };
 
-u32 g_streams_as_of = 1;  // counts the changes that make every answer kept an old one
+// The place of the stream whose first texel is `first`: its own, or one taken for it (with no
+// stream there yet).
+StreamFound stream_found(u32 first) {
+    const u32 bucket = spu_stream_bucket(first);
+    SpuStream* const answers = spu::streams()[bucket];
+    u32 taken = kSpuStreamsABucket;
+    for (u32 i = 0; i < kSpuStreamsABucket; ++i) {
+        if (g_stream_of[bucket][i] != nullptr && answers[i].first == first) {
+            return {&answers[i], &g_stream_of[bucket][i]};
+        }
+        if (taken == kSpuStreamsABucket
+            && (g_stream_of[bucket][i] == nullptr || answers[i].as_of != g_streams_as_of)) {
+            taken = i;
+        }
+    }
+    if (taken == kSpuStreamsABucket) {
+        static u32 turn = 0;
+        taken = turn++ % kSpuStreamsABucket;
+    }
+    answers[taken] = {first, 0, 0, 0, 0, {}};
+    g_stream_of[bucket][taken] = nullptr;
+    return {&answers[taken], &g_stream_of[bucket][taken]};
+}
 
-std::array<StreamFound, 4096> g_streams_found;
-
-StreamFound& stream_found(u32 first) {
-    return g_streams_found[(first ^ first >> 12) % g_streams_found.size()];
+// What was answered for `first` and holds now, or null.
+const SpuStream* stream_answer(u32 first) {
+    const SpuStream* const answers = spu::streams()[spu_stream_bucket(first)];
+    for (u32 i = 0; i < kSpuStreamsABucket; ++i) {
+        if (answers[i].first == first && answers[i].as_of == g_streams_as_of) {
+            return &answers[i];
+        }
+    }
+    return nullptr;
 }
 
 void drop_light_streams() {
+    join_instances();
     if (!g_light_streams.of.empty()) {
         log::verbose(
             "rsxgl: the colours of {} lit instances given back, {} bytes",
@@ -1479,7 +1511,8 @@ void drop_light_streams() {
         retire(block);
     }
     g_light_streams = {};
-    g_streams_found.fill({});
+    std::memset(spu::streams(), 0, sizeof(SpuStream) * kSpuStreamBuckets * kSpuStreamsABucket);
+    std::memset(g_stream_of, 0, sizeof g_stream_of);
     ++g_streams_as_of;
 }
 
@@ -1536,6 +1569,7 @@ const std::vector<u32>& kept_texels(const Image& texture) {
 // the vertices `drawn` has: the offset of vertex 0's colour. False where there are none to
 // give: no such texel, or no memory.
 bool light_stream(const Image& texture, u32 first, const SlotsDrawn& drawn, u32& offset) {
+    join_instances();
     const auto buffer = g.buffers.find(drawn.buffer);
     if (texture.memory.address == nullptr || texture.depth
         || first >= texture.width * texture.height || buffer == g.buffers.end()) {
@@ -1548,11 +1582,11 @@ bool light_stream(const Image& texture, u32 first, const SlotsDrawn& drawn, u32&
         g_light_streams.buffer = drawn.buffer;
         g_light_streams.buffer_written = buffer->second.written;
     }
-    StreamFound& found = stream_found(first);
-    if (found.stream == nullptr || found.first != first) {
-        found = {first, &g_light_streams.of[first]};
+    const StreamFound found = stream_found(first);
+    if (*found.stream == nullptr) {
+        *found.stream = &g_light_streams.of[first];
     }
-    LightStreams::Stream& stream = *found.stream;
+    LightStreams::Stream& stream = **found.stream;
     const bool covers = stream.memory.address != nullptr && stream.first_vertex <= drawn.range[0]
                         && drawn.range[1] < stream.first_vertex + stream.vertices;
     if (!covers) {
@@ -1585,13 +1619,14 @@ bool light_stream(const Image& texture, u32 first, const SlotsDrawn& drawn, u32&
         stream.memory = stream_memory((to - from + 1) * 4);
         if (stream.memory.address == nullptr) {
             g_light_streams.of.erase(first);
-            found = {};
+            *found.stream = nullptr;
+            found.answer->as_of = 0;
             return false;
         }
         stream.first_vertex = from;
         stream.vertices = to - from + 1;
         stream.stale = true;
-        found.as_of = 0;
+        found.answer->as_of = 0;
     }
     if (stream.stale) {
         const std::vector<u32>& texels = kept_texels(texture);
@@ -1614,10 +1649,7 @@ bool light_stream(const Image& texture, u32 first, const SlotsDrawn& drawn, u32&
         return false;
     }
     offset = stream.memory.offset - stream.first_vertex * 4;
-    found.as_of = g_streams_as_of;
-    found.first_vertex = stream.first_vertex;
-    found.vertices = stream.vertices;
-    found.offset = offset;
+    *found.answer = {first, g_streams_as_of, stream.first_vertex, stream.vertices, offset, {}};
     return true;
 }
 
@@ -1630,11 +1662,16 @@ void light_texels_written(const Image& texture, u32 first, u32 end) {
     // An instance's colours are the texels from its first: the widest has 255.
     constexpr u32 kWidest = 255;
     const auto from = g_light_streams.of.lower_bound(first > kWidest ? first - kWidest : 0);
+    if (from != g_light_streams.of.end() && from->first < end) {
+        join_instances();
+    }
     for (auto stream = from; stream != g_light_streams.of.end() && stream->first < end; ++stream) {
         stream->second.stale = true;
-        StreamFound& found = stream_found(stream->first);
-        if (found.first == stream->first) {
-            found.as_of = 0;
+        SpuStream* const answers = spu::streams()[spu_stream_bucket(stream->first)];
+        for (u32 i = 0; i < kSpuStreamsABucket; ++i) {
+            if (answers[i].first == stream->first) {
+                answers[i].as_of = 0;
+            }
         }
     }
 }
@@ -1925,6 +1962,7 @@ bool draws_nothing(const Program& program) {
 // What every draw does before its vertices: the surface, GL's state, the bound program as the
 // RSX's with its numbers, the textures. Null when the draw is left out.
 const Program* begin_draw(Target& target) {
+    hand_over_written();
     const auto program = g.programs.find(g.program);
     if (program == g.programs.end() || program->second.kind == ProgramKind::None) {
         leave_out(LeftOut::NoProgram);
@@ -2040,6 +2078,8 @@ struct Instances {
     bool streams_kept = false;  // the light streams are of this draw's texture and vertices
     MeshWeights weights;
 
+    Instances() = default;
+
     Instances(const Program* bound, u32 skinned_with, const SlotsDrawn* slots_named)
         : program(bound),
           kind(drawn_kind(*bound)),
@@ -2110,11 +2150,10 @@ struct Instances {
         }
         const auto first = static_cast<u32>(first_colour[0] + 0.5f);
         if (streams_kept) {
-            const StreamFound& found = stream_found(first);
-            if (found.first == first && found.as_of == g_streams_as_of
-                && found.first_vertex <= slots->range[0]
-                && slots->range[1] < found.first_vertex + found.vertices) {
-                at = found.offset;
+            const SpuStream* const found = stream_answer(first);
+            if (found != nullptr && found->first_vertex <= slots->range[0]
+                && slots->range[1] < found->first_vertex + found->vertices) {
+                at = found->offset;
                 return true;
             }
         }
@@ -2273,6 +2312,243 @@ struct InstanceWords {
     }
 };
 
+InstanceWords& instance_words() {
+    static InstanceWords fixed;
+    return fixed;
+}
+
+// The commands of `count` instances from `from`, written at `out`, `words` an instance:
+// `draw_words` are the draw's own, `draw_lines` lines of them at a multiple of 16.
+void write_instances(
+    const Instances& each,
+    GLsizei from,
+    GLsizei count,
+    u32* out,
+    u32 words,
+    const u32* draw_words,
+    u32 draw_lines
+) {
+    const InstanceWords& fixed = instance_words();
+    for (GLsizei i = 0; i < count; ++i, out += words) {
+        const GLsizei instance = from + i;
+        u32 colours_at = 0;
+        const bool lit = each.colours_of(instance, colours_at);
+        if (lit) {
+            std::copy(fixed.bind, fixed.bind + 4, out);
+            out[fixed.bind_offset] = colours_at;
+        } else {
+            out[0] = out[1] = out[2] = out[3] = 0;
+        }
+        out[4] = out[5] = 0;
+        out[6] = fixed.first_block[0];
+        out[7] = fixed.first_block[1];
+        mesh_instance_constants(
+            each.weights,
+            each.placed(instance),
+            each.tinted(instance),
+            lit,
+            reinterpret_cast<float(*)[4]>(out + 8),
+            reinterpret_cast<float*>(out + 44)
+        );
+        out[40] = out[41] = 0;
+        out[42] = fixed.second_block[0];
+        out[43] = fixed.second_block[1];
+        for (u32 line = 0; line < draw_lines; ++line) {
+            __builtin_vec_st(
+                __builtin_vec_ld(0, draw_words + line * 4), 0, out + (kLinesBeforeDraw + line) * 4
+            );
+        }
+    }
+}
+
+// ---- Instances written by the SPU (rsxgl_spu.h) ----
+
+// A draw's instances the SPU has a job for: what the layer needs to write them itself, should
+// the SPU not answer, or to bind the colours of an instance whose stream was not in its bucket.
+struct Queued {
+    Instances each;
+    GLsizei from = 0;
+    GLsizei count = 0;
+    u32* out = nullptr;
+    u32 words = 0;
+    u32 job = 0;
+};
+
+Queued g_queued[kSpuJobs - 1];
+u32 g_queued_count = 0;
+u32 g_queued_seen = 0;  // the first of them not yet seen done (hand_over_written)
+bool g_joining = false;
+
+// The words of the queued draws that have more than a job holds, until the queue is done.
+alignas(16) u32 g_draw_words[16384];
+u32 g_draw_words_held = 0;
+
+u32 address(const void* memory) {
+    return static_cast<u32>(reinterpret_cast<std::uintptr_t>(memory));
+}
+
+// Queues the instances as a job for the SPU, which writes them at `out`. False for instances
+// the SPU's program cannot be given: without an SPU, all of them. The SPU's sums are not the
+// vector unit's to the last bit, and two draws of one instance that did not agree in them would
+// leave pixels open between their triangles: every draw that can be queued is, whatever its
+// instances are in number.
+bool queue_instances(
+    const Instances& each,
+    GLsizei from,
+    GLsizei count,
+    u32* out,
+    u32 words,
+    const u32* draw_words,
+    u32 draw_lines
+) {
+    if (!spu::running() || g_joining || draw_lines > kSpuMostDrawLines || each.model == nullptr
+        || each.tint == nullptr || each.model_stride == 0
+        || each.tint_stride != each.model_stride) {
+        return false;
+    }
+    // Colours: none in the whole draw, or streams the SPU can be answered from.
+    const bool coloured = each.lights != nullptr && each.slots != nullptr && each.slots->slots != 0
+                          && each.colours != nullptr;
+    if (coloured && (!each.streams_kept || each.lights_stride != each.model_stride)) {
+        return false;
+    }
+    // An instance's values lie within one stride: the SPU reads them as one run of memory.
+    const u32 model = address(each.model);
+    const u32 tint = address(each.tint);
+    const u32 lights = coloured ? address(each.lights) : model;
+    const u32 lowest = std::min({model, tint, lights});
+    if (std::max({model + 64, tint + 16, lights + 4}) - lowest > each.model_stride) {
+        return false;
+    }
+    const bool held = draw_lines <= kSpuDrawLinesHeld;
+    if (g_queued_count == std::size(g_queued)
+        || (!held && g_draw_words_held + draw_lines * 4 > std::size(g_draw_words))) {
+        join_instances();
+    }
+    const InstanceWords& fixed = instance_words();
+    const u32 stride = each.model_stride;
+    const auto first = static_cast<u32>(from);
+    SpuJob& job = spu::next();
+    std::memcpy(job.weights, each.weights.of, sizeof job.weights);
+    job.draw_at = 0;
+    if (held) {
+        std::memcpy(job.draw, draw_words, draw_lines * 16);
+    } else {
+        std::memcpy(g_draw_words + g_draw_words_held, draw_words, draw_lines * 16);
+        job.draw_at = address(g_draw_words + g_draw_words_held);
+        g_draw_words_held += draw_lines * 4;
+    }
+    std::copy(fixed.bind, fixed.bind + 4, job.bind);
+    job.first_block[0] = job.first_block[1] = 0;
+    job.first_block[2] = fixed.first_block[0];
+    job.first_block[3] = fixed.first_block[1];
+    job.second_block[0] = job.second_block[1] = 0;
+    job.second_block[2] = fixed.second_block[0];
+    job.second_block[3] = fixed.second_block[1];
+    job.draw_lines = draw_lines;
+    job.bind_offset = fixed.bind_offset;
+    job.count = static_cast<u32>(count);
+    job.out = address(out);
+    job.model = model + first * stride;
+    job.tint = tint + first * stride;
+    job.lights = coloured ? lights + first * stride : 0;
+    job.stride = stride;
+    job.streams = address(spu::streams());
+    job.as_of = g_streams_as_of;
+    job.range[0] = coloured ? each.slots->range[0] : 0;
+    job.range[1] = coloured ? each.slots->range[1] : 0;
+    job.opaque = kOpaque;
+    job.missed = 0;
+    g_queued[g_queued_count++] = {each, from, count, out, words, spu::queued()};
+    spu::queue();
+    g.draws_by_spu += static_cast<u32>(count);
+    return true;
+}
+
+// The SPU wrote the instances whose streams it did not find as ones without colours: the layer
+// finds them, and the instances keep the SPU's constants.
+void bind_missed(const Queued& queued) {
+    if (spu::job(queued.job).missed == 0) {
+        return;
+    }
+    const InstanceWords& fixed = instance_words();
+    u32* out = queued.out;
+    for (GLsizei i = 0; i < queued.count; ++i, out += queued.words) {
+        u32 colours_at = 0;
+        if (out[fixed.bind_offset] == 0 && queued.each.colours_of(queued.from + i, colours_at)) {
+            std::copy(fixed.bind, fixed.bind + 4, out);
+            out[fixed.bind_offset] = colours_at;
+            reinterpret_cast<float*>(out + 44)[3] = 1.0f;
+            ++g.draws_again;
+        }
+    }
+}
+
+}  // namespace
+
+void hand_over_written() {
+    // What the system's own pieces were: the RSX draws while the frame is written.
+    constexpr std::ptrdiff_t kWorth = 32 * 1024 / 4;
+    u32* const current = g.context->current;
+    if (current - g.handed < kWorth) {
+        return;
+    }
+    u32* to = current;
+    if (g_joining) {
+        return;
+    }
+    // Up to the first instance the SPU has yet to write, or wrote without colours it could not
+    // find: those are bound when the queue is done (the SPU reads the streams until then).
+    const u32 done = spu::done();
+    while (g_queued_seen < g_queued_count
+           && static_cast<std::int32_t>(done - g_queued[g_queued_seen].job) > 0
+           && spu::job(g_queued[g_queued_seen].job).missed == 0) {
+        ++g_queued_seen;
+    }
+    if (g_queued_seen < g_queued_count) {
+        to = g_queued[g_queued_seen].out;
+    }
+    if (to > g.handed) {
+        hand_over_to(to);
+    }
+}
+
+void join_instances() {
+    if (g_queued_count == 0 || g_joining) {
+        return;
+    }
+    g_joining = true;
+    const u64 began = __builtin_ppc_get_timebase();
+    const bool answered = spu::wait();
+    for (u32 i = 0; i < g_queued_count; ++i) {
+        const Queued& queued = g_queued[i];
+        const SpuJob& job = spu::job(queued.job);
+        if (!answered) {
+            write_instances(
+                queued.each,
+                queued.from,
+                queued.count,
+                queued.out,
+                queued.words,
+                job.draw_at != 0
+                    ? reinterpret_cast<const u32*>(static_cast<std::uintptr_t>(job.draw_at))
+                    : &job.draw[0][0],
+                job.draw_lines
+            );
+            g.draws_again += static_cast<u32>(queued.count);
+        } else {
+            bind_missed(queued);
+        }
+    }
+    g_queued_count = 0;
+    g_queued_seen = 0;
+    g_draw_words_held = 0;
+    g_joining = false;
+    g.ticks_constants += __builtin_ppc_get_timebase() - began;
+}
+
+namespace {
+
 // The first of a draw's instances written in place, for a tie's or a shrub's draw: how many
 // (the rest are the caller's, an instance at a time). `draw_one` writes the draw's own words.
 template <typename DrawOne>
@@ -2283,7 +2559,7 @@ GLsizei instances_in_place(
         || indices > kMostIndicesInPlace) {
         return 0;
     }
-    static InstanceWords fixed;
+    InstanceWords& fixed = instance_words();
     const u32 base = g_mesh.vertex->const_start;
     if (!fixed.usable || (fixed.block_base != base && !fixed.blocks(base))) {
         return 0;
@@ -2321,41 +2597,16 @@ GLsizei instances_in_place(
         }
         const auto count =
             static_cast<GLsizei>(std::min(static_cast<u32>(instances - written), room / words));
-        u32* out = place();
-        for (GLsizei i = 0; i < count; ++i, out += words) {
-            const GLsizei instance = written + i;
-            u32 colours_at = 0;
-            const bool lit = each.colours_of(instance, colours_at);
-            if (lit) {
-                std::copy(fixed.bind, fixed.bind + 4, out);
-                out[fixed.bind_offset] = colours_at;
-                g.attributes_bound |= 1u << mesh::kLights;
-            } else {
-                out[0] = out[1] = out[2] = out[3] = 0;
-            }
-            out[4] = out[5] = 0;
-            out[6] = fixed.first_block[0];
-            out[7] = fixed.first_block[1];
-            mesh_instance_constants(
-                each.weights,
-                each.placed(instance),
-                each.tinted(instance),
-                lit,
-                reinterpret_cast<float(*)[4]>(out + 8),
-                reinterpret_cast<float*>(out + 44)
-            );
-            out[40] = out[41] = 0;
-            out[42] = fixed.second_block[0];
-            out[43] = fixed.second_block[1];
-            for (u32 line = 0; line < draw_lines; ++line) {
-                __builtin_vec_st(
-                    __builtin_vec_ld(0, drawn.words + line * 4),
-                    0,
-                    out + (kLinesBeforeDraw + line) * 4
-                );
-            }
+        u32* const out = place();
+        // The SPU's to write, the layer going on after their room; or the layer's own.
+        if (!queue_instances(each, written, count, out, words, drawn.words, draw_lines)) {
+            write_instances(each, written, count, out, words, drawn.words, draw_lines);
         }
-        g.context->current = out;
+        // An instance with colours binds them: which did is not looked into.
+        if (each.slots != nullptr && each.colours != nullptr) {
+            g.attributes_bound |= 1u << mesh::kLights;
+        }
+        g.context->current = out + static_cast<std::size_t>(count) * words;
         g.draws += static_cast<u32>(count);
         g.draws_in_place += static_cast<u32>(count);
         written += count;

@@ -285,9 +285,30 @@ reading its commands: a queue it has stopped reading is otherwise a
 program that hangs in silence.
 
 Every 120 frames the verbose log has a line of what the layer did
-(`rsxgl: 120 frames: 904 draws (0 written in place) of 904 asked for, 0 left out, 120 copies`): draws left out
+(`rsxgl: 120 frames: 904 draws (0 written in place, 0 of them by the SPU and 0 of those again) of 904 asked for, 0 left out, 120 copies`): draws left out
 are draws of a program the layer has no RSX program for, and no draws at
 all is a renderer that was given nothing to draw.
+
+## The command buffer's pieces and the SPU
+
+librsx writes commands up to the context's end and calls the context's
+callback from inside the command that no longer fits. The system's own
+callback hands the RSX what is written and goes on in the next 32 KB,
+some forty times a frame. The layer's callback (`next_piece`, called
+through a descriptor of two 32-bit words the layer makes itself) gives
+one piece to the buffer's end, or to where the RSX still reads, and goes
+around the buffer's end with a jump. Along a frame `hand_over_written`
+hands the RSX what is written every 32 KB.
+
+An SPU writes the commands of ties' and shrubs' instances
+(`rsxgl_spu.h`, `spu/instances.c`; `OPENRAC_RSX_SPU=0` leaves them to the
+layer): the layer leaves their room in the piece, queues the draw as a
+job and goes on. The RSX is handed the commands before the first job not
+yet done; the layer waits for the queue (`join_instances`) before a
+frame's end and before it changes what a job reads, twice a frame on
+Kerwan. The SPU's sums are singles cut short where the vector unit
+rounds: its constants differ from the layer's in their last bits, so
+every draw of an instance goes the same way.
 
 ## Against the desktop's picture
 

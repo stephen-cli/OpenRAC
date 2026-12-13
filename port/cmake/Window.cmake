@@ -224,6 +224,7 @@ if(OPENRAC_PS3)
     renderer/rsx/rsxgl.cpp
     renderer/rsx/rsxgl_draw.cpp
     renderer/rsx/rsxgl_objects.cpp
+    renderer/rsx/rsxgl_spu.cpp
   )
   # The layer's RSX programs (renderer/rsx/programs): assembled by PSL1GHT's cgcomp and embedded
   # as arrays of bytes in rsx_programs.h.
@@ -274,6 +275,17 @@ if(OPENRAC_PS3)
   endfunction()
   openrac_rsx_fragment_sets(mesh material cutout leftout fog added)
   openrac_rsx_fragment_sets(direct fog alphatest weight)
+  # The layer's SPU program (renderer/rsx/spu): built by the toolchain's SPU compiler and embedded
+  # with the RSX programs.
+  add_custom_command(OUTPUT "${rsx_generated}/instances.spu"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${rsx_generated}"
+    COMMAND spu-gcc -O2 -Wall -Wextra -Werror "-I$ENV{PS3DEV}/spu/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/renderer/rsx/spu/instances.c"
+            -o "${rsx_generated}/instances.spu" "-L$ENV{PS3DEV}/spu/lib" -lsputhread
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/renderer/rsx/spu/instances.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/renderer/rsx/spu/instances.h"
+    VERBATIM)
+  list(APPEND rsx_assembled "${rsx_generated}/instances.spu")
   add_custom_command(OUTPUT "${rsx_generated}/rsx_programs.h"
     COMMAND "${CMAKE_COMMAND}" "-DINPUTS=${rsx_assembled}" "-DOUTPUT=${rsx_generated}/rsx_programs.h"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/renderer/rsx/programs/embed.cmake"

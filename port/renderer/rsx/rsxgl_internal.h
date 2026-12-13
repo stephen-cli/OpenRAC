@@ -287,7 +287,8 @@ struct State {
     std::vector<u32> staged;
     const Image* staged_for = nullptr;
     u32 staged_written = 0;
-    u32 frame = 1;  // counts present
+    u32 frame = 1;          // counts present
+    u32* handed = nullptr;  // the command buffer is the RSX's to read up to here
     bool open = false;
     bool flip_queued = false;  // a flip the RSX may not have come to yet
 
@@ -346,6 +347,8 @@ struct State {
     u32 draws = 0;
     u32 draws_asked = 0;     // GL's draws: one has an instance or many
     u32 draws_in_place = 0;  // instances whose commands were written whole (rsxgl_draw.cpp)
+    u32 draws_by_spu = 0;    // of those, the ones the SPU was given (rsxgl_spu.h)
+    u32 draws_again = 0;     // and of those, the ones the layer then wrote itself
     u32 draws_left_out = 0;
     u32 left_out_logged = 0;  // a bit for each reason a draw was left out that the log has had
     u32 copies = 0;
@@ -370,6 +373,16 @@ extern State g;
 // rsxgl.cpp
 // Waits until the RSX has run every command sent so far.
 void wait_idle();
+// Hands the RSX the commands before `word` of the command buffer's piece.
+void hand_over_to(u32* word);
+
+// Waits until the SPU has written the instances it was given (rsxgl_spu.h), and writes the ones
+// it could not. Before all of the command buffer is handed to the RSX, and before anything a
+// queued job reads is changed: an instance buffer's bytes, the light streams.
+void join_instances();
+// Hands the RSX what is written of the command buffer's piece, once it is 32 KB more: up to the
+// first instance the SPU has yet to write. The RSX draws a frame while the rest is written.
+void hand_over_written();
 // Whether the RSX has run the commands of that frame (a count of State::frame) to their end:
 // present() does not wait for it, so what a frame's draws read may still be read during the next.
 bool frame_done(u32 frame);

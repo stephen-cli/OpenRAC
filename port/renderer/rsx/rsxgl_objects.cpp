@@ -877,6 +877,9 @@ void buffer_data(GLenum target, GLsizeiptr size, const void* data, GLenum) {
         return;
     }
     Buffer& into = g.buffers[name];
+    if (!into.kept.empty()) {
+        join_instances();  // a queued draw may read its instances there
+    }
     const auto bytes = static_cast<u32>(size);
     if (into.memory.address == nullptr || into.size != bytes || !frame_done(into.drawn)) {
         new_store(into, bytes, false);
@@ -902,6 +905,9 @@ void buffer_sub_data(GLenum target, GLintptr offset, GLsizeiptr size, const void
     if (into.memory.address == nullptr || static_cast<u32>(offset + size) > into.size) {
         return;
     }
+    if (!into.kept.empty()) {
+        join_instances();
+    }
     if (!frame_done(into.drawn)) {
         new_store(into, into.size, true);
         if (into.memory.address == nullptr) {
@@ -918,6 +924,7 @@ void buffer_sub_data(GLenum target, GLintptr offset, GLsizeiptr size, const void
 }
 
 void delete_buffers(GLsizei count, const GLuint* names) {
+    join_instances();
     for (GLsizei i = 0; i < count; ++i) {
         const auto found = g.buffers.find(names[i]);
         if (found != g.buffers.end()) {

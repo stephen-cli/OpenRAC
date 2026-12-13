@@ -1421,6 +1421,12 @@ Two things off it since, each with RPCS3's pictures of Kerwan the same in every 
   at a time: finding the colours, the first to read the record, 0.48; the sums 0.23; the
   draw's words 0.05): the processor's two threads share one cache with the game.
 
+- An SPU writes those instances (`port/renderer/rsx/README.md`, the command buffer's pieces).
+  With the system's 32 KB pieces the layer waited for it sixty times a frame, five jobs at a
+  time, and nothing was won (16.1 ms). With the layer's own pieces it waits twice a frame:
+  15.8 ms a job, the instances' part of a frame 1.56 to 1.09 ms. A job is 1.0 to 1.6 us to
+  queue; what is left of that part is the mobys' instances, which the layer writes.
+
 Tried and taken out: telling the RSX a vertex array, a texture or a draw's constants only when
 they change. The pictures were the same and the job no shorter (17.9 ms): the words written to
 the command buffer are not what a draw's state costs.

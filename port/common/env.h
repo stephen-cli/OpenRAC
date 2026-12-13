@@ -162,6 +162,7 @@ enum class Var : std::uint16_t {
     RenderThread,
     Replay,
     RoundNearest,
+    RsxSpu,
     SceneryLog,
     ScriptBudgetMs,
     ScrollingShadows,
