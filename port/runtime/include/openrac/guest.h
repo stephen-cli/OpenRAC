@@ -591,7 +591,15 @@ const char* openrac_guest_function_name(gaddr address);
  * a name with hostgen's "game_" prefix is found too. A linear search: for set-up (mods), not for
  * calls the game makes. */
 openrac_host_fn openrac_guest_function_named(const char* name);
+/* The PS3 keeps openrac_guest_function's answers where the translated code can look itself
+ * (openrac_function_known, below): a Kerwan update calls through some 900 code addresses, each a
+ * call that asks the game for its overlay and looks in two or three tables. */
+#if defined(__lv2ppu__)
+static inline openrac_host_fn openrac_guest_function_known(gaddr address);
+#define GFN(T, a) ((T)openrac_guest_function_known(a))
+#else
 #define GFN(T, a) ((T)openrac_guest_function(a))
+#endif
 
 /* A call through a code address with the EE's argument registers as they are, which C written
  * from assembly makes (hostgen's asmc.py: a jalr, a jump through a register). Casting the
@@ -731,7 +739,32 @@ int openrac_guest_restore_level_program(int level);
 void openrac_guest_clear_level_programs(void);
 gaddr openrac_relocate_level_data(int from, gaddr address);
 gaddr openrac_relocate_level_code(int from, gaddr address);
+/* The PS3 keeps openrac_relocate_level_data's answers as it keeps openrac_relocate_data's
+ * (openrac_relocate_known): a Kerwan update asks some 9,000 times. An entry's high half is the
+ * level the address is written for, plus one, above the address, which is under 16 MB. */
+#if defined(__lv2ppu__)
+#define OPENRAC_LEVEL_KNOWN_BITS 13
+extern OPENRAC_GUEST_GLOBAL uint64_t openrac_level_known[1u << OPENRAC_LEVEL_KNOWN_BITS];
+
+static inline uint32_t openrac_level_known_slot(uint32_t key) {
+    return (uint32_t)(key * 0x9E3779B1u) >> (32 - OPENRAC_LEVEL_KNOWN_BITS);
+}
+
+static inline gaddr openrac_level_data_known(int from, gaddr a) {
+    if ((unsigned)from < 255u && (a >> 24) == 0) {
+        const uint32_t key = ((uint32_t)from + 1u) << 24 | a;
+        const uint64_t known = openrac_level_known[openrac_level_known_slot(key)];
+        if ((uint32_t)(known >> 32) == key) {
+            return (gaddr)known;
+        }
+    }
+    return openrac_relocate_level_data(from, a);
+}
+
+#define OPENRAC_LDATA(from, a) openrac_level_data_known((from), (a))
+#else
 #define OPENRAC_LDATA(from, a) openrac_relocate_level_data((from), (a))
+#endif
 #define OPENRAC_LCODE(from, a) openrac_relocate_level_code((from), (a))
 
 /* One C function for copies of the same code at several places, each copy taking the address of
@@ -749,6 +782,30 @@ extern OPENRAC_GUEST_GLOBAL openrac_host_fn openrac_guest_last_fn;
 static inline gaddr openrac_guest_entry(openrac_host_fn self) {
     return openrac_guest_last_fn == self ? openrac_guest_last_entry : 0;
 }
+
+/* GFN's answers kept (above): an entry is the code address in its high half and the host function
+ * in its low half, one word read and written whole (the program's addresses are under 4 GB); 0 is
+ * no entry. Kept for an address whose own function the call goes to, while the game's overlay and
+ * the functions registered are what they were. */
+#if defined(__lv2ppu__)
+#define OPENRAC_FUNCTION_KNOWN_BITS 11
+extern OPENRAC_GUEST_GLOBAL uint64_t openrac_function_known[1u << OPENRAC_FUNCTION_KNOWN_BITS];
+
+static inline uint32_t openrac_function_known_slot(gaddr a) {
+    return (uint32_t)(a * 0x9E3779B1u) >> (32 - OPENRAC_FUNCTION_KNOWN_BITS);
+}
+
+static inline openrac_host_fn openrac_guest_function_known(gaddr address) {
+    const uint64_t known = openrac_function_known[openrac_function_known_slot(address)];
+    if ((gaddr)(known >> 32) == address && known != 0) {
+        const openrac_host_fn fn = (openrac_host_fn)(uintptr_t)(uint32_t)known;
+        openrac_guest_last_entry = address;
+        openrac_guest_last_fn = fn;
+        return fn;
+    }
+    return openrac_guest_function(address);
+}
+#endif
 
 gaddr openrac_code_in_copy(int from, gaddr canon, uint32_t size, gaddr self, gaddr target);
 /* Where the loaded level's copy of the executable's function `caller` calls, at the call the

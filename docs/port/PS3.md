@@ -1218,6 +1218,19 @@ minutes of a recorded Kerwan run, 25.4 ticks and 49.7 updates a second before):
 The texture's sums stay scalar: the compiler made vector instructions of them, the vector unit
 rounds to nearest whatever the mode, and one texel byte in ten came out a step off the game's C.
 
+Timers around the runtime's lookups (`runtime/guest.cpp`) and the tick's parts of a `--debug-dump`
+file (the gauges `game: ...`) led to three more, on the same benchmark (34.3 pictures a second and
+19.3 ms of game a tick before):
+
+| What | Before | The game's ms a tick after |
+|---|---|---|
+| The moby transform update every moby gets (`func_0020ED48`, `rac1-pal/hand/game_moby_transform.c`): its numbers in locals by name, which stay the host's, where the candidate's local arrays are translated into game memory | 1.41 ms a tick | 17.4 |
+| A level global's address in another level (`OPENRAC_LDATA`), some 9,000 an update, and the function at a code address (`GFN`), some 900: the answers kept where the translated code looks itself (`openrac_level_known`, `openrac_function_known`) | 70 ns and 440 ns each | 15.7 |
+
+A translated function with a local array or record has a frame in game memory (`GFRAME`): every
+element is a store and a load there. One that runs hundreds of times an update is worth writing
+with its numbers by name.
+
 ### A level's load (2026-12-06)
 
 The port reads a level in the files the other builds use (glTF models, PNG textures, JSON

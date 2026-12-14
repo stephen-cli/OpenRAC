@@ -70,9 +70,9 @@ using openrac::log::warn;
 std::atomic<unsigned> g_answer_generation{0};
 
 #if defined(__lv2ppu__)
-// openrac_relocate_known (guest.h): filled once the game says when its overlay changes
-// (openrac_guest_overlay_changed), under this lock and only with an answer worked out since the
-// answers were last forgotten.
+// openrac_relocate_known, openrac_level_known and openrac_function_known (guest.h): filled once
+// the game says when its overlay changes (openrac_guest_overlay_changed), under this lock and
+// only with an answer worked out since the answers were last forgotten.
 std::mutex g_known_lock;
 std::atomic<bool> g_known_kept{false};
 
@@ -80,6 +80,12 @@ void forget_known() {
     const std::scoped_lock hold(g_known_lock);
     g_answer_generation.fetch_add(1, std::memory_order_relaxed);
     for (std::uint64_t& entry : openrac_relocate_known) {
+        entry = 0;
+    }
+    for (std::uint64_t& entry : openrac_level_known) {
+        entry = 0;
+    }
+    for (std::uint64_t& entry : openrac_function_known) {
         entry = 0;
     }
 }
@@ -93,6 +99,33 @@ void keep_known(gaddr address, gaddr answer, unsigned generation) {
     if (generation == g_answer_generation.load(std::memory_order_relaxed)) {
         openrac_relocate_known[openrac_relocate_known_slot(address)] =
             std::uint64_t{address} << 32 | answer;
+    }
+}
+
+// Keeps openrac_relocate_level_data's answer for `address` of level `from`'s.
+void keep_level_known(int from, gaddr address, gaddr answer, unsigned generation) {
+    if (!g_known_kept.load(std::memory_order_relaxed) || static_cast<unsigned>(from) >= 255u
+        || (address >> 24) != 0) {
+        return;
+    }
+    const std::scoped_lock hold(g_known_lock);
+    if (generation == g_answer_generation.load(std::memory_order_relaxed)) {
+        const std::uint32_t key = (static_cast<std::uint32_t>(from) + 1u) << 24 | address;
+        openrac_level_known[openrac_level_known_slot(key)] = std::uint64_t{key} << 32 | answer;
+    }
+}
+
+// Keeps openrac_guest_function's answer for `address`.
+void keep_function_known(gaddr address, openrac_host_fn fn, unsigned generation) {
+    const auto host = reinterpret_cast<std::uintptr_t>(fn);
+    if (!g_known_kept.load(std::memory_order_relaxed) || address == 0
+        || host != static_cast<std::uint32_t>(host)) {
+        return;
+    }
+    const std::scoped_lock hold(g_known_lock);
+    if (generation == g_answer_generation.load(std::memory_order_relaxed)) {
+        openrac_function_known[openrac_function_known_slot(address)] =
+            std::uint64_t{address} << 32 | static_cast<std::uint32_t>(host);
     }
 }
 
@@ -625,6 +658,10 @@ int openrac_guest_overlay(void) {
 }
 
 openrac_host_fn openrac_guest_function(gaddr address) {
+#if defined(__lv2ppu__)
+    const unsigned generation = g_answer_generation.load(std::memory_order_relaxed);
+    const gaddr asked = address;
+#endif
     if (const Entry* e = find(address)) {
         // A folded wrapper (addiu sp, -16; sq ra; jal T; nop; lq ra; jr ra; addiu sp, 16): this
         // place's own target, read from the program in memory.
@@ -645,6 +682,12 @@ openrac_host_fn openrac_guest_function(gaddr address) {
         }
         openrac_guest_last_entry = address;
         openrac_guest_last_fn = e->fn;
+#if defined(__lv2ppu__)
+        // A folded wrapper's place is read from the program each time.
+        if (address == asked) {
+            keep_function_known(address, e->fn, generation);
+        }
+#endif
         return e->fn;
     }
     // A leaf that only returns (jr ra; and in its delay slot nothing, or v0 = 0): the tail of
@@ -1816,6 +1859,8 @@ extern "C" {
 gaddr openrac_relocate_low = 0, openrac_relocate_high = 0;
 #if defined(__lv2ppu__)
 uint64_t openrac_relocate_known[1u << OPENRAC_RELOCATE_KNOWN_BITS] = {};
+uint64_t openrac_level_known[1u << OPENRAC_LEVEL_KNOWN_BITS] = {};
+uint64_t openrac_function_known[1u << OPENRAC_FUNCTION_KNOWN_BITS] = {};
 #endif
 
 void openrac_guest_set_relocation(gaddr low, gaddr high, gaddr gp, const uint8_t* exe_code,
@@ -1940,7 +1985,7 @@ void openrac_guest_add_level_program(int level, gaddr base, const uint8_t* bytes
     g_level_programs[level].push_back(Chunk{base, std::vector<std::uint8_t>(bytes, bytes + size)});
 }
 
-gaddr openrac_relocate_level_data(int from, gaddr address) {
+static gaddr relocate_level_data(int from, gaddr address) {
     const int overlay = current_overlay();
     if (overlay == from || address - g_level_low >= g_level_high - g_level_low) {
         return address;
@@ -1950,6 +1995,17 @@ gaddr openrac_relocate_level_data(int from, gaddr address) {
         std::scoped_lock hold(g_relocate_lock);
         return relocate_by(level_pair_map(from, overlay), address);
     });
+}
+
+gaddr openrac_relocate_level_data(int from, gaddr address) {
+#if defined(__lv2ppu__)
+    const unsigned generation = g_answer_generation.load(std::memory_order_relaxed);
+    const gaddr answer = relocate_level_data(from, address);
+    keep_level_known(from, address, answer, generation);
+    return answer;
+#else
+    return relocate_level_data(from, address);
+#endif
 }
 
 gaddr openrac_guest_last_entry = 0;
