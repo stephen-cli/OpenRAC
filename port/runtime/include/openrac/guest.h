@@ -492,7 +492,23 @@ static inline void openrac_guest_write_words(gaddr a, const void* host, size_t c
  * reserves n bytes, aligned to 16, and gives them back when the function
  * returns, by whatever path. */
 extern OPENRAC_GUEST_GLOBAL gaddr openrac_guest_sp;
+#if defined(__lv2ppu__)
+/* Stops the program: the game stack has no `size` bytes left. */
+gaddr openrac_guest_frame_full(uint32_t size);
+
+/* A Kerwan update takes some 6,500 frames: on the PS3 the stack pointer moves here, without a
+ * call. */
+static inline gaddr openrac_guest_frame(uint32_t size) {
+    const gaddr sp = (openrac_guest_sp - size) & ~0xFu;
+    if (__builtin_expect(sp < GUEST_STACK_BOTTOM || sp > openrac_guest_sp, 0)) {
+        return openrac_guest_frame_full(size);
+    }
+    openrac_guest_sp = sp;
+    return sp;
+}
+#else
 gaddr openrac_guest_frame(uint32_t size);
+#endif
 
 static inline void openrac_guest_frame_end(gaddr* saved) {
     openrac_guest_sp = *saved;

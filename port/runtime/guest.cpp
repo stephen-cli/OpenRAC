@@ -342,6 +342,12 @@ void json_string(std::FILE* f, const char* s) {
 
 extern "C" {
 
+#if defined(__lv2ppu__)
+gaddr openrac_guest_frame_full(uint32_t size) {
+    fatalf("the game stack is full ({} bytes asked)", size);
+    return 0;
+}
+#else
 gaddr openrac_guest_frame(uint32_t size) {
     const gaddr sp = (openrac_guest_sp - size) & ~0xFu;
     if (sp < GUEST_STACK_BOTTOM || sp > openrac_guest_sp) {
@@ -350,6 +356,7 @@ gaddr openrac_guest_frame(uint32_t size) {
     openrac_guest_sp = sp;
     return sp;
 }
+#endif
 
 gaddr openrac_guest_static(uint32_t size) {
     std::scoped_lock hold(g_allocations_lock);
