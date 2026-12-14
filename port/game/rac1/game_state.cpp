@@ -14,6 +14,7 @@
 #include <string_view>
 
 #include "common/guest_memory.h"
+#include "common/prefetch.h"
 #include "common/ps2_float.h"
 #include "game/common/moby_proc.h"
 #include "openrac/guest.h"
@@ -289,7 +290,19 @@ host::GameState read_game_state(std::span<const std::uint8_t> ram, const GameAdd
         return s;
     }
     s.mobys.reserve((end - first) / 0x100);
+    // The table is some 230 KB and the list it is read into some 90 KB, neither in the cache after
+    // the game's update: each moby's two halves and its place in the list are asked for a few
+    // mobys ahead (common/prefetch.h).
+    constexpr std::uint32_t kAhead = 4 * 0x100;
+    constexpr std::size_t kPlacesAhead = 4;
     for (std::uint32_t m = first; m < end; m += 0x100) {
+        if (m + kAhead < end) {
+            prefetch(ram.data() + m + kAhead);
+            prefetch(ram.data() + m + kAhead + 0x80);
+        }
+        if (s.mobys.size() + kPlacesAhead < s.mobys.capacity()) {
+            prefetch_for_write(s.mobys.data() + s.mobys.size() + kPlacesAhead);
+        }
         // A state with its sign bit set is no moby any more: 0xFD a deleted moby of the level's own
         // (its slot is never used again, and it keeps its last position: a bolt picked up), 0xFE a
         // deleted spawned one, 0xFF the end of the used part. The game's own loops skip them by the

@@ -40,6 +40,7 @@
 #include "common/guest_memory.h"
 #include "common/log.h"
 #include "common/parallel.h"
+#include "common/prefetch.h"
 #include "common/profiler.h"
 #include "common/stats.h"
 #include "debug_menu.h"
@@ -1643,7 +1644,18 @@ TickMobys pose_mobys(
     }
     stats::game_part("pose cameras", pose_since);
     pose_since = stats::game_part_clock();
+    // The first half of a moby in game memory holds what the tests below read (its sphere, mode
+    // and draw distance): asked for a few mobys ahead, with the moby's place in the list
+    // (common/prefetch.h).
+    constexpr std::size_t kAhead = 4;
     for (std::size_t index = 0; index < state.mobys.size(); ++index) {
+        if (index + kAhead < state.mobys.size()) {
+            const host::LiveMoby& ahead = state.mobys[index + kAhead];
+            prefetch(&ahead);
+            if (ahead.address + 0x100 <= ram.size()) {
+                prefetch(ram.data() + ahead.address);
+            }
+        }
         bool light_only = false;
         const host::LiveMoby& m = state.mobys[index];
         const bool extra = index >= listed;
