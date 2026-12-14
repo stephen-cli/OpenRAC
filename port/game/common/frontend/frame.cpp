@@ -2250,7 +2250,7 @@ void light_scene(std::span<const std::uint8_t> ram, const host::GameState& state
 // where they move from, and counts the tick.
 void keep_tick(
     std::span<const std::uint8_t> ram,
-    const host::GameState& state,
+    host::GameState&& state,
     std::uint32_t draws,
     TickMobys&& mobys
 ) {
@@ -2335,7 +2335,8 @@ void keep_tick(
     k.cutscene = has_mode && cutscene_mode && mode == *cutscene_mode;
     // Both games report mode zero for normal play. Unknown modes retain the native lens.
     k.gameplay_camera = has_mode && mode == 0;
-    k.state = state;
+    // Kept whole, not copied (a level's 900 mobys): the tick reads it from here on.
+    k.state = std::move(state);
     k.has_state = true;
     k.live = std::move(mobys.live);
     k.target_mobys = std::move(mobys.target_mobys);
@@ -2348,7 +2349,8 @@ void keep_tick(
     for (const mods::HazeDraw& h : mods::haze_drawn()) {
         k.haze.push_back({h.position[0], h.position[1], h.position[2], h.radius, h.strength});
     }
-    k.has_camera = state.forward[0] != 0.0f || state.forward[1] != 0.0f || state.forward[2] != 0.0f;
+    k.has_camera =
+        k.state.forward[0] != 0.0f || k.state.forward[1] != 0.0f || k.state.forward[2] != 0.0f;
     g->last_tick_menu =
         k.before_world >= 0x40000;  // the last tick's, read before this one's is kept
     k.frame = g->index++;
@@ -3049,7 +3051,7 @@ bool frame(std::span<const std::uint8_t> ram, std::uint32_t chain, std::uint32_t
     g->scene.set_moby_point_lights(mobys.point_lit);
     g->scene.set_terrain_point_lights(g->profile->terrain_takes_point_lights());
     part.emplace("tick kept");
-    keep_tick(ram, state, draws, std::move(mobys));
+    keep_tick(ram, std::move(state), draws, std::move(mobys));
     g->kept->world_under_menu = under_menu;
     // The pause menu runs in a mode of its own, but the world under it (the picture of the frame
     // it took, or a level's world drawn live under it) is the level's, seen with the camera it was
@@ -3068,7 +3070,7 @@ bool frame(std::span<const std::uint8_t> ram, std::uint32_t chain, std::uint32_t
     g->kept->strips = std::move(packets.strips);
     g->kept->before_world = bytes_before_world(packets.before_world, under_menu);
     part.reset();
-    return finish_tick(ram, state, packets.named_quads, level, debug, scene);
+    return finish_tick(ram, g->kept->state, packets.named_quads, level, debug, scene);
 }
 
 bool keep_picture() {
