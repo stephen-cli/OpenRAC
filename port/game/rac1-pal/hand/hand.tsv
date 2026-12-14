@@ -57,6 +57,7 @@ func_002116A0	game_joint_matrices.c
 func_00218928	game_particle_allocate.c
 func_00218930	game_particle_allocate.c
 func_0020EEE8	game_moby_bounds.c
+func_0020ED48	game_moby_transform.c
 func_L00_00257E18	level_moby_lighting.c
 func_L00_00257F4C	level_moby_lighting.c
 func_L00_0025805C	level_moby_lighting.c
