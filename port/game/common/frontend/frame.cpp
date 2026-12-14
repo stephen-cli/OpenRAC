@@ -728,11 +728,17 @@ std::uint32_t game_mode_address() {
 // The generation the first native-quad marker in a 2D list names (ui_quad): an A+D write of
 // kUiQuadMarker to the NOP register. None when the list has no marker.
 std::optional<std::uint32_t> marker_generation(std::span<const std::uint8_t> packets) {
+    // A list in play is tens of thousands of bytes without a marker: the marker's two bytes are
+    // looked for where they lie, and a doubleword read whole where they are found.
+    constexpr auto low = static_cast<std::uint8_t>(renderer::GifInterpreter::kUiQuadMarker & 0xFF);
+    constexpr auto high = static_cast<std::uint8_t>(renderer::GifInterpreter::kUiQuadMarker >> 8);
+    const std::uint8_t* const bytes = packets.data();
     for (std::size_t at = 0; at + 9 <= packets.size(); at += 8) {
-        const auto value = byte_order::read_little_endian<std::uint64_t>(packets.data() + at);
-        if ((value >> 48) == renderer::GifInterpreter::kUiQuadMarker && packets[at + 8] == 0x7F) {
-            return static_cast<std::uint32_t>(value >> 24) & 0x3F;
+        if (bytes[at + 7] != high || bytes[at + 6] != low || bytes[at + 8] != 0x7F) {
+            continue;
         }
+        const auto value = byte_order::read_little_endian<std::uint64_t>(bytes + at);
+        return static_cast<std::uint32_t>(value >> 24) & 0x3F;
     }
     return std::nullopt;
 }
