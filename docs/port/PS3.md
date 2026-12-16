@@ -1491,6 +1491,21 @@ for the next request of their class. The heap stayed as large as the load left i
 thousand frames, but the 12 MB kept were what it had grown by without: 21 MB left at the end
 either way.
 
+A level's load is what the heap grows by most. Its vertices, indices and positions are held for
+seconds, tens of megabytes, before the RSX has them, and the heap keeps what it grew to. Reached
+by a flight (`OPENRAC_TRAVEL`, docs/port/DEBUGGING.md), Novalis had those blocks no longer fit
+the room Veldin left in pieces: the heap was 161 MB with 71 MB of it free and the system had 10
+MB left, and in a played run none, the load stopped with a black picture. A block of 4 MB or
+more is the system's own now (`common/lv2_new.cpp`: `operator new` asks `sysMemoryAllocate` for
+whole megabytes and `operator delete` gives them back), under that the heap's as before, a
+tick's lists among them. The level's line in the log counts them.
+
+| Main memory left, the console | Heap's blocks only | Large blocks the system's |
+|---|---|---|
+| Veldin from the title | 62 MB | 82 MB |
+| Novalis, by a flight from Veldin | 10 MB | 67 MB |
+| Novalis's heap there | 161 MB, 71 free | 98 MB, 14 free |
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

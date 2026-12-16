@@ -74,6 +74,7 @@ ProcessMemory process_memory() {
     const struct mallinfo heap = mallinfo();
     m.heap = static_cast<std::uint64_t>(heap.arena);
     m.heap_free = static_cast<std::uint64_t>(heap.fordblks);
+    m.large = large_blocks_held();
 #else
     // /proc/self/statm: sizes in pages; the second is the resident set.
     if (std::FILE* f = std::fopen("/proc/self/statm", "r")) {

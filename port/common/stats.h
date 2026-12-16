@@ -320,7 +320,14 @@ struct ProcessMemory {
     std::uint64_t heap = 0;       // the heap's extent, where it is counted with `available`; else 0
     std::uint64_t heap_free = 0;  // of it, free for the program's next allocations: the heap gives
                                   // little back to the system, so this is not in `available`
+    std::uint64_t large = 0;      // in blocks asked of the system past the heap (the PS3's
+                                  // operator new, lv2_new.cpp); else 0
 };
+
+// The bytes the PS3's operator new holds in blocks of the system's (lv2_new.cpp).
+#if defined(__lv2ppu__)
+std::uint64_t large_blocks_held();
+#endif
 
 ProcessMemory process_memory();
 

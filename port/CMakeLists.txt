@@ -145,6 +145,7 @@ if(ANDROID)
   target_link_libraries(openrac_common PUBLIC openrac_android_compat)  # backtrace below API 33
 endif()
 if(OPENRAC_PS3)
+  target_sources(openrac_common PRIVATE common/lv2_new.cpp)  # large blocks from the system
   target_link_libraries(openrac_common PUBLIC ${OPENRAC_PS3_LIBRARIES})  # the console's system libraries
 endif()
 openrac_warnings(openrac_common)
