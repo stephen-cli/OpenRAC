@@ -153,42 +153,57 @@ void apply_teleports(std::int64_t since) {
 
 // OPENRAC_TRAVEL=FRAME:LEVEL,...: the game told to travel to LEVEL (openrac_game_play.travel, the
 // way a flight ends a level) FRAME frames after control, an entry at a time: the next entry's
-// frames count from control in the level the one before it reached.
+// frames count from the first frame the level the one before it asked for is played.
 void apply_travels(std::int64_t since) {
     static const std::optional<std::string> script = env_string(env::Var::Travel);
     static const char* next = script ? script->c_str() : nullptr;
-    static bool arrived = true;  // control was lost and had again since the last travel
-
-    if (next == nullptr || *next == 0) {
-        return;
-    }
-
-    if (since < 0) {
-        arrived = true;
-        return;
-    }
+    static int awaited = -1;         // the level travelled to and not yet played
+    static std::int64_t from = 0;    // the frames after control when it was first played
 
     const auto* play = openrac_game_play_host;
-    long frame = 0;
-    int level = 0;
 
-    if (std::sscanf(next, "%ld:%d", &frame, &level) != 2 || play == nullptr
-        || play->travel == nullptr) {
-        log::warn("OPENRAC_TRAVEL: no travel for {}", next);
+    if (next == nullptr || *next == 0 || since < 0) {
+        return;
+    }
+
+    if (play == nullptr || play->travel == nullptr || play->phase == nullptr) {
+        log::warn("OPENRAC_TRAVEL: this game has no travel");
         next = nullptr;
         return;
     }
 
-    if (!arrived || since < frame) {
+    if (awaited >= 0) {
+        std::int32_t level = -1;
+
+        if (play->phase(&level) != OPENRAC_GAME_PHASE_PLAYING || level != awaited) {
+            return;
+        }
+
+        awaited = -1;
+        from = since;
+    }
+
+    long frame = 0;
+    int level = 0;
+
+    if (std::sscanf(next, "%ld:%d", &frame, &level) != 2) {
+        log::warn("OPENRAC_TRAVEL: no travel in {}", next);
+        next = nullptr;
         return;
     }
 
-    arrived = false;
+    if (since - from < frame) {
+        return;
+    }
+
     const char* const comma = std::strchr(next, ',');
     next = comma ? comma + 1 : nullptr;
+    const bool went = play->travel(level) != 0;
+    awaited = went ? level : -1;
+    from = since;
     log::info(
         "OPENRAC_TRAVEL: to level {}, {} frames after control{}", level, since,
-        play->travel(level) != 0 ? "" : " (refused)"
+        went ? "" : " (refused)"
     );
 }
 
