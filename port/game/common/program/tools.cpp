@@ -151,6 +151,47 @@ void apply_teleports(std::int64_t since) {
     }
 }
 
+// OPENRAC_TRAVEL=FRAME:LEVEL,...: the game told to travel to LEVEL (openrac_game_play.travel, the
+// way a flight ends a level) FRAME frames after control, an entry at a time: the next entry's
+// frames count from control in the level the one before it reached.
+void apply_travels(std::int64_t since) {
+    static const std::optional<std::string> script = env_string(env::Var::Travel);
+    static const char* next = script ? script->c_str() : nullptr;
+    static bool arrived = true;  // control was lost and had again since the last travel
+
+    if (next == nullptr || *next == 0) {
+        return;
+    }
+
+    if (since < 0) {
+        arrived = true;
+        return;
+    }
+
+    const auto* play = openrac_game_play_host;
+    long frame = 0;
+    int level = 0;
+
+    if (std::sscanf(next, "%ld:%d", &frame, &level) != 2 || play == nullptr
+        || play->travel == nullptr) {
+        log::warn("OPENRAC_TRAVEL: no travel for {}", next);
+        next = nullptr;
+        return;
+    }
+
+    if (!arrived || since < frame) {
+        return;
+    }
+
+    arrived = false;
+    const char* const comma = std::strchr(next, ',');
+    next = comma ? comma + 1 : nullptr;
+    log::info(
+        "OPENRAC_TRAVEL: to level {}, {} frames after control{}", level, since,
+        play->travel(level) != 0 ? "" : " (refused)"
+    );
+}
+
 // ---- OPENRAC_STUCK=SECONDS[:FRAMES] ----
 
 // The time of the last vertical blank, on the clock of steady_clock, in milliseconds.
@@ -250,6 +291,7 @@ void run_tools() {
     apply_unlocks(since);
     apply_give(since);
     apply_teleports(since);
+    apply_travels(since);
 
     if (tools() != nullptr) {
         static const bool invincible = env::flag(env::Var::Invincible);
