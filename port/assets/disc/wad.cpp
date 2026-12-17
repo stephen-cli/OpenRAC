@@ -58,7 +58,84 @@ u32 wad_compressed_size(ByteView bytes) {
     return bytes.u32_at(3);
 }
 
-std::vector<u8> wad_decompress(ByteView bytes) {
+namespace {
+
+// The decoder's output kept whole.
+struct WholeOutput {
+    std::vector<u8> bytes;
+
+    std::size_t made() const { return bytes.size(); }
+
+    void literal(const u8* from, std::size_t n) { bytes.insert(bytes.end(), from, from + n); }
+
+    // Byte by byte: a match that overlaps its own output repeats it (run-length expansion).
+    void match(std::size_t displacement, std::size_t length) {
+        const std::size_t source = bytes.size() - displacement;
+
+        for (std::size_t i = 0; i < length; ++i) {
+            bytes.push_back(bytes[source + i]);
+        }
+    }
+};
+
+// The decoder's output handed on in pieces: only the bytes a match can still reach are kept.
+class PiecewiseOutput {
+public:
+    explicit PiecewiseOutput(const WadWrite& write) : m_write(write), m_kept(kKept + kPiece) {}
+
+    std::size_t made() const { return m_made; }
+
+    void literal(const u8* from, std::size_t n) {
+        room(n);
+        std::memcpy(m_kept.data() + m_used, from, n);
+        m_used += n;
+        m_made += n;
+    }
+
+    void match(std::size_t displacement, std::size_t length) {
+        room(length);
+        u8* const to = m_kept.data() + m_used;
+
+        for (std::size_t i = 0; i < length; ++i) {
+            to[i] = to[i - displacement];
+        }
+
+        m_used += length;
+        m_made += length;
+    }
+
+    void finish() {
+        m_write(m_kept.data() + m_handed, m_used - m_handed);
+        m_handed = m_used;
+    }
+
+private:
+    // The farthest a match reaches back is 0x4000 * 2 + 0x3fff bytes.
+    static constexpr std::size_t kKept = 0x10000;
+    static constexpr std::size_t kPiece = 0x40000;
+
+    // Room for n more bytes (a packet makes 288 at most): when the buffer is full, what has not
+    // been handed on is, and the last kKept bytes move to its start.
+    void room(std::size_t n) {
+        if (m_used + n <= m_kept.size()) {
+            return;
+        }
+
+        finish();
+        std::memmove(m_kept.data(), m_kept.data() + m_used - kKept, kKept);
+        m_used = kKept;
+        m_handed = kKept;
+    }
+
+    const WadWrite& m_write;
+    std::vector<u8> m_kept;
+    std::size_t m_used = 0;    // bytes of m_kept filled
+    std::size_t m_handed = 0;  // of them, handed to m_write
+    std::size_t m_made = 0;    // bytes of output so far
+};
+
+template <typename Output>
+void decode(ByteView bytes, Output& out) {
     const std::size_t total = wad_compressed_size(bytes);
 
     // The size must cover the header and fit the buffer given.
@@ -69,8 +146,6 @@ std::vector<u8> wad_decompress(ByteView bytes) {
     const u8* stream = bytes.data() + kWadHeaderSize;
     const std::size_t end = total - kWadHeaderSize;
     std::size_t ptr = 0;
-    std::vector<u8> out;
-    out.reserve(total * 2);
 
     auto next = [&]() -> u8 {
         // A read past the stream's end means it was cut short.
@@ -86,22 +161,16 @@ std::vector<u8> wad_decompress(ByteView bytes) {
             fail("WAD: a literal runs past the end of the stream");
         }
 
-        out.insert(out.end(), stream + ptr, stream + ptr + n);
+        out.literal(stream + ptr, n);
         ptr += n;
     };
     auto copy_match = [&](std::size_t displacement, std::size_t length) {
         // A match cannot point before the start of the output.
-        if (displacement == 0 || displacement > out.size()) {
+        if (displacement == 0 || displacement > out.made()) {
             fail("WAD: a match starts before the output");
         }
 
-        // Byte by byte: overlapping copies are run-length expansion.
-        const std::size_t source = out.size() - displacement;
-
-        // Copy byte by byte so a match that overlaps its own output repeats it.
-        for (std::size_t i = 0; i < length; ++i) {
-            out.push_back(out[source + i]);
-        }
+        out.match(displacement, length);
     };
 
     // Decode packets until the stream is used up.
@@ -179,8 +248,21 @@ std::vector<u8> wad_decompress(ByteView bytes) {
         copy_match(displacement, length);
         literals(little & 3);
     }
+}
 
-    return out;
+}  // namespace
+
+std::vector<u8> wad_decompress(ByteView bytes) {
+    WholeOutput out;
+    out.bytes.reserve(std::size_t{wad_compressed_size(bytes)} * 2);
+    decode(bytes, out);
+    return std::move(out.bytes);
+}
+
+void wad_decompress(ByteView bytes, const WadWrite& write) {
+    PiecewiseOutput out(write);
+    decode(bytes, out);
+    out.finish();
 }
 
 namespace {

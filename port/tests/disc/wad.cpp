@@ -71,6 +71,16 @@ void round_trip(const std::vector<u8>& data) {
         std::fprintf(stderr, "round trip of %zu bytes: %s\n", data.size(), e.what());
     }
     CHECK(back == data);
+    // The same output a piece at a time, in order.
+    std::vector<u8> pieces;
+    try {
+        wad_decompress(packed, [&](const u8* piece, std::size_t size) {
+            pieces.insert(pieces.end(), piece, piece + size);
+        });
+    } catch (const AssetError& e) {
+        std::fprintf(stderr, "round trip of %zu bytes in pieces: %s\n", data.size(), e.what());
+    }
+    CHECK(pieces == data);
 }
 
 void compression() {
@@ -110,6 +120,23 @@ void compression() {
     const std::vector<u8> head(far.begin(), far.begin() + 4000);
     far.insert(far.end(), head.begin(), head.end());  // repeats 25384 bytes back: a far match
     round_trip(far);
+    // Longer than the piecewise decoder keeps: matches at every distance reach back over what it
+    // has handed on and moved.
+    std::vector<u8> large;
+    while (large.size() < 1500000) {
+        const std::size_t back = 1 + rng() % 40000;
+        const std::size_t length = 3 + rng() % 600;
+        if (large.size() > back && rng() % 3 != 0) {
+            for (std::size_t i = 0; i < length; ++i) {
+                large.push_back(large[large.size() - back]);
+            }
+        } else {
+            for (std::size_t i = 0; i < length; ++i) {
+                large.push_back(static_cast<u8>(rng()));
+            }
+        }
+    }
+    round_trip(large);
     const std::vector<u8> packed = wad_compress(std::vector<u8>(70000, 0));
     CHECK(packed.size() < 1000);
 }

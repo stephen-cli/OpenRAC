@@ -32,13 +32,20 @@ extern "C" uint32_t openrac_lib_wad_decompress(gaddr src, gaddr dst, uint32_t ca
 #else
         const ByteView stream(static_cast<const u8*>(G(src)), disc::wad_compressed_size(header));
 #endif
-        const std::vector<u8> out = disc::wad_decompress(stream);
-        if (out.size() > capacity) {
-            openrac::log::warn("a WAD output needs {} bytes but its buffer holds {}", out.size(), capacity);
+        // Piece by piece into game memory: a level's core data is tens of megabytes, which a
+        // console in the middle of a level load has no second copy's room for.
+        std::uint64_t made = 0;
+        disc::wad_decompress(stream, [&](const u8* piece, std::size_t size) {
+            if (made + size <= capacity) {
+                openrac_guest_import(dst + static_cast<gaddr>(made), piece, size);
+            }
+            made += size;
+        });
+        if (made > capacity) {
+            openrac::log::warn("a WAD output needs {} bytes but its buffer holds {}", made, capacity);
             return 0;
         }
-        openrac_guest_import(dst, out.data(), out.size());
-        return static_cast<uint32_t>(out.size());
+        return static_cast<uint32_t>(made);
     } catch (const AssetError& error) {
         openrac::log::warn("a WAD stream the game decompresses is malformed: {}", error.what());
         return 0;

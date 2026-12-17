@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include <functional>
 #include <vector>
 
 #include "assets/bytes.h"
@@ -43,6 +44,11 @@ u32 wad_compressed_size(ByteView bytes);
 // Decompresses the stream at the start of `bytes` (bytes after its
 // compressed size are ignored). Throws AssetError on a malformed stream.
 std::vector<u8> wad_decompress(ByteView bytes);
+
+// The same, with the output handed to `write` in order, a piece at a time, for a reader with no
+// room for the whole of it. Pieces before a malformed stream's fault have been written by then.
+using WadWrite = std::function<void(const u8* piece, std::size_t size)>;
+void wad_decompress(ByteView bytes, const WadWrite& write);
 
 // A WAD stream that wad_decompress turns back into `data`.
 std::vector<u8> wad_compress(ByteView data);
