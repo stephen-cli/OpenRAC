@@ -8,6 +8,7 @@
 
 #include "assets/disc/wad.h"
 
+#include <cstring>
 #include <random>
 
 #include "common/byte_order.h"
@@ -71,12 +72,18 @@ void round_trip(const std::vector<u8>& data) {
         std::fprintf(stderr, "round trip of %zu bytes: %s\n", data.size(), e.what());
     }
     CHECK(back == data);
-    // The same output a piece at a time, in order.
+    // The same output with the stream read and the output written a piece at a time.
     std::vector<u8> pieces;
     try {
-        wad_decompress(packed, [&](const u8* piece, std::size_t size) {
-            pieces.insert(pieces.end(), piece, piece + size);
-        });
+        wad_decompress(
+            [&](std::size_t offset, u8* into, std::size_t size) {
+                CHECK(offset + size <= packed.size());
+                std::memcpy(into, packed.data() + offset, size);
+            },
+            [&](const u8* piece, std::size_t size) {
+                pieces.insert(pieces.end(), piece, piece + size);
+            }
+        );
     } catch (const AssetError& e) {
         std::fprintf(stderr, "round trip of %zu bytes in pieces: %s\n", data.size(), e.what());
     }

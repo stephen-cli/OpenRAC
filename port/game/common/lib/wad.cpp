@@ -24,23 +24,22 @@ extern "C" uint32_t openrac_lib_wad_decompress(gaddr src, gaddr dst, uint32_t ca
         return 0;
     }
     try {
-#if defined(OPENRAC_MIRRORED_MEMORY)
-        // The stream's bytes in a row, which mirrored game memory does not hold (guest.h).
-        std::vector<u8> kept(disc::wad_compressed_size(header));
-        openrac_guest_export(kept.data(), src, kept.size());
-        const ByteView stream(kept.data(), kept.size());
-#else
-        const ByteView stream(static_cast<const u8*>(G(src)), disc::wad_compressed_size(header));
-#endif
-        // Piece by piece into game memory: a level's core data is tens of megabytes, which a
-        // console in the middle of a level load has no second copy's room for.
+        // Piece by piece out of game memory and into it: a level's core data is 14 MB packed and
+        // tens of megabytes unpacked, and a console in the middle of a level load has no room for
+        // a second copy of either. (Mirrored game memory does not hold the stream's bytes in a
+        // row, guest.h: they are exported.)
         std::uint64_t made = 0;
-        disc::wad_decompress(stream, [&](const u8* piece, std::size_t size) {
-            if (made + size <= capacity) {
-                openrac_guest_import(dst + static_cast<gaddr>(made), piece, size);
+        disc::wad_decompress(
+            [&](std::size_t offset, u8* into, std::size_t size) {
+                openrac_guest_export(into, src + static_cast<gaddr>(offset), size);
+            },
+            [&](const u8* piece, std::size_t size) {
+                if (made + size <= capacity) {
+                    openrac_guest_import(dst + static_cast<gaddr>(made), piece, size);
+                }
+                made += size;
             }
-            made += size;
-        });
+        );
         if (made > capacity) {
             openrac::log::warn("a WAD output needs {} bytes but its buffer holds {}", made, capacity);
             return 0;

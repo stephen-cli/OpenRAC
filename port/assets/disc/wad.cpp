@@ -134,17 +134,74 @@ private:
     std::size_t m_made = 0;    // bytes of output so far
 };
 
-template <typename Output>
-void decode(ByteView bytes, Output& out) {
-    const std::size_t total = wad_compressed_size(bytes);
+// The decoder's stream held whole.
+class WholeInput {
+public:
+    explicit WholeInput(ByteView bytes) : m_stream(bytes.data() + kWadHeaderSize) {
+        const std::size_t total = wad_compressed_size(bytes);
 
-    // The size must cover the header and fit the buffer given.
-    if (total < kWadHeaderSize || total > bytes.size()) {
-        fail("WAD: compressed size {:#x} exceeds the {:#x}-byte buffer", total, bytes.size());
+        // The size must cover the header and fit the buffer given.
+        if (total < kWadHeaderSize || total > bytes.size()) {
+            fail("WAD: compressed size {:#x} exceeds the {:#x}-byte buffer", total, bytes.size());
+        }
+
+        m_end = total - kWadHeaderSize;
     }
 
-    const u8* stream = bytes.data() + kWadHeaderSize;
-    const std::size_t end = total - kWadHeaderSize;
+    // The stream's bytes after its header.
+    std::size_t end() const { return m_end; }
+
+    // `n` bytes of them at `ptr`, in a row; inside the stream, as the decoder has checked.
+    const u8* at(std::size_t ptr, std::size_t) { return m_stream + ptr; }
+
+private:
+    const u8* m_stream;
+    std::size_t m_end = 0;
+};
+
+// The decoder's stream fetched a piece at a time, as the decoder comes to it.
+class PiecewiseInput {
+public:
+    explicit PiecewiseInput(const WadRead& read) : m_read(read), m_kept(kPiece) {
+        u8 header[kWadHeaderSize];
+        m_read(0, header, sizeof header);
+        const std::size_t total = wad_compressed_size(ByteView(header, sizeof header));
+
+        // The size must cover the header.
+        if (total < kWadHeaderSize) {
+            fail("WAD: compressed size {:#x} is less than its header", total);
+        }
+
+        m_end = total - kWadHeaderSize;
+    }
+
+    std::size_t end() const { return m_end; }
+
+    // The decoder asks for 273 bytes at most (a literal packet), never from before what it last
+    // asked for.
+    const u8* at(std::size_t ptr, std::size_t n) {
+        if (ptr < m_from || ptr + n > m_from + m_have) {
+            m_from = ptr;
+            m_have = std::min(m_kept.size(), m_end - ptr);
+            m_read(kWadHeaderSize + ptr, m_kept.data(), m_have);
+        }
+
+        return m_kept.data() + (ptr - m_from);
+    }
+
+private:
+    static constexpr std::size_t kPiece = 0x10000;
+
+    const WadRead& m_read;
+    std::vector<u8> m_kept;
+    std::size_t m_from = 0;  // the place in the stream of m_kept's first byte
+    std::size_t m_have = 0;  // bytes of m_kept read
+    std::size_t m_end = 0;
+};
+
+template <typename Input, typename Output>
+void decode(Input& in, Output& out) {
+    const std::size_t end = in.end();
     std::size_t ptr = 0;
 
     auto next = [&]() -> u8 {
@@ -153,7 +210,7 @@ void decode(ByteView bytes, Output& out) {
             fail("WAD: read past the end of the stream");
         }
 
-        return stream[ptr++];
+        return *in.at(ptr++, 1);
     };
     auto literals = [&](std::size_t n) {
         // A literal run past the end means the stream was cut short.
@@ -161,7 +218,7 @@ void decode(ByteView bytes, Output& out) {
             fail("WAD: a literal runs past the end of the stream");
         }
 
-        out.literal(stream + ptr, n);
+        out.literal(in.at(ptr, n), n);
         ptr += n;
     };
     auto copy_match = [&](std::size_t displacement, std::size_t length) {
@@ -184,7 +241,7 @@ void decode(ByteView bytes, Output& out) {
 
             // The format never puts two literal runs in a row, so a second one means a damaged
             // stream.
-            if (ptr < end && stream[ptr] < 0x10) {
+            if (ptr < end && *in.at(ptr, 1) < 0x10) {
                 fail("WAD: two literal packets in a row");
             }
 
@@ -253,15 +310,17 @@ void decode(ByteView bytes, Output& out) {
 }  // namespace
 
 std::vector<u8> wad_decompress(ByteView bytes) {
+    WholeInput in(bytes);
     WholeOutput out;
-    out.bytes.reserve(std::size_t{wad_compressed_size(bytes)} * 2);
-    decode(bytes, out);
+    out.bytes.reserve((in.end() + kWadHeaderSize) * 2);
+    decode(in, out);
     return std::move(out.bytes);
 }
 
-void wad_decompress(ByteView bytes, const WadWrite& write) {
+void wad_decompress(const WadRead& read, const WadWrite& write) {
+    PiecewiseInput in(read);
     PiecewiseOutput out(write);
-    decode(bytes, out);
+    decode(in, out);
     out.finish();
 }
 

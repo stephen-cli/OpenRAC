@@ -45,10 +45,14 @@ u32 wad_compressed_size(ByteView bytes);
 // compressed size are ignored). Throws AssetError on a malformed stream.
 std::vector<u8> wad_decompress(ByteView bytes);
 
-// The same, with the output handed to `write` in order, a piece at a time, for a reader with no
-// room for the whole of it. Pieces before a malformed stream's fault have been written by then.
+// The same for a reader with no room for the whole stream or the whole output (a console in the
+// middle of a level load): `read` fetches `size` bytes of the stream from `offset` bytes past its
+// start, as the decoder comes to them, and `write` is handed the output in order, a piece at a
+// time. Some 400 KB are held meanwhile. Pieces before a malformed stream's fault have been
+// written by then.
+using WadRead = std::function<void(std::size_t offset, u8* into, std::size_t size)>;
 using WadWrite = std::function<void(const u8* piece, std::size_t size)>;
-void wad_decompress(ByteView bytes, const WadWrite& write);
+void wad_decompress(const WadRead& read, const WadWrite& write);
 
 // A WAD stream that wad_decompress turns back into `data`.
 std::vector<u8> wad_compress(ByteView data);
