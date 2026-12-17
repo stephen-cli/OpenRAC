@@ -331,6 +331,12 @@ std::uint64_t large_blocks_held();
 
 ProcessMemory process_memory();
 
+// The least the system has had left for the process since this was last asked, in bytes, where
+// its memory is a fixed share (the PS3; else 0): what a level's load came down to, which the
+// figure after the load does not show. note_memory_left is the PS3's operator new looking.
+void note_memory_left();
+std::uint64_t least_memory_left();
+
 // Seconds of processor time the process has used (all threads), for a CPU load figure.
 double process_cpu_seconds();
 

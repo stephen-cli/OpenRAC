@@ -7,6 +7,8 @@
 
 #include "common/stats.h"
 
+#include <atomic>
+
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -45,6 +47,33 @@ s32 user_memory(UserMemory* memory) {
 }
 
 }  // namespace
+#endif
+
+#if defined(__lv2ppu__)
+namespace {
+std::atomic<std::uint32_t> g_least_left{UINT32_MAX};
+}
+
+void note_memory_left() {
+    UserMemory memory{};
+    if (user_memory(&memory) == 0) {
+        std::uint32_t least = g_least_left.load(std::memory_order_relaxed);
+        while (memory.available < least
+               && !g_least_left.compare_exchange_weak(least, memory.available)) {
+        }
+    }
+}
+
+std::uint64_t least_memory_left() {
+    note_memory_left();
+    return g_least_left.exchange(UINT32_MAX);
+}
+#else
+void note_memory_left() {}
+
+std::uint64_t least_memory_left() {
+    return 0;
+}
 #endif
 
 ProcessMemory process_memory() {

@@ -21,6 +21,7 @@
 
 #include <sys/memory.h>
 
+#include "common/log.h"
 #include "common/stats.h"
 
 namespace {
@@ -29,6 +30,8 @@ namespace {
 // display list's copy is up to 3.5 MB): a system call each would cost the tick more than the heap.
 constexpr std::size_t kLargeBlock = std::size_t{4} << 20;
 constexpr std::size_t kPage = std::size_t{1} << 20;
+// From here a block's allocation notes what the system has left (stats::note_memory_left).
+constexpr std::size_t kNoted = std::size_t{256} << 10;
 constexpr std::size_t kMostBlocks = 64;
 
 struct Block {
@@ -106,10 +109,34 @@ bool give_large(void* p) {
 void* take(std::size_t size) {
     if (size >= kLargeBlock) {
         if (void* const large = take_large(size)) {
+            openrac::stats::note_memory_left();
             return large;
         }
     }
-    return std::malloc(size != 0 ? size : 1);
+    void* const p = std::malloc(size != 0 ? size : 1);
+    // The least the system had left is kept from the blocks that can move it (the heap grows by
+    // such a block's size at most).
+    if (size >= kNoted) {
+        openrac::stats::note_memory_left();
+    }
+    if (p == nullptr) {
+        // Said in the log before anything else: what follows a failed allocation on the console
+        // is a stopped program with no word of why. One at a time, as the line's own text asks
+        // for memory.
+        static std::atomic_flag telling = ATOMIC_FLAG_INIT;
+        if (!telling.test_and_set()) {
+            const openrac::stats::ProcessMemory memory = openrac::stats::process_memory();
+            openrac::log::error(
+                "out of memory: no room for a block of {} bytes; the system has {} MB left, the "
+                "heap {} MB free",
+                size,
+                memory.available >> 20,
+                memory.heap_free >> 20
+            );
+            telling.clear();
+        }
+    }
+    return p;
 }
 
 }  // namespace
