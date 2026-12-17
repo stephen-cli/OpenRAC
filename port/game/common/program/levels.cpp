@@ -117,11 +117,14 @@ bool level_program_from_disc(int level, std::vector<std::uint8_t>* bytes) {
     }
 
     try {
-        assets::disc::LevelFiles files = disc->level(static_cast<std::uint32_t>(level));
-
-        if (files.overlay) {
-            *bytes = std::move(*files.overlay);
-            return true;
+        // The program alone: the level's whole group is tens of megabytes, which a console
+        // with another level still loaded does not have.
+        for (const assets::disc::DiscFile& file :
+             disc->level_group_files(static_cast<std::uint32_t>(level))) {
+            if (file.path.ends_with("/overlay.bin")) {
+                *bytes = disc->iso().read_bytes(file.offset, file.bytes);
+                return true;
+            }
         }
     } catch (const std::exception& e) {
         log::warn("level {}'s program cannot be read from the disc image: {}", level, e.what());
