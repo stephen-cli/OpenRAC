@@ -2839,6 +2839,28 @@ void note_tick() {
     // A tick that took no longer than the game's tick lasts (a little over, for the wait's slack):
     // the game's own frame skip runs one update after such a tick, two after a longer one.
     on_time += now - last <= pacing.period + std::chrono::milliseconds(1) ? 1 : 0;
+    // A tick that stood for a quarter of a second, which a player sees as a stop (a menu that
+    // opens late), with where the window thread's share of it went.
+    static auto spent_before = pacing.spent;
+    if (now - last > std::chrono::milliseconds(250) && ticks != 0) {
+        const auto ms = [](std::chrono::steady_clock::duration d) {
+            return std::chrono::duration<double, std::milli>(d).count();
+        };
+        const auto part = [&](PacePart p) {
+            const auto i = static_cast<std::size_t>(p);
+            return ms(pacing.spent[i] - spent_before[i]);
+        };
+        log::verbose(
+            "a long tick, frame {}: {:.0f} ms; {:.0f} posing ahead, {:.0f} waiting for the render "
+            "thread, {:.0f} the tick's read and handoff",
+            g ? g->index : 0,
+            ms(now - last),
+            part(PacePart::Posed),
+            part(PacePart::Render),
+            part(PacePart::Frame)
+        );
+    }
+    spent_before = pacing.spent;
     last = now;
     if (++ticks < 300) {
         return;
@@ -2870,6 +2892,7 @@ void note_tick() {
             : 0.0
     );
     pacing.spent = {};
+    spent_before = pacing.spent;
     updates = openrac_game_updates();
     ticks = g_pace_frames = on_time = 0;
     since = now;
