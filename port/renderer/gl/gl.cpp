@@ -18,6 +18,7 @@ namespace openrac::gl {
 OPENRAC_GL_FUNCTIONS(OPENRAC_GL_DEFINE)
 OPENRAC_GL_DESKTOP_FUNCTIONS(OPENRAC_GL_DEFINE)
 OPENRAC_GL_ES_OPTIONAL_FUNCTIONS(OPENRAC_GL_DEFINE)
+OPENRAC_GL_BACKEND_FUNCTIONS(OPENRAC_GL_DEFINE)
 OPENRAC_GL_COMPUTE_FUNCTIONS(OPENRAC_GL_DEFINE)
 OPENRAC_GL_PROGRAM_BINARY_FUNCTIONS(OPENRAC_GL_DEFINE)
 #undef OPENRAC_GL_DEFINE
@@ -120,6 +121,14 @@ bool load(GetProcAddress get, std::string& missing) {
     name = g_api == Api::ES || g_vulkan ? reinterpret_cast<PFN_##name>(get(#name)) : nullptr;
     OPENRAC_GL_ES_OPTIONAL_FUNCTIONS(OPENRAC_GL_LOAD_OPTIONAL)
 #undef OPENRAC_GL_LOAD_OPTIONAL
+    // The port's own backends' functions: a driver's loader is not asked for them.
+    const bool own_backend =
+        version != nullptr
+        && std::strstr(reinterpret_cast<const char*>(version), "OpenRAC on ") != nullptr;
+#define OPENRAC_GL_LOAD_BACKEND(ret, name, params)                                                 \
+    name = own_backend ? reinterpret_cast<PFN_##name>(get(#name)) : nullptr;
+    OPENRAC_GL_BACKEND_FUNCTIONS(OPENRAC_GL_LOAD_BACKEND)
+#undef OPENRAC_GL_LOAD_BACKEND
     // Program binaries: OpenGL and OpenGL ES; the Vulkan backend has caches of its own.
 #define OPENRAC_GL_LOAD_BINARY(ret, name, params)                                                  \
     name = g_vulkan ? nullptr : reinterpret_cast<PFN_##name>(get(#name));

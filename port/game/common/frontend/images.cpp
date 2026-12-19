@@ -157,11 +157,22 @@ bool store_image(
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-        const std::vector<std::uint8_t> full = source->read_rgba();
+        chip.assign(static_cast<std::size_t>(kChipWidth) * lines * 4, 0);
+        // Where the backend reads the answer's pixels alone, it does (the PS3: gl.h).
+        const bool sampled = glReadPixelsSampledOPENRAC != nullptr;
+        if (sampled) {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, source->resolved());
+            glReadPixelsSampledOPENRAC(kChipWidth, lines, chip.data());
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+            for (std::size_t at = 3; at < chip.size(); at += 4) {
+                chip[at] = 0x80;
+            }
+        }
+        const std::vector<std::uint8_t> full =
+            sampled ? std::vector<std::uint8_t>() : source->read_rgba();
         const int fw = source->width();
         const int fh = source->height();
-        chip.assign(static_cast<std::size_t>(kChipWidth) * lines * 4, 0);
-        for (int cy = 0; cy < lines; ++cy) {
+        for (int cy = 0; cy < (sampled ? 0 : lines); ++cy) {
             const int sy = std::min(fh - 1, (2 * cy + 1) * fh / (2 * lines));
             for (int cx = 0; cx < kChipWidth; ++cx) {
                 const int sx = std::min(fw - 1, (2 * cx + 1) * fw / (2 * kChipWidth));

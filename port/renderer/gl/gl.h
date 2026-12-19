@@ -373,12 +373,63 @@ inline constexpr GLenum GL_FRAMEBUFFER_COMPLETE = 0x8CD5;
                                                   GLsizei w, GLsizei h))
 // clang-format on
 
+// Functions of the port's own backends, null on a driver's context and on a backend without
+// them. Each caller tests its pointer.
+// The PlayStation 3's layer has these, whose SPU makes the tests while the layer's thread goes on
+// (renderer/rsx/rsxgl_spu.h):
+//   glTestInstancesOPENRAC: which of `count` instances `view` (a renderer::GpuCullView) sees, by
+//     `bounds` (a renderer::GpuCullBounds each): a byte each at `seen`, 1 for one seen. `seen` is
+//     at a multiple of 128 bytes with room to the next multiple of 16; it and `bounds` are kept
+//     as they are until the frame is presented.
+//   glJoinInstanceTestsOPENRAC: the tests asked for are made, their bytes there to read.
+//   glCullInstancesOPENRAC: the next instanced draws leave out the instances of the bound vertex
+//     array whose byte of a joined test is 0 (`seen` is the first instance's); null: every
+//     instance is drawn again.
+// And these, which keep a group of instances' draws from one frame to the next
+// (renderer/rsx/rsxgl_draw.cpp, "Draws kept"):
+//   glRecordDrawsOPENRAC: the indexed instanced draws that follow, of the bound program and vertex
+//     array, are recorded under `record` (above 0, the caller's own number); 0 ends the record.
+//   glReplayDrawsOPENRAC: a record's draws again with the bound program and vertex array, for
+//     `instances` instances of which a joined test's bytes (`seen`, the first instance's) say
+//     which are drawn. False when the record does not hold: the caller makes the draws, and
+//     records them. The caller answers for what the layer cannot see: that the draws under a
+//     number are the same ones with the same materials.
+//   glDropDrawRecordsOPENRAC: the `count` records from `first` on are forgotten.
+// And this, for a picture the game asks back (the pause menu's): reading a whole frame out of the
+// RSX's memory a pixel at a time took the console a second.
+//   glReadPixelsSampledOPENRAC: the read framebuffer as `wide` by `high` pixels of RGBA bytes at
+//     `rgba`, the top row first: each the source's pixel at its centre (column
+//     (2c + 1) * width / (2 * wide), row likewise), read alone.
+// And this, for a level's vertices: the layer reads, at a vertex array's first draws, the light
+// slots and the joints its vertices name and the indices of its draws, and out of the RSX's
+// memory that was 2 s of the first picture of a level of 360,000 vertices.
+//   glReadVertexArrayOPENRAC: the bound vertex array's are read in the caller's memory:
+//     `vertices` and `indices` are the bytes its vertices' buffer and its element buffer were
+//     filled with, of their sizes. The vertices are read now and not after the call. The
+//     indices are read as draws come: the caller keeps them where and as they are until the
+//     element buffer is written again or deleted.
+// clang-format off
+#define OPENRAC_GL_BACKEND_FUNCTIONS(X)                                                            \
+    X(void, glTestInstancesOPENRAC, (const void *bounds, GLsizei count, const void *view,          \
+                                     unsigned char *seen))                                         \
+    X(void, glJoinInstanceTestsOPENRAC, (void))                                                    \
+    X(void, glCullInstancesOPENRAC, (const unsigned char *seen))                                   \
+    X(void, glRecordDrawsOPENRAC, (GLuint record))                                                 \
+    X(GLboolean, glReplayDrawsOPENRAC, (GLuint record, const unsigned char *seen,                  \
+                                        GLsizei instances))                                        \
+    X(void, glDropDrawRecordsOPENRAC, (GLuint first, GLuint count))                                \
+    X(void, glReadPixelsSampledOPENRAC, (GLsizei wide, GLsizei high, unsigned char *rgba))         \
+    X(void, glReadVertexArrayOPENRAC, (const void *vertices, GLsizeiptr vertex_bytes,              \
+                                       const void *indices, GLsizeiptr index_bytes))
+// clang-format on
+
 #define OPENRAC_GL_DECLARE(ret, name, params)                                                      \
     using PFN_##name = ret(OPENRAC_GLAPI*) params;                                                 \
     extern PFN_##name name;
 OPENRAC_GL_FUNCTIONS(OPENRAC_GL_DECLARE)
 OPENRAC_GL_DESKTOP_FUNCTIONS(OPENRAC_GL_DECLARE)
 OPENRAC_GL_ES_OPTIONAL_FUNCTIONS(OPENRAC_GL_DECLARE)
+OPENRAC_GL_BACKEND_FUNCTIONS(OPENRAC_GL_DECLARE)
 OPENRAC_GL_COMPUTE_FUNCTIONS(OPENRAC_GL_DECLARE)
 OPENRAC_GL_PROGRAM_BINARY_FUNCTIONS(OPENRAC_GL_DECLARE)
 #undef OPENRAC_GL_DECLARE

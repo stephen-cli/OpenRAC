@@ -82,6 +82,9 @@ struct Buffer {
     // Its bytes in the program's memory too, once a draw has read it for values an instance,
     // and written with it from then on: the RSX's memory is slow for the processor to read.
     std::vector<unsigned char> kept;
+    // Or its bytes where its filler has them and keeps them (glReadVertexArrayOPENRAC's
+    // indices), until its next write: read there, and no copy is made.
+    const unsigned char* lent = nullptr;
 
     // A number of each of its vertices that a draw's range is asked for (slots_drawn,
     // joints_drawn), read from the RSX's memory once in one pass and kept here: one past the
@@ -349,6 +352,7 @@ struct State {
     u32 draws_in_place = 0;  // instances whose commands were written whole (rsxgl_draw.cpp)
     u32 draws_by_spu = 0;    // of those, the ones the SPU was given (rsxgl_spu.h)
     u32 draws_again = 0;     // and of those, the ones the layer then wrote itself
+    u32 draws_replayed = 0;  // GL's draws made again from a record (rsxgl_draw.cpp, "Draws kept")
     u32 draws_left_out = 0;
     u32 left_out_logged = 0;  // a bit for each reason a draw was left out that the log has had
     u32 copies = 0;
@@ -364,6 +368,9 @@ struct State {
     // What the RSX was last told, so that a draw tells it only what changed.
     bool target_stale = true;  // the surface, and with it the viewport and scissor
     bool state_stale = true;
+    // Vertices were written into the RSX's memory since its last draw: the RSX keeps the
+    // vertices it has read by where they are, and is told to forget them (tell_vertices).
+    bool vertices_written = false;
     ProgramKind loaded = ProgramKind::None;
     u32 attributes_bound = 0;  // a bit for each attribute the RSX has a vertex array for
 };
@@ -394,8 +401,8 @@ Memory allocate(u32 bytes);
 void give_back(void* address);
 
 // What the RSX draws into is a tiled region of its memory: rows of one of the RSX's own
-// pitches, from a multiple of 64 KB and 64 KB whole, and bound as a region while it is drawn
-// into. The RSX fills a pixel of such a region about three times as fast as one of memory
+// pitches, from a multiple of 64 KB and 64 KB whole, its rows rounded up to 64, and bound as a
+// region while it is drawn into. The RSX fills a pixel of such a region about three times as fast as one of memory
 // it was told nothing of (README.md, "Tiled surfaces"); the bytes are where they would be
 // without the region, so a surface is read and sampled as any other image.
 // The pitch of a surface so wide in pixels; 0 where the RSX has none for a row so short.
@@ -429,7 +436,14 @@ void light_texture_gone(const Image& texture);
 // compiler makes such loads of a memcpy and of neighbouring fields: these move a word at a time
 // where the RSX's side is a word's place, a byte at a time before and after.
 void read_memory(void* to, const void* rsx, std::size_t bytes);
+
 void write_memory(void* rsx, const void* from, std::size_t bytes);
+// Before a draw's commands: the RSX forgets the vertices it has read when any were written
+// since (State::vertices_written). A buffer written again where it was, or a block given back
+// and taken again, has other vertices at an address the RSX has read before: it drew a
+// triangle with the old ones (the picture's copy to the screen, one triangle the copy's before
+// it, askew for a frame).
+void tell_vertices();
 void fill_memory(void* rsx, unsigned char value, std::size_t bytes);
 
 // A word of it, at a word's place.

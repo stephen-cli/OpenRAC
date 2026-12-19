@@ -706,6 +706,34 @@ private:
     std::vector<InstanceData> m_shadow_survivors;
     std::array<CascadeCulling, kSunCascades> m_sun_culling{};
     std::vector<InstanceData> m_camera_survivors;
+    // A layer's instances as the backend tests them (glTestInstancesOPENRAC, gl.h): every
+    // group's bounds one after the other, a byte each for the ones the camera sees, and the view
+    // the bytes are of.
+    struct BackendTest {
+        std::vector<renderer::GpuCullBounds> bounds;
+        std::vector<std::uint32_t> first;  // each group's first of them
+        std::vector<std::uint8_t> room;    // the bytes' memory
+        std::uint8_t* seen = nullptr;      // the bytes, at a multiple of 128
+        bool stale = true;                 // the groups were built again
+        bool usable = false;               // every group has its instances' bounds
+        bool tested = false;
+        renderer::GpuCullView view;
+    };
+    std::array<BackendTest, kLayerCount> m_backend_tests;
+    // The backend's records of a layer's draws (glRecordDrawsOPENRAC), where it keeps them: a
+    // layer has kDrawRecordsALayer numbers from its first, a pass's groups one each. They are of
+    // the layer's groups and of what chooses a material's texture and colour (the texture filter,
+    // the registered lighting's mode, m_draw_records_chosen_by): build_groups of the layer forgets
+    // its records, a change of those every layer's.
+    static constexpr std::uint32_t kDrawRecordsALayer = 8192;
+    static constexpr std::uint32_t first_draw_record(Layer layer) {
+        return 1 + static_cast<std::uint32_t>(layer) * kDrawRecordsALayer;
+    }
+    int m_draw_records_chosen_by = -1;
+    void drop_draw_records(Layer layer);
+    // Asks the backend to test the layer's instances against `view`, unless its bytes are of
+    // it. They are there to read after glJoinInstanceTestsOPENRAC.
+    void test_by_backend(Layer layer, const renderer::GpuCullView& view);
     Pvs m_pvs;
 
     // The view inputs whose GPU batches can be reused within one recording.

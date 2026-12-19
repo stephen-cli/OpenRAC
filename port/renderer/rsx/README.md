@@ -112,9 +112,14 @@ the address register (`c[A0.x + 32]`). The RSX has 468 constants: 145
 joints, where Ratchet has 111, the most of the three levels looked at; a
 moby with more is left out and the log says so. How many joints a draw
 needs, and how many light slots a tie's or shrub's, comes from a number
-kept for each vertex in main memory: one pass over the buffer in RSX
-memory at its first such draw, again when the buffer is written, and the
-draw's indices read from a copy in main memory. A read of RSX memory
+kept for each vertex in main memory: one pass over the buffer, again
+when the buffer is written, and the draw's indices read in main memory.
+A level's renderer hands both over as it fills the buffers
+(`glReadVertexArrayOPENRAC`, `gl.h`): the pass reads the vertices where
+the renderer still has them, and the indices are read in the renderer's
+own array, lent until the buffer is written again. A buffer nobody
+handed over is read out of RSX memory at its first such draw, its
+indices into a copy. A read of RSX memory
 costs the processor some 80 ns a word, and a draw's own vertices read
 there were half a millisecond a material at its first draw, again for
 the terrain whenever its visible indices were made anew. The two
@@ -191,7 +196,11 @@ console not yet.
 What the RSX draws into is a tiled region of its memory: rows of one of
 the RSX's own pitches (`gcmGetTiledPitchSize`), from a multiple of 64 KB
 and 64 KB whole, bound with `gcmSetTileInfo` and `gcmBindTile` (no
-compression). The screen's buffers are laid out so, and so is a
+compression). A region holds its surface's rows rounded up to 64: the
+RSX reaches past the last row of a surface whose height is no multiple
+of that. Three screen buffers of 1080 rows exactly, placed against each
+other, showed stray blocks at the bottom right of one and the top left
+of the next, over the bars beside the picture too. The screen's buffers are laid out so, and so is a
 renderbuffer and a texture given no texels, which is a framebuffer's;
 a surface's region is bound when the surface is set, and the RSX's 15
 regions go to the surfaces last drawn into. The bytes are where they
@@ -205,6 +214,22 @@ in a region; a plain one 0.94 and 0.60. With the layer's long fragment
 programs the program is the limit either way (2.27 and 2.25), which is
 why the regions alone change little in the game. The game's pictures on
 the console are the same byte for byte with and without them.
+
+## The RSX's vertex cache
+
+The RSX keeps the vertices it has read by where they are. The layer
+tells it to forget them (`rsxInvalidateVertexCache`, `tell_vertices`)
+before the first draw after vertices were written into its memory: a
+buffer written again where it was, or a block given back and taken
+again, has other vertices at an address the RSX has read before, and
+it drew with the old ones. The picture's copy to the screen came out
+askew for a frame so, one of its two triangles the copy's before it
+(a copy's six vertices are a block of their own each time, and the
+layer's allocator gives a block back out at once). The command is
+written between draws only: a draw whose commands are being laid out
+(an instance's colours written on the way) marks the vertices as
+written and the next draw tells the RSX. Written among a draw's own
+words, it froze a level's first picture.
 
 ## Fragment programs by their parts
 

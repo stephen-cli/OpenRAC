@@ -479,7 +479,6 @@ bool LevelScene::upload(
     // draws in a frame, and in material order a material's fragments are one run of indices,
     // one draw (draw_layer joins them). Depth decides what is in front in that pass, so the order
     // does not change the picture; the blended passes keep the stored order.
-    std::vector<std::uint32_t> indices = level.indices;
     m_opaque.assign(m_models.size(), 0);
     std::vector<bool> fixed(m_models.size(), false);
     for (const Layer layer : {Layer::Terrain, Layer::Ties, Layer::Shrubs}) {
@@ -488,6 +487,21 @@ bool LevelScene::upload(
                 fixed[instance.model] = true;
             }
         }
+    }
+    // With the room the copies below can come to, taken once: left to grow, the vector held its
+    // old block and one twice as large together, megabytes each, in the middle of a level's load.
+    std::vector<std::uint32_t> indices;
+    {
+        std::size_t most = level.indices.size();
+        for (std::uint32_t m = 0; m < m_models.size(); ++m) {
+            const bool sorted = fixed[m] && m_models[m].primitives.size() >= 2;
+            for (const Primitive& p : m_models[m].primitives) {
+                most += sorted ? p.index_count : 0;
+                most += p.glow_vertices ? p.index_count * (sorted ? 2u : 1u) : 0;
+            }
+        }
+        indices.reserve(most);
+        indices.assign(level.indices.begin(), level.indices.end());
     }
     for (std::uint32_t m = 0; m < m_opaque.size(); ++m) {
         m_opaque[m] = m;
@@ -544,7 +558,6 @@ bool LevelScene::upload(
         }
     }
 
-    m_cpu_indices = indices;
     m_pvs_models.resize(m_models.size());
     // A material's opaque flag alone does not guarantee coverage: vertex alpha
     // may still cut holes. Sorted copies use the same vertices and their new indices.
@@ -607,6 +620,7 @@ bool LevelScene::upload(
         }
     }
 
+    upload_step("draw order and shadow ranges");
     glGenBuffers(1, &m_vertices);
     glBindBuffer(GL_ARRAY_BUFFER, m_vertices);
     glBufferData(
@@ -615,20 +629,37 @@ bool LevelScene::upload(
         level.vertices.data(),
         GL_STATIC_DRAW
     );
-    // The same positions again, tightly packed (vertex-position-stream).
-    std::vector<float> positions;
-    positions.reserve(level.vertices.size() * 3);
-    for (const Vertex& vertex : level.vertices) {
-        positions.insert(positions.end(), std::begin(vertex.position), std::end(vertex.position));
-    }
+    // The same positions again, tightly packed (vertex-position-stream), filled a piece at a
+    // time: a level's positions in one block are megabytes held beside its vertices.
     glGenBuffers(1, &m_positions);
     glBindBuffer(GL_ARRAY_BUFFER, m_positions);
     glBufferData(
         GL_ARRAY_BUFFER,
-        static_cast<GLsizeiptr>(positions.size() * sizeof(float)),
-        positions.data(),
+        static_cast<GLsizeiptr>(level.vertices.size() * 3 * sizeof(float)),
+        nullptr,
         GL_STATIC_DRAW
     );
+    {
+        constexpr std::size_t kPiece = 16384;
+        std::vector<float> positions;
+        positions.reserve(std::min(kPiece, level.vertices.size()) * 3);
+        for (std::size_t first = 0; first < level.vertices.size(); first += kPiece) {
+            const std::size_t end = std::min(first + kPiece, level.vertices.size());
+            positions.clear();
+            for (std::size_t v = first; v < end; ++v) {
+                const Vertex& vertex = level.vertices[v];
+                positions.insert(
+                    positions.end(), std::begin(vertex.position), std::end(vertex.position)
+                );
+            }
+            glBufferSubData(
+                GL_ARRAY_BUFFER,
+                static_cast<GLintptr>(first * 3 * sizeof(float)),
+                static_cast<GLsizeiptr>(positions.size() * sizeof(float)),
+                positions.data()
+            );
+        }
+    }
     m_position_stream =
         renderer::render_opt::enabled(renderer::render_opt::Opt::VertexPositionStream);
     // Buffers have no type of their own: the indices are filled through the
@@ -641,6 +672,8 @@ bool LevelScene::upload(
         indices.data(),
         GL_STATIC_DRAW
     );
+    m_cpu_indices = std::move(indices);
+    upload_step("vertex and index buffers");
 
     m_tie_relight_classes = level.tie_relight_classes;
     m_tie_relight = level.tie_relight;
@@ -675,6 +708,26 @@ bool LevelScene::upload(
     for (std::size_t layer = 0; layer < kLayerCount; ++layer) {
         build_groups(static_cast<Layer>(layer), level.instances[layer], false);
     }
+    // A backend that reads the vertices its draws name (gl.h) reads them here, where they are
+    // still in the program's memory, and the indices in m_cpu_indices, which stay as they are
+    // until release() has deleted their buffer. Every group's vertex array is of the same
+    // buffers.
+    if (glReadVertexArrayOPENRAC != nullptr) {
+        for (const auto& groups : m_groups) {
+            if (groups.empty()) {
+                continue;
+            }
+            glBindVertexArray(groups.front().vao);
+            glReadVertexArrayOPENRAC(
+                level.vertices.data(),
+                static_cast<GLsizeiptr>(level.vertices.size() * sizeof(Vertex)),
+                m_cpu_indices.data(),
+                static_cast<GLsizeiptr>(m_cpu_indices.size() * sizeof(std::uint32_t))
+            );
+            break;
+        }
+    }
+    upload_step("instance groups");
     m_moby_layout.valid = false;
     ++m_static_generation;
     glBindVertexArray(0);
@@ -683,6 +736,7 @@ bool LevelScene::upload(
     if (m_lighting) {
         m_lighting->load(level);
     }
+    upload_step("lighting");
 
     // The materials' textures made now, while the level loads, so that its first frames make
     // none (texture-prepare, docs/port/RENDER_PERF.md); off, each is made at its first draw.
@@ -700,7 +754,7 @@ bool LevelScene::upload(
         );
     }
 
-    upload_step("vertex buffers, draws and the rest");
+    upload_step("the materials' textures");
     return true;
 }
 
@@ -1048,6 +1102,9 @@ void LevelScene::draw_layer(
                                           : m_pvs.select(cull_camera.position);
     }
     const bool gpu = gpu_driven();
+    // Inspection and the profiling reference show the renderer's own tests.
+    const bool by_backend = backend_culls(layer) && !inspection && !camera_culling_off;
+    BackendTest& backend_test = m_backend_tests[static_cast<std::size_t>(layer)];
     const bool cache_visibility =
         gpu && (state.depth_prepass || state.reuse_prepass_depth)
         && renderer::render_opt::enabled(renderer::render_opt::Opt::CameraVisibilityReuse);
@@ -1078,6 +1135,14 @@ void LevelScene::draw_layer(
     gpu_view.pvs = pvs_mask;
     gpu_view.use_pvs = use_pvs;
     std::uint64_t pvs_rejected = 0, pvs_primitives_rejected = 0;
+    // Both layers' tests are asked for at the first: the backend makes the second while the
+    // first is drawn.
+    if (!reuse_camera && by_backend) {
+        test_by_backend(Layer::Ties, gpu_view);
+        test_by_backend(Layer::Shrubs, gpu_view);
+        glJoinInstanceTestsOPENRAC();
+    }
+    const bool tested = by_backend && backend_test.usable && backend_test.tested;
     if (!reuse_camera) {
         for (std::size_t i = 0; i < groups.size(); ++i) {
             visible[i] = !groups[i].bounded
@@ -1100,6 +1165,18 @@ void LevelScene::draw_layer(
                 camera_counts.candidates += group.count;
                 camera_counts.submitted +=
                     group.count;  // candidate upper bound; GPU counts are asynchronous
+                group.camera_valid = group.pvs_valid = false;
+                continue;
+            }
+            // The backend's test: the whole group is drawn with its bytes, the unseen left out.
+            if (tested) {
+                const std::uint8_t* const seen = backend_test.seen + backend_test.first[i];
+                group.pvs_count = group.count;
+                group.camera_count =
+                    visible[i] ? static_cast<int>(std::count(seen, seen + group.count, 1)) : 0;
+                camera_counts.candidates += group.count;
+                camera_counts.submitted += group.camera_count;
+                camera_counts.rejected += group.count - group.camera_count;
                 group.camera_valid = group.pvs_valid = false;
                 continue;
             }
@@ -1567,6 +1644,44 @@ void LevelScene::draw_layer(
                     continue;
                 }
             }
+            // The backend's record of the group's draws in this pass, where it keeps them and
+            // the pass is the plain one: its draws again, with the bytes of its test. A group
+            // without one that holds is drawn below into its record, with every uniform of a
+            // material set whatever the group before left set.
+            std::uint32_t record = 0;
+            if (tested && culled && glReplayDrawsOPENRAC != nullptr && !state.depth_prepass
+                && !state.reuse_prepass_depth && !colour_batch
+                && 3 * groups.size() <= kDrawRecordsALayer) {
+                // What a material's texture and colour are chosen by, besides the group's model:
+                // the filter and the registered lighting's way with materials.
+                int chosen_by = static_cast<int>(input.texture_filter);
+                if (m_lighting) {
+                    chosen_by = chosen_by * 8 + (m_lighting->enhanced_materials_enabled() ? 4 : 0)
+                                + (m_lighting->coverage_view() ? 2 : 0)
+                                + (m_lighting->active() ? 1 : 0);
+                    chosen_by = chosen_by * 64 + m_lighting->mode();
+                }
+                if (m_draw_records_chosen_by != chosen_by) {
+                    for (std::size_t each = 0; each < kLayerCount; ++each) {
+                        drop_draw_records(static_cast<Layer>(each));
+                    }
+                    m_draw_records_chosen_by = chosen_by;
+                }
+                record = first_draw_record(layer)
+                         + static_cast<std::uint32_t>(static_cast<std::size_t>(pass) * groups.size() + gi);
+                glBindVertexArray(g.vao);
+                if (glReplayDrawsOPENRAC(
+                        record, backend_test.seen + backend_test.first[gi], g.count
+                    )) {
+                    continue;
+                }
+                set_material = -1;
+                set_texture = 0;
+                set_wrap = -1;
+                set_cutout = -1;
+                colour_set = false;
+                glRecordDrawsOPENRAC(record);
+            }
             const bool group_rigid = rigid_prepass && !g.floats_on_water;
             if (rigid_prepass) {
                 const auto* depth_program = group_rigid ? &rigid : depth_reference;
@@ -1614,7 +1729,12 @@ void LevelScene::draw_layer(
                 program->uniform("gameplay_rim_enabled"),
                 mobys && g.gameplay_essential && m_gameplay_rim[0] > 0 ? 1 : 0
             );
-            glBindVertexArray(instances == g.count ? g.vao : culled ? g.camera_vao : g.pvs_vao);
+            // With the backend's test, all of the group's instances and their bytes.
+            const bool handed = tested && culled;
+            const int submitted = handed ? g.count : instances;
+            glBindVertexArray(
+                submitted == g.count ? g.vao : culled ? g.camera_vao : g.pvs_vao
+            );
             auto batch = g.gpu_camera;
             if (batch && !culled) {
                 if (!g.gpu_pvs) {
@@ -1623,6 +1743,9 @@ void LevelScene::draw_layer(
                     g.gpu_pvs = gpu_batch(g, broad);
                 }
                 batch = g.gpu_pvs;
+            }
+            if (handed) {
+                glCullInstancesOPENRAC(backend_test.seen + backend_test.first[gi]);
             }
             // Primitives that follow one another in the index buffer with one material are one
             // draw: the same triangles in the same order, in one call instead of several.
@@ -1712,7 +1835,7 @@ void LevelScene::draw_layer(
                         premultiplied = glass;
                     }
                 }
-                submit_instances(batch, run_first, run_count, instances);
+                submit_instances(batch, run_first, run_count, submitted);
                 rigid_prepass_draws += group_rigid ? 1u : 0u;
                 ++state.stats.draw_calls;
                 state.stats.triangles += static_cast<std::uint64_t>(run_count / 3)
@@ -1726,7 +1849,7 @@ void LevelScene::draw_layer(
                     glDepthMask(GL_TRUE);
                     for (int layer_index = 1; layer_index <= layers; ++layer_index) {
                         m_lighting->bind_surface_layer(*program, layer_index);
-                        submit_instances(batch, run_first, run_count, instances);
+                        submit_instances(batch, run_first, run_count, submitted);
                         ++state.stats.draw_calls;
                         state.stats.triangles += static_cast<std::uint64_t>(run_count / 3)
                                                  * static_cast<std::uint64_t>(instances);
@@ -1849,6 +1972,12 @@ void LevelScene::draw_layer(
                 run_material = p.material;
             }
             flush();
+            if (handed) {
+                glCullInstancesOPENRAC(nullptr);
+            }
+            if (record != 0) {
+                glRecordDrawsOPENRAC(0);
+            }
             if (compact_indices) {
                 glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_indices);
             }

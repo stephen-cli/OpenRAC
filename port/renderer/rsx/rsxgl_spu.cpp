@@ -143,18 +143,24 @@ u32 done() {
 }
 
 bool wait() {
+    return wait_for(g_queue.queued);
+}
+
+bool wait_for(u32 jobs) {
     Worker& w = g_worker;
     if (!w.answering) {
         return false;
     }
-    const u32 queued = g_queue.queued;
-    if (g_done[0] == queued) {
+    const auto behind = [jobs] {
+        return static_cast<std::int32_t>(g_done[0] - jobs) < 0;
+    };
+    if (!behind()) {
         return true;
     }
     const u64 give_up = __builtin_ppc_get_timebase() + 2 * w.ticks_a_second;
     // The wait leaves the core to the game's thread: this thread at the low priority of the two.
     __asm__ volatile("or 1,1,1");
-    while (g_done[0] != queued) {
+    while (behind()) {
         if (__builtin_ppc_get_timebase() > give_up) {
             __asm__ volatile("or 2,2,2");
             log::warn("rsxgl: the SPU did not answer; the layer writes its commands itself");

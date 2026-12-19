@@ -5,7 +5,8 @@
  * the layer's command buffer. An instance of a tie or a shrub is the binding of its colours,
  * nine vertex constants (the sums of rsxgl_draw.cpp's mesh_instance_constants, in its order) and
  * the draw's own words; the layer's thread on the PPU shares its core and its cache with the
- * game's, and this processor has nothing else to do.
+ * game's, and this processor has nothing else to do. It makes the tests of which instances a view
+ * sees as well (SpuTest).
  *
  * It cuts a product and a sum short where the PPU's vector unit rounds to the nearest: its
  * constants differ from the PPU's in their last bits. (The same sums in doubles, rounded as the
@@ -21,7 +22,7 @@
 
 #include "instances.h"
 
-enum { kTag = 1, kRoom = 16384, kMostAPiece = 32 };
+enum { kTag = 1, kRoom = 16384, kMostAPiece = 32, kTestedAPiece = 480 };
 
 static void wait_dma(void) {
     mfc_write_tag_mask(1u << kTag);
@@ -46,6 +47,9 @@ static vec_uint4 out_room[kRoom / 16] __attribute__((aligned(128)));
 static struct SpuStream buckets[kMostAPiece][kSpuStreamsABucket] __attribute__((aligned(128)));
 static vec_uint4 draw_room[kSpuMostDrawLines] __attribute__((aligned(128)));
 static mfc_list_element_t bucket_list[kMostAPiece] __attribute__((aligned(8)));
+static struct SpuTest tested __attribute__((aligned(128)));
+static unsigned char seen_room[kTestedAPiece] __attribute__((aligned(128)));
+static unsigned char seen_bytes[kSpuMostSeen + 32] __attribute__((aligned(16)));
 
 /* Four floats from anywhere. */
 static inline vec_float4 load(const unsigned char* from) {
@@ -87,6 +91,8 @@ static uint32_t instances(void) {
     uint32_t base = job.model < job.tint ? job.model : job.tint;
     uint32_t a_piece = (kRoom / 16) / lines;
     uint32_t missed = 0;
+    uint32_t written = 0;
+    const unsigned char* seen_from = seen_bytes;
     uint32_t first;
     if (job.lights != 0 && job.lights < base) {
         base = job.lights;
@@ -100,13 +106,28 @@ static uint32_t instances(void) {
     if (job.draw_at != 0) {
         get(draw_room, job.draw_at, job.draw_lines * 16);
     }
+    if (job.seen != 0) {
+        get(seen_bytes, job.seen & ~15u, ((job.seen & 15) + job.count + 15) & ~15u);
+        seen_from = seen_bytes + (job.seen & 15);
+    }
     for (first = 0; first < job.count; first += a_piece) {
         const uint32_t n = job.count - first < a_piece ? job.count - first : a_piece;
         const uint32_t from = base + first * job.stride;
         const uint32_t lowest = from & ~127u;
         const unsigned char* values = values_room + (from - lowest);
         vec_uint4* out = out_room;
+        const unsigned char* seen = seen_from + first;
         uint32_t i;
+        if (job.seen != 0) {
+            /* A piece with no instance seen reads nothing. */
+            uint32_t any = 0;
+            for (i = 0; i < n; ++i) {
+                any |= seen[i];
+            }
+            if (any == 0) {
+                continue;
+            }
+        }
         get(values_room, lowest, (from + n * job.stride - lowest + 127) & ~127u);
         if (job.lights != 0) {
             /* The buckets of the piece's instances, read together. */
@@ -135,7 +156,11 @@ static uint32_t instances(void) {
             vec_float4 sums[5];
             uint32_t at = 0;
             int lit = 0;
+            uint32_t miss = 0;
             uint32_t r, q;
+            if (job.seen != 0 && seen[i] == 0) {
+                continue;
+            }
             for (r = 0; r < 5; ++r) {
                 vec_float4 s = spu_add(zero, spu_mul(weights[r * 4], row0));
                 s = spu_add(s, spu_mul(weights[r * 4 + 1], row1));
@@ -145,7 +170,6 @@ static uint32_t instances(void) {
             if (job.lights != 0) {
                 const float texel = *(const float*)(of + (job.lights - base));
                 if (texel >= 0.0f) {
-                    uint32_t miss = 0;
                     at = colours_at(buckets[i], (uint32_t)(texel + 0.5f), &miss);
                     lit = !miss;
                     missed |= miss;
@@ -153,6 +177,10 @@ static uint32_t instances(void) {
             }
             /* An instance without colours binds nothing: four words of nothing. */
             out[0] = lit ? spu_insert(at, bind, job.bind_offset) : spu_splats(0u);
+            if (miss != 0 && job.seen != 0) {
+                /* Which instance this is, for the layer to bind its colours. */
+                out[0] = spu_insert(first + i, spu_insert((uint32_t)kSpuMissedNote, out[0], 0), 1);
+            }
             out[1] = first_block;
             out[2] = (vec_uint4)sums[0];
             out[3] = (vec_uint4)sums[1];
@@ -169,9 +197,32 @@ static uint32_t instances(void) {
             }
             out += lines;
         }
-        put(out_room, job.out + first * lines * 16, (uint32_t)((char*)out - (char*)out_room));
+        put(out_room, job.out + written * lines * 16, (uint32_t)((char*)out - (char*)out_room));
+        written += (uint32_t)(out - out_room) / lines;
     }
     return missed;
+}
+
+/* The job's test: a byte for each instance, in pieces. */
+static void test(void) {
+    uint32_t first;
+    get(&tested, job.test, sizeof tested);
+    for (first = 0; first < tested.count; first += kTestedAPiece) {
+        const uint32_t n =
+            tested.count - first < kTestedAPiece ? tested.count - first : kTestedAPiece;
+        const uint32_t from = tested.bounds + first * sizeof(struct SpuCullBounds);
+        const uint32_t lowest = from & ~127u;
+        const struct SpuCullBounds* bounds =
+            (const struct SpuCullBounds*)(values_room + (from - lowest));
+        uint32_t i;
+        get(values_room,
+            lowest,
+            (from + n * sizeof(struct SpuCullBounds) - lowest + 127) & ~127u);
+        for (i = 0; i < n; ++i) {
+            seen_room[i] = (unsigned char)!spu_left_out(&tested, &bounds[i]);
+        }
+        put(seen_room, tested.seen + first, (n + 15) & ~15u);
+    }
 }
 
 int main(uint64_t queue_at, uint64_t arg1, uint64_t arg2, uint64_t arg3) {
@@ -189,8 +240,11 @@ int main(uint64_t queue_at, uint64_t arg1, uint64_t arg2, uint64_t arg3) {
             get(&job, at, sizeof job);
             /* A job with a stream missed says so in its last line, then the count is written:
              * the layer reads a job's line once the count has passed it. */
-            if (job.count != 0 && job.draw_lines <= kSpuMostDrawLines && job.bind_offset < 4
-                && job.stride != 0 && instances() != 0) {
+            if (job.test != 0) {
+                test();
+            } else if (job.count != 0 && job.draw_lines <= kSpuMostDrawLines
+                       && job.bind_offset < 4 && job.stride != 0
+                       && (job.seen == 0 || job.count <= kSpuMostSeen) && instances() != 0) {
                 job.missed = 1;
                 put(&job.missed, at + sizeof job - 16, 16);
             }

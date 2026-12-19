@@ -14,8 +14,11 @@
 #include <cstring>
 #include <iterator>
 #include <map>
+#include <memory>
+#include <vector>
 
 #include "common/log.h"
+#include "renderer/gl/gpu_draw.h"
 #include "renderer/rsx/rsxgl_internal.h"
 #include "renderer/rsx/rsxgl_spu.h"
 #include "rsx_programs.h"
@@ -943,9 +946,12 @@ void pass_constants(const Program& program, float c[kMeshPassConstants][4]) {
     c[4][3] = 1.0f;
 }
 
-// A buffer's bytes in the program's memory, read from the RSX's at the first call and written
-// with it from then on (buffer_data).
+// A buffer's bytes in the program's memory: where its filler lent them, else read from the RSX's
+// at the first call and written with it from then on (buffer_data).
 const unsigned char* kept_bytes(Buffer& buffer) {
+    if (buffer.lent != nullptr) {
+        return buffer.lent;
+    }
     if (buffer.kept.size() != buffer.size) {
         buffer.kept.resize(buffer.size);
         read_memory(buffer.kept.data(), buffer.memory.address, buffer.size);
@@ -1331,6 +1337,9 @@ struct SlotsDrawn {
 
 std::map<std::array<u32, 4>, SlotsDrawn> g_slots_drawn;
 
+// Counts what ends every kept draw (replay_draws): they name entries of g_slots_drawn.
+u32 g_kept_epoch = 1;
+
 // The draws of a picture are the last picture's, and the map is thousands of them deep: a walk
 // down it is memory the processor has to wait for at every step (2 us a draw on a console). The
 // last answers are kept by their keys' sum, one step away.
@@ -1344,6 +1353,41 @@ std::array<SlotsFound, 2048> g_slots_found;
 SlotsFound& slots_found(const std::array<u32, 4>& key) {
     const u32 sum = key[0] * 0x9E3779B1u ^ key[1] * 0x85EBCA77u ^ key[2] * 0xC2B2AE3Du ^ key[3];
     return g_slots_found[(sum ^ sum >> 15) % g_slots_found.size()];
+}
+
+// A pass over a buffer's vertices reads them in `source`, the bytes the buffer was filled with,
+// where the caller has them (read_vertex_array); else in the RSX's memory, a word at a time.
+void read_vertex(void* to, const Buffer& buffer, const unsigned char* source, u32 at, u32 bytes) {
+    if (source != nullptr) {
+        std::memcpy(to, source + at, bytes);
+    } else {
+        read_memory(to, static_cast<const unsigned char*>(buffer.memory.address) + at, bytes);
+    }
+}
+
+// One past the light slot each of the buffer's vertices names, for the attribute `slot`: read in
+// one pass, and kept while the buffer is as it was.
+const Buffer::OfVertices& slots_named(
+    Buffer& buffer, const Attribute& slot, const unsigned char* source
+) {
+    const u32 stride = slot.stride > 0 ? static_cast<u32>(slot.stride) : 4;
+    Buffer::OfVertices& named = buffer.slots;
+    if (of_vertices_read(named, buffer.written, slot.pointer, stride)) {
+        return named;
+    }
+    const u32 size = buffer.size;
+    const u32 vertices = size >= slot.pointer + 4 ? (size - slot.pointer - 4) / stride + 1 : 0;
+    named.of.resize(vertices);
+    u32 at = slot.pointer;
+    for (u32 vertex = 0; vertex < vertices; ++vertex, at += stride) {
+        float value = -1.0f;
+        read_vertex(&value, buffer, source, at, sizeof value);
+        named.of[vertex] =
+            value < 0.0f ? 0
+                         : static_cast<unsigned char>(std::min(255u, static_cast<u32>(value) + 1));
+    }
+    named = {std::move(named.of), buffer.written, slot.pointer, stride, true};
+    return named;
 }
 
 const SlotsDrawn* slots_drawn(u32 first, u32 count, u32 width) {
@@ -1371,6 +1415,7 @@ const SlotsDrawn* slots_drawn(u32 first, u32 count, u32 width) {
     if (g_slots_drawn.size() > 16384) {
         join_instances();       // a queued draw has its entry
         g_slots_drawn.clear();  // draws of buffers long gone
+        ++g_kept_epoch;
         g_slots_found.fill({});
     }
     SlotsDrawn& kept = g_slots_drawn[key];
@@ -1378,24 +1423,7 @@ const SlotsDrawn* slots_drawn(u32 first, u32 count, u32 width) {
     if (kept.read && kept.written == written) {
         return &kept;
     }
-    const u32 stride = slot.stride > 0 ? static_cast<u32>(slot.stride) : 4;
-    Buffer::OfVertices& named = slot_buffer->second.slots;
-    if (!of_vertices_read(named, slot_buffer->second.written, slot.pointer, stride)) {
-        const u32 size = slot_buffer->second.size;
-        const u32 vertices = size >= slot.pointer + 4 ? (size - slot.pointer - 4) / stride + 1 : 0;
-        const auto* bytes =
-            static_cast<const unsigned char*>(slot_buffer->second.memory.address) + slot.pointer;
-        named.of.resize(vertices);
-        for (u32 vertex = 0; vertex < vertices; ++vertex, bytes += stride) {
-            float value = -1.0f;
-            read_memory(&value, bytes, sizeof value);
-            named.of[vertex] =
-                value < 0.0f
-                    ? 0
-                    : static_cast<unsigned char>(std::min(255u, static_cast<u32>(value) + 1));
-        }
-        named = {std::move(named.of), slot_buffer->second.written, slot.pointer, stride, true};
-    }
+    const Buffer::OfVertices& named = slots_named(slot_buffer->second, slot, nullptr);
     kept.read = true;
     kept.written = written;
     kept.buffer = slot.buffer;
@@ -1641,6 +1669,8 @@ bool light_stream(const Image& texture, u32 first, const SlotsDrawn& drawn, u32&
             colours[i] = argb << 8 | argb >> 24;
         }
         write_memory(stream.memory.address, colours.data(), colours.size() * 4);
+        // Told at the next draw: this one's commands are being written.
+        g.vertices_written = true;
         stream.stale = false;
     }
     // The RSX reads a vertex's colour at its index from the offset: the stream's first is not
@@ -1694,6 +1724,57 @@ struct JointsDrawn {
 
 std::map<std::array<u32, 4>, JointsDrawn> g_joints_drawn;
 
+// One past the highest joint each vertex gives a weight, for the attributes `joints` (in
+// `joint_buffer`) and `weights`: read in one pass, and kept with the joints' buffer while both
+// are as they were. The sources are read_vertex's.
+const Buffer::OfVertices& joints_weighed(
+    Buffer& joint_buffer,
+    const Buffer& weight_buffer,
+    const Attribute& joints,
+    const Attribute& weights,
+    const unsigned char* joint_source,
+    const unsigned char* weight_source
+) {
+    const u32 joint_stride = joints.stride > 0 ? static_cast<u32>(joints.stride) : 4;
+    const u32 weight_stride = weights.stride > 0 ? static_cast<u32>(weights.stride) : 16;
+    // One pass serves while both buffers are as they were: the weights' side of it is in the
+    // count of writes, their place in the pointer.
+    Buffer::OfVertices& weighed = joint_buffer.joints;
+    const u32 both_written = joint_buffer.written + weight_buffer.written;
+    const u32 places = joints.pointer ^ weights.pointer << 8 ^ weights.buffer << 20;
+    const u32 strides = joint_stride ^ weight_stride << 16;
+    if (of_vertices_read(weighed, both_written, places, strides)) {
+        return weighed;
+    }
+    const u32 joint_size = joint_buffer.size;
+    const u32 weight_size = weight_buffer.size;
+    const u32 vertices = std::min(
+        joint_size >= joints.pointer + 4 ? (joint_size - joints.pointer - 4) / joint_stride + 1 : 0,
+        weight_size >= weights.pointer + 16
+            ? (weight_size - weights.pointer - 16) / weight_stride + 1
+            : 0
+    );
+    weighed.of.resize(vertices);
+    u32 joint_at = joints.pointer;
+    u32 weight_at = weights.pointer;
+    for (u32 vertex = 0; vertex < vertices;
+         ++vertex, joint_at += joint_stride, weight_at += weight_stride) {
+        float weight[4];
+        read_vertex(weight, weight_buffer, weight_source, weight_at, sizeof weight);
+        unsigned char joint[4];
+        read_vertex(joint, joint_buffer, joint_source, joint_at, sizeof joint);
+        u32 highest = 0;
+        for (u32 k = 0; k < 4; ++k) {
+            if (weight[k] > 0.0f) {
+                highest = std::max(highest, joint[k] + 1u);
+            }
+        }
+        weighed.of[vertex] = static_cast<unsigned char>(std::min(highest, 255u));
+    }
+    weighed = {std::move(weighed.of), both_written, places, strides, true};
+    return weighed;
+}
+
 u32 joints_drawn(u32 first, u32 count, u32 width) {
     const auto array = g.vertex_arrays.find(g.vertex_array);
     if (array == g.vertex_arrays.end()) {
@@ -1721,46 +1802,9 @@ u32 joints_drawn(u32 first, u32 count, u32 width) {
     if (kept.written == written) {
         return kept.joints;
     }
-    const u32 joint_stride = joints.stride > 0 ? static_cast<u32>(joints.stride) : 4;
-    const u32 weight_stride = weights.stride > 0 ? static_cast<u32>(weights.stride) : 16;
-    // One pass serves while both buffers are as they were: the weights' side of it is in the
-    // count of writes, their place in the pointer.
-    Buffer::OfVertices& weighed = joint_buffer->second.joints;
-    const u32 both_written = joint_buffer->second.written + weight_buffer->second.written;
-    const u32 places = joints.pointer ^ weights.pointer << 8 ^ weights.buffer << 20;
-    const u32 strides = joint_stride ^ weight_stride << 16;
-    if (!of_vertices_read(weighed, both_written, places, strides)) {
-        const u32 joint_size = joint_buffer->second.size;
-        const u32 weight_size = weight_buffer->second.size;
-        const u32 vertices = std::min(
-            joint_size >= joints.pointer + 4 ? (joint_size - joints.pointer - 4) / joint_stride + 1
-                                             : 0,
-            weight_size >= weights.pointer + 16
-                ? (weight_size - weights.pointer - 16) / weight_stride + 1
-                : 0
-        );
-        const auto* joint_bytes =
-            static_cast<const unsigned char*>(joint_buffer->second.memory.address) + joints.pointer;
-        const auto* weight_bytes =
-            static_cast<const unsigned char*>(weight_buffer->second.memory.address)
-            + weights.pointer;
-        weighed.of.resize(vertices);
-        for (u32 vertex = 0; vertex < vertices;
-             ++vertex, joint_bytes += joint_stride, weight_bytes += weight_stride) {
-            float weight[4];
-            read_memory(weight, weight_bytes, sizeof weight);
-            unsigned char joint[4];
-            read_memory(joint, joint_bytes, sizeof joint);
-            u32 highest = 0;
-            for (u32 k = 0; k < 4; ++k) {
-                if (weight[k] > 0.0f) {
-                    highest = std::max(highest, joint[k] + 1u);
-                }
-            }
-            weighed.of[vertex] = static_cast<unsigned char>(std::min(highest, 255u));
-        }
-        weighed = {std::move(weighed.of), both_written, places, strides, true};
-    }
+    const Buffer::OfVertices& weighed = joints_weighed(
+        joint_buffer->second, weight_buffer->second, joints, weights, nullptr, nullptr
+    );
     const u32 highest =
         highest_drawn(weighed.of, first, count, width, width != 0 ? &elements->second : nullptr);
     kept.written = written;
@@ -1835,8 +1879,9 @@ u32 attributes_read(ProgramKind kind) {
 }
 
 // The bound vertex array's attributes that `kind` reads. False when one of them the RSX cannot
-// read.
-bool bind_vertex_array(ProgramKind kind) {
+// read. With `bound`, the attributes bound are said there and the others are left for the caller
+// to unbind.
+bool bind_vertex_array(ProgramKind kind, u32* bound = nullptr) {
     const auto found = g.vertex_arrays.find(g.vertex_array);
     if (found == g.vertex_arrays.end()) {
         return false;
@@ -1863,6 +1908,10 @@ bool bind_vertex_array(ProgramKind kind) {
         );
         buffer->second.drawn = g.frame;
         kept |= 1u << i;
+    }
+    if (bound != nullptr) {
+        *bound = kept;
+        return true;
     }
     unbind_attributes(kept);
     return true;
@@ -1959,10 +2008,239 @@ bool draws_nothing(const Program& program) {
            && program.uniforms[mesh::kCutout][0] == 0.0f;
 }
 
+// ---- Draws kept (glRecordDrawsOPENRAC, glReplayDrawsOPENRAC) ----
+//
+// A tie's or a shrub's draw is, before its instances, the same words every frame but for where
+// its texture is: its vertex array's attributes, its fragment program, the constants of its
+// material and pass.
+// Working them out again is most of what such a draw costs the processor (the renderer's uniforms
+// by name, then begin_draw). The renderer has the draws of a group of instances recorded once,
+// under a number, and replayed from then on: the words are copied, the texture loaded from
+// where it is now (a texture the game animates has new memory every frame), and the instances
+// written as ever. A record holds while what its words came from is as it was (kept_holds); the renderer
+// answers for the rest, that the group's draws and materials are the number's.
+
+// The words of commands written somewhere else than the command buffer, to keep.
+struct Capture {
+    alignas(16) u32 words[1024];
+    gcmContextData context{};
+    gcmContextData* real = nullptr;
+
+    void begin() {
+        context.begin = context.current = words;
+        context.end = words + std::size(words);
+        context.callback = nullptr;
+        real = g.context;
+        g.context = &context;
+    }
+
+    // How many words were written.
+    u32 end() {
+        g.context = real;
+        return static_cast<u32>(static_cast<u32*>(context.current) - words);
+    }
+};
+
+Capture g_capture;
+
+// Words into the command buffer, in one piece of it.
+void put_words(const u32* words, u32 count) {
+    if (count == 0) {
+        return;
+    }
+    const auto room = [] {
+        return static_cast<u32>(
+            static_cast<u32*>(g.context->end) - static_cast<u32*>(g.context->current)
+        );
+    };
+    // librsx goes to the command buffer's next piece for a command that does not fit.
+    if (room() < count) {
+        rsxSetNopCommand(g.context, count);
+    }
+    u32* const out = static_cast<u32*>(g.context->current);
+    std::memcpy(out, words, std::size_t{count} * 4);
+    g.context->current = out + count;
+}
+
+// The mesh program's uniforms a pass sets and begin_draw's words are of (mesh_constants,
+// pass_constants, mesh_parts): the others it reads are a material's, which the renderer answers
+// for, or an instance's.
+constexpr u32 kKeptPassSlots[] = {
+    mesh::kFogParams,
+    mesh::kFogColour,
+    mesh::kLighting,
+    mesh::kGlowPass,
+    mesh::kTranslucentPass,
+    mesh::kEffectPass,
+    mesh::kMetalPass,
+    mesh::kSkinning,
+};
+
+// A draw of a record: its words after the attributes (the fragment program, the constants), the
+// texture GL had on unit 0, and what its instances are drawn with.
+struct KeptDraw {
+    u32 words_at = 0;
+    u32 words = 0;
+    const Fragment* fragment = nullptr;
+    GLuint texture = 0;
+    bool textured = false;  // the texture was there: without one the draw samples the white texel
+    Sampler sampled;        // how it was sampled then (the renderer sets one sampler for many)
+    const SlotsDrawn* slots = nullptr;
+    GLenum mode = 0;
+    u32 indices_at = 0;
+    GLsizei count = 0;
+    u32 width = 0;
+    bool placed = false;  // draw_elements_instanced gave it its indices
+};
+
+struct Kept {
+    bool complete = false;
+    bool failed = false;
+    u32 epoch = 0;
+    GLuint program = 0;
+    GLuint vertex_array = 0;
+    std::array<GLfloat, 4> pass[std::size(kKeptPassSlots)] = {};
+    VertexArray array;
+
+    // A buffer the vertex array reads, as it was.
+    struct Read {
+        GLuint name = 0;
+        u32 offset = 0;
+        u32 size = 0;
+        u32 written = 0;
+    };
+
+    std::vector<Read> buffers;
+    bool bound_kept = false;
+    u32 bound = 0;           // the attributes its binds bind
+    std::vector<u32> binds;  // the vertex array's attributes
+    std::vector<u32> words;  // the draws' own
+    std::vector<KeptDraw> draws;
+};
+
+constexpr GLuint kMostKept = 1u << 16;
+std::vector<std::unique_ptr<Kept>> g_kept;
+
+Kept* g_recording = nullptr;
+KeptDraw* g_kept_draw = nullptr;  // the recorded draw begin_draw kept, until it has its indices
+
+bool same_attributes(const VertexArray& a, const VertexArray& b) {
+    if (a.elements != b.elements) {
+        return false;
+    }
+    for (u32 i = 0; i < kAttributes; ++i) {
+        const Attribute& x = a.attributes[i];
+        const Attribute& y = b.attributes[i];
+        if (x.enabled != y.enabled || x.size != y.size || x.type != y.type
+            || x.normalized != y.normalized || x.stride != y.stride || x.pointer != y.pointer
+            || x.buffer != y.buffer || x.divisor != y.divisor) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The buffers a vertex array reads: its enabled attributes' and its indices'.
+template <typename Each>
+void buffers_read(const VertexArray& array, Each&& each) {
+    GLuint seen[kAttributes + 1];
+    u32 count = 0;
+    const auto once = [&](GLuint name) {
+        if (name != 0 && std::find(seen, seen + count, name) == seen + count) {
+            seen[count++] = name;
+            each(name);
+        }
+    };
+    for (const Attribute& attribute : array.attributes) {
+        if (attribute.enabled) {
+            once(attribute.buffer);
+        }
+    }
+    once(array.elements);
+}
+
+// Whether a draw with `program` bound can be of a record: a tie's or a shrub's, of a pass that
+// is not the mobys' own.
+bool kept_kind(const Program& program) {
+    return program.kind == ProgramKind::Mesh && drawn_kind(program) == ProgramKind::Mesh
+           && moby_pass(program) == MobyPass::Solid;
+}
+
+// Opens `record` for the draws that follow, of the bound program and vertex array; 0 closes the
+// one open. A record closed with a draw it could not hold is no record.
+void record_draws(GLuint record) {
+    if (g_recording != nullptr) {
+        Kept& done = *g_recording;
+        const bool placed =
+            std::all_of(done.draws.begin(), done.draws.end(), [](const KeptDraw& d) {
+                return d.placed;
+            });
+        done.complete = !done.failed && placed;
+        g_recording = nullptr;
+    }
+    g_kept_draw = nullptr;
+    const auto program = g.programs.find(g.program);
+    const auto array = g.vertex_arrays.find(g.vertex_array);
+    if (record == 0 || record >= kMostKept || program == g.programs.end()
+        || array == g.vertex_arrays.end() || !kept_kind(program->second)) {
+        return;
+    }
+    if (record >= g_kept.size()) {
+        g_kept.resize(std::size_t{record} + 1);
+    }
+    g_kept[record] = std::make_unique<Kept>();
+    Kept& kept = *g_kept[record];
+    kept.epoch = g_kept_epoch;
+    kept.program = g.program;
+    kept.vertex_array = g.vertex_array;
+    kept.array = array->second;
+    for (std::size_t i = 0; i < std::size(kKeptPassSlots); ++i) {
+        kept.pass[i] = program->second.uniforms[kKeptPassSlots[i]];
+    }
+    buffers_read(kept.array, [&](GLuint name) {
+        const auto buffer = g.buffers.find(name);
+        if (buffer == g.buffers.end()) {
+            kept.failed = true;
+            return;
+        }
+        const Buffer& b = buffer->second;
+        kept.buffers.push_back({name, b.memory.offset, b.size, b.written});
+    });
+    g_recording = &kept;
+}
+
+void drop_draw_records(GLuint first, GLuint count) {
+    g_recording = nullptr;
+    g_kept_draw = nullptr;
+    for (GLuint record = first; record - first < count; ++record) {
+        if (record < g_kept.size()) {
+            g_kept[record].reset();
+        }
+    }
+}
+
+// The record open for a draw of `program`, which begin_draw is about to make; null when none is.
+// A draw the record cannot hold ends it as no record.
+Kept* recording(const Program& program) {
+    Kept* const kept = g_recording;
+    if (kept == nullptr) {
+        return nullptr;
+    }
+    // The draw before this one was kept and never had its indices.
+    if (g_kept_draw != nullptr || kept->failed || g.program != kept->program
+        || g.vertex_array != kept->vertex_array || !kept_kind(program)) {
+        kept->failed = true;
+        g_kept_draw = nullptr;
+        return nullptr;
+    }
+    return kept;
+}
+
 // What every draw does before its vertices: the surface, GL's state, the bound program as the
 // RSX's with its numbers, the textures. Null when the draw is left out.
 const Program* begin_draw(Target& target) {
     hand_over_written();
+    tell_vertices();
     const auto program = g.programs.find(g.program);
     if (program == g.programs.end() || program->second.kind == ProgramKind::None) {
         leave_out(LeftOut::NoProgram);
@@ -1976,7 +2254,28 @@ const Program* begin_draw(Target& target) {
         return nullptr;
     }
     const ProgramKind kind = drawn_kind(program->second);
-    if (!bind_vertex_array(kind)) {
+    Kept* const kept = recording(program->second);
+    // A record's first draw keeps the vertex array's attributes: its draws are all of one.
+    const bool keeps_binds = kept != nullptr && !kept->bound_kept;
+    u32 bound = 0;
+    if (keeps_binds) {
+        g_capture.begin();
+    }
+    const bool bindable = bind_vertex_array(kind, keeps_binds ? &bound : nullptr);
+    if (keeps_binds) {
+        const u32 words = g_capture.end();
+        if (bindable) {
+            kept->binds.assign(g_capture.words, g_capture.words + words);
+            kept->bound = bound;
+            kept->bound_kept = true;
+            put_words(g_capture.words, words);
+            unbind_attributes(bound);
+        }
+    }
+    if (!bindable) {
+        if (kept != nullptr) {
+            kept->failed = true;
+        }
         leave_out(LeftOut::NoVertices);
         return nullptr;
     }
@@ -2009,8 +2308,6 @@ const Program* begin_draw(Target& target) {
         case ProgramKind::Mesh:
         case ProgramKind::Moby: {
             const Loaded& loaded = kind == ProgramKind::Moby ? g_moby : g_mesh;
-            float constants[kMeshDrawConstants][4];
-            mesh_constants(program->second, constants);
             use_vertex(kind, loaded);
             // The joints' constants hold numbers from the first: an instance without joints
             // weighs whatever is there by nothing.
@@ -2025,6 +2322,14 @@ const Program* begin_draw(Target& target) {
                     &kNothing[0][0]
                 );
             }
+            // A record keeps the words from here on: the fragment program is among them
+            // whatever the RSX has now.
+            if (kept != nullptr) {
+                g_fragment_set = nullptr;
+                g_capture.begin();
+            }
+            float constants[kMeshDrawConstants][4];
+            mesh_constants(program->second, constants);
             rsxLoadVertexProgramParameterBlock(
                 g.context,
                 loaded.vertex->const_start + kMeshInstanceConstants,
@@ -2044,6 +2349,25 @@ const Program* begin_draw(Target& target) {
         }
         case ProgramKind::None:
             break;
+    }
+    if (kept != nullptr) {
+        const u32 words = g_capture.end();
+        KeptDraw draw;
+        draw.words_at = static_cast<u32>(kept->words.size());
+        draw.words = words;
+        draw.fragment = g_fragment_set;
+        draw.texture = g.texture[0];
+        const Image* const texture = image(draw.texture);
+        draw.textured = texture != nullptr;
+        const auto sampler = draw.textured ? g.samplers.find(g.sampler[0]) : g.samplers.end();
+        const Image& read = draw.textured ? *texture : g_white;
+        draw.sampled = sampler != g.samplers.end()
+                           ? sampler->second
+                           : Sampler{read.min_filter, read.mag_filter, read.wrap_s, read.wrap_t};
+        kept->words.insert(kept->words.end(), g_capture.words, g_capture.words + words);
+        kept->draws.push_back(draw);
+        g_kept_draw = &kept->draws.back();
+        put_words(g_capture.words, words);
     }
     load_bound_texture(0);
     return &program->second;
@@ -2096,12 +2420,7 @@ struct Instances {
             if (texture != g.images.end()) {
                 colours = &texture->second;
             }
-            if (colours != nullptr && slots != nullptr && g_light_streams.texture == colours
-                && g_light_streams.buffer == slots->buffer) {
-                const auto buffer = g.buffers.find(slots->buffer);
-                streams_kept = buffer != g.buffers.end()
-                               && g_light_streams.buffer_written == buffer->second.written;
-            }
+            follow_streams();
         }
         if (kind == ProgramKind::Moby) {
             palette = instance_values(mesh::kPalette, palette_stride);
@@ -2112,6 +2431,17 @@ struct Instances {
             if (texture != g.images.end() && !texture->second.floats.empty()) {
                 matrices = &texture->second;
             }
+        }
+    }
+
+    // Whether the light streams are of the draw's texture and vertices (`slots`).
+    void follow_streams() {
+        streams_kept = false;
+        if (colours != nullptr && slots != nullptr && g_light_streams.texture == colours
+            && g_light_streams.buffer == slots->buffer) {
+            const auto buffer = g.buffers.find(slots->buffer);
+            streams_kept = buffer != g.buffers.end()
+                           && g_light_streams.buffer_written == buffer->second.written;
         }
     }
 
@@ -2317,8 +2647,38 @@ InstanceWords& instance_words() {
     return fixed;
 }
 
-// The commands of `count` instances from `from`, written at `out`, `words` an instance:
-// `draw_words` are the draw's own, `draw_lines` lines of them at a multiple of 16.
+// ---- Instances left out (glTestInstancesOPENRAC, glCullInstancesOPENRAC) ----
+
+static_assert(sizeof(SpuCullBounds) == sizeof(renderer::GpuCullBounds));
+
+// The bytes of a test for the bound vertex array's instances, which the next draws leave the
+// unseen out by. Without them every instance is drawn.
+struct Culling {
+    const unsigned char* seen = nullptr;
+
+    bool leaves_out(GLsizei instance) const { return seen != nullptr && seen[instance] == 0; }
+};
+
+Culling g_culling;
+// The tests the SPU has a job for: it reads a job's test until the queue is done.
+constexpr u32 kMostTests = 16;
+alignas(128) SpuTest g_tests[kMostTests];
+u32 g_tests_held = 0;
+u32 g_tests_through = 0;  // the jobs ever queued, up to the last test
+
+// A test made here, where the SPU does not make it.
+void test_here(const SpuTest& test) {
+    const auto* const bounds =
+        reinterpret_cast<const SpuCullBounds*>(static_cast<std::uintptr_t>(test.bounds));
+    auto* const seen = reinterpret_cast<unsigned char*>(static_cast<std::uintptr_t>(test.seen));
+    for (u32 i = 0; i < test.count; ++i) {
+        seen[i] = spu_left_out(&test, &bounds[i]) == 0 ? 1 : 0;
+    }
+}
+
+// The commands of the instances from `from` on, of `count`, that `culling` does not leave out,
+// written one after the other at `out`, `words` an instance: `draw_words` are the draw's own,
+// `draw_lines` lines of them at a multiple of 16.
 void write_instances(
     const Instances& each,
     GLsizei from,
@@ -2326,11 +2686,15 @@ void write_instances(
     u32* out,
     u32 words,
     const u32* draw_words,
-    u32 draw_lines
+    u32 draw_lines,
+    const Culling& culling
 ) {
     const InstanceWords& fixed = instance_words();
-    for (GLsizei i = 0; i < count; ++i, out += words) {
+    for (GLsizei i = 0; i < count; ++i) {
         const GLsizei instance = from + i;
+        if (culling.leaves_out(instance)) {
+            continue;
+        }
         u32 colours_at = 0;
         const bool lit = each.colours_of(instance, colours_at);
         if (lit) {
@@ -2358,6 +2722,7 @@ void write_instances(
                 __builtin_vec_ld(0, draw_words + line * 4), 0, out + (kLinesBeforeDraw + line) * 4
             );
         }
+        out += words;
     }
 }
 
@@ -2372,9 +2737,11 @@ struct Queued {
     u32* out = nullptr;
     u32 words = 0;
     u32 job = 0;
+    Culling culling;
+    GLsizei kept = 0;  // how many of them are written: with a test's bytes, the ones seen
 };
 
-Queued g_queued[kSpuJobs - 1];
+Queued g_queued[kSpuJobs - 1 - kMostTests];
 u32 g_queued_count = 0;
 u32 g_queued_seen = 0;  // the first of them not yet seen done (hand_over_written)
 bool g_joining = false;
@@ -2387,7 +2754,8 @@ u32 address(const void* memory) {
     return static_cast<u32>(reinterpret_cast<std::uintptr_t>(memory));
 }
 
-// Queues the instances as a job for the SPU, which writes them at `out`. False for instances
+// Queues the instances as a job for the SPU, which writes them at `out`: `kept` of them, the
+// ones a test's bytes do not leave out. False for instances
 // the SPU's program cannot be given: without an SPU, all of them. The SPU's sums are not the
 // vector unit's to the last bit, and two draws of one instance that did not agree in them would
 // leave pixels open between their triangles: every draw that can be queued is, whatever its
@@ -2399,7 +2767,8 @@ bool queue_instances(
     u32* out,
     u32 words,
     const u32* draw_words,
-    u32 draw_lines
+    u32 draw_lines,
+    GLsizei kept
 ) {
     if (!spu::running() || g_joining || draw_lines > kSpuMostDrawLines || each.model == nullptr
         || each.tint == nullptr || each.model_stride == 0
@@ -2454,14 +2823,16 @@ bool queue_instances(
     job.lights = coloured ? lights + first * stride : 0;
     job.stride = stride;
     job.streams = address(spu::streams());
+    job.seen = g_culling.seen != nullptr ? address(g_culling.seen + first) : 0;
+    job.test = 0;
     job.as_of = g_streams_as_of;
     job.range[0] = coloured ? each.slots->range[0] : 0;
     job.range[1] = coloured ? each.slots->range[1] : 0;
     job.opaque = kOpaque;
     job.missed = 0;
-    g_queued[g_queued_count++] = {each, from, count, out, words, spu::queued()};
+    g_queued[g_queued_count++] = {each, from, count, out, words, spu::queued(), g_culling, kept};
     spu::queue();
-    g.draws_by_spu += static_cast<u32>(count);
+    g.draws_by_spu += static_cast<u32>(kept);
     return true;
 }
 
@@ -2472,10 +2843,22 @@ void bind_missed(const Queued& queued) {
         return;
     }
     const InstanceWords& fixed = instance_words();
+    // A job with a test's bytes wrote the instances seen, and which each is where it missed.
+    const bool some = queued.culling.seen != nullptr;
     u32* out = queued.out;
-    for (GLsizei i = 0; i < queued.count; ++i, out += queued.words) {
+    for (GLsizei i = 0; i < queued.kept; ++i, out += queued.words) {
+        GLsizei instance = queued.from + i;
+        if (some) {
+            if (out[0] != kSpuMissedNote) {
+                continue;
+            }
+            instance = queued.from + static_cast<GLsizei>(out[1]);
+            out[0] = out[1] = 0;
+        } else if (out[fixed.bind_offset] != 0) {
+            continue;
+        }
         u32 colours_at = 0;
-        if (out[fixed.bind_offset] == 0 && queued.each.colours_of(queued.from + i, colours_at)) {
+        if (queued.each.colours_of(instance, colours_at)) {
             std::copy(fixed.bind, fixed.bind + 4, out);
             out[fixed.bind_offset] = colours_at;
             reinterpret_cast<float*>(out + 44)[3] = 1.0f;
@@ -2514,12 +2897,17 @@ void hand_over_written() {
 }
 
 void join_instances() {
-    if (g_queued_count == 0 || g_joining) {
+    if ((g_queued_count == 0 && g_tests_held == 0) || g_joining) {
         return;
     }
     g_joining = true;
     const u64 began = __builtin_ppc_get_timebase();
     const bool answered = spu::wait();
+    // The tests first: the draws written here read their bytes.
+    for (u32 i = 0; !answered && i < g_tests_held; ++i) {
+        test_here(g_tests[i]);
+    }
+    g_tests_held = 0;
     for (u32 i = 0; i < g_queued_count; ++i) {
         const Queued& queued = g_queued[i];
         const SpuJob& job = spu::job(queued.job);
@@ -2533,9 +2921,10 @@ void join_instances() {
                 job.draw_at != 0
                     ? reinterpret_cast<const u32*>(static_cast<std::uintptr_t>(job.draw_at))
                     : &job.draw[0][0],
-                job.draw_lines
+                job.draw_lines,
+                queued.culling
             );
-            g.draws_again += static_cast<u32>(queued.count);
+            g.draws_again += static_cast<u32>(queued.kept);
         } else {
             bind_missed(queued);
         }
@@ -2546,6 +2935,57 @@ void join_instances() {
     g_joining = false;
     g.ticks_constants += __builtin_ppc_get_timebase() - began;
 }
+
+namespace {
+
+// Which of `count` instances `view` (a renderer::GpuCullView) sees, by `bounds` (a
+// renderer::GpuCullBounds each): a byte each at `seen`, 1 for one seen, which is at a multiple
+// of 128 with room to the next multiple of 16. The SPU's to make, while the layer goes on: the
+// bytes are there after join_tests.
+void test_instances(const void* bounds, GLsizei count, const void* view, unsigned char* seen) {
+    if (bounds == nullptr || view == nullptr || seen == nullptr || count <= 0) {
+        return;
+    }
+    if (g_tests_held == kMostTests) {
+        join_instances();
+    }
+    const auto& given = *static_cast<const renderer::GpuCullView*>(view);
+    SpuTest& test = g_tests[g_tests_held];
+    std::memset(&test, 0, sizeof test);
+    std::memcpy(test.planes, given.planes.data(), sizeof test.planes);
+    std::memcpy(test.pvs, given.pvs.data(), sizeof test.pvs);
+    test.plane_count = std::min<u32>(given.plane_count, 6);
+    test.use_pvs = given.use_pvs ? 1 : 0;
+    test.bypass_ui = given.bypass_ui ? 1 : 0;
+    test.bounds = address(bounds);
+    test.count = static_cast<u32>(count);
+    test.seen = address(seen);
+    if (!spu::running() || g_joining || (test.seen & 127) != 0) {
+        test_here(test);
+        return;
+    }
+    ++g_tests_held;
+    SpuJob& job = spu::next();
+    job.test = address(&test);
+    job.missed = 0;
+    spu::queue();
+    g_tests_through = spu::queued();
+}
+
+// The tests asked for are made: the draws queued after the last of them are not waited for.
+void join_tests() {
+    if (g_tests_held != 0 && !spu::wait_for(g_tests_through)) {
+        join_instances();
+    }
+}
+
+// The next instanced draws leave out the instances of the bound vertex array whose byte of a
+// test that was joined is 0; null: every instance is drawn again.
+void cull_instances(const unsigned char* seen) {
+    g_culling.seen = seen;
+}
+
+}  // namespace
 
 namespace {
 
@@ -2595,23 +3035,60 @@ GLsizei instances_in_place(
                 break;
             }
         }
-        const auto count =
-            static_cast<GLsizei>(std::min(static_cast<u32>(instances - written), room / words));
+        // The instances from here that fill the room: with a test's bytes, as many as have the
+        // room's count of seen among them.
+        const auto slots = static_cast<GLsizei>(room / words);
+        GLsizei count = std::min(instances - written, slots);
+        GLsizei kept = count;
+        if (g_culling.seen != nullptr) {
+            const unsigned char* const seen = g_culling.seen + written;
+            const GLsizei most = std::min<GLsizei>(instances - written, kSpuMostSeen);
+            count = kept = 0;
+            while (count < most && (kept < slots || seen[count] == 0)) {
+                kept += seen[count++];
+            }
+        }
         u32* const out = place();
         // The SPU's to write, the layer going on after their room; or the layer's own.
-        if (!queue_instances(each, written, count, out, words, drawn.words, draw_lines)) {
-            write_instances(each, written, count, out, words, drawn.words, draw_lines);
+        if (kept != 0
+            && !queue_instances(each, written, count, out, words, drawn.words, draw_lines, kept)) {
+            write_instances(each, written, count, out, words, drawn.words, draw_lines, g_culling);
         }
         // An instance with colours binds them: which did is not looked into.
-        if (each.slots != nullptr && each.colours != nullptr) {
+        if (kept != 0 && each.slots != nullptr && each.colours != nullptr) {
             g.attributes_bound |= 1u << mesh::kLights;
         }
-        g.context->current = out + static_cast<std::size_t>(count) * words;
-        g.draws += static_cast<u32>(count);
-        g.draws_in_place += static_cast<u32>(count);
+        g.context->current = out + static_cast<std::size_t>(kept) * words;
+        g.draws += static_cast<u32>(kept);
+        g.draws_in_place += static_cast<u32>(kept);
         written += count;
     }
     return written;
+}
+
+// A draw's instances after its state: the ones written in place, then the rest one at a time.
+// `before` is the clock when the state was done.
+template <typename DrawOne>
+void draw_instances(
+    const Instances& each, GLsizei instances, GLsizei count, u64 before, DrawOne&& draw_one
+) {
+    const GLsizei in_place = instances_in_place(each, instances, count, draw_one);
+    const u64 written = __builtin_ppc_get_timebase();
+    g.ticks_constants += written - before;
+    before = written;
+    for (GLsizei instance = in_place; instance < instances; ++instance) {
+        if (g_culling.leaves_out(instance)) {
+            continue;
+        }
+        ++g.draws;
+        each.load(instance);
+        const u64 loaded = __builtin_ppc_get_timebase();
+        draw_one(g.context);
+        const u64 drawn = __builtin_ppc_get_timebase();
+        g.ticks_constants += loaded - before;
+        g.ticks_commands += drawn - loaded;
+        before = drawn;
+    }
 }
 
 // A draw with a program the layer has for the RSX; one without is left out. The RSX has no
@@ -2643,6 +3120,9 @@ void draw_arrays_instanced(GLenum mode, GLint first, GLsizei count, GLsizei inst
     g.ticks_state += before - began;
     ++g.draws_asked;
     for (GLsizei instance = 0; instance < instances; ++instance) {
+        if (g_culling.leaves_out(instance)) {
+            continue;
+        }
         ++g.draws;
         each.load(instance);
         const u64 loaded = __builtin_ppc_get_timebase();
@@ -2659,6 +3139,20 @@ void draw_arrays_instanced(GLenum mode, GLint first, GLsizei count, GLsizei inst
 
 void draw_arrays(GLenum mode, GLint first, GLsizei count) {
     draw_arrays_instanced(mode, first, count, 1);
+}
+
+// What writes an indexed draw's own words: `indices_at` is the first index in the RSX's memory.
+auto index_draw(GLenum mode, u32 indices_at, GLsizei count, u32 width) {
+    return [mode, indices_at, count, width](gcmContextData* context) {
+        rsxDrawIndexArray(
+            context,
+            primitive(mode),
+            indices_at,
+            static_cast<u32>(count),
+            width == 4 ? GCM_INDEX_TYPE_32B : GCM_INDEX_TYPE_16B,
+            GCM_LOCATION_RSX
+        );
+    };
 }
 
 // Indexed: `indices` is where the first index is in the vertex array's element buffer. The RSX
@@ -2693,35 +3187,117 @@ void draw_elements_instanced(
     const Instances each(
         program, joints, slots_of_draw(*program, first, static_cast<u32>(count), width)
     );
-    u64 before = __builtin_ppc_get_timebase();
+    const u32 indices_at = elements->second.memory.offset + first;
+    // A record's draw: its indices, and the light slots its vertices name.
+    if (g_kept_draw != nullptr) {
+        KeptDraw& kept = *g_kept_draw;
+        kept.slots = each.slots;
+        kept.mode = mode;
+        kept.indices_at = indices_at;
+        kept.count = count;
+        kept.width = width;
+        kept.placed = true;
+        g_kept_draw = nullptr;
+    }
+    const u64 before = __builtin_ppc_get_timebase();
     g.ticks_state += before - began;
     ++g.draws_asked;
-    const u32 indices_at = elements->second.memory.offset + first;
-    const auto draw_one = [mode, indices_at, count, width](gcmContextData* context) {
-        rsxDrawIndexArray(
-            context,
-            primitive(mode),
-            indices_at,
-            static_cast<u32>(count),
-            width == 4 ? GCM_INDEX_TYPE_32B : GCM_INDEX_TYPE_16B,
-            GCM_LOCATION_RSX
-        );
-    };
-    const GLsizei in_place = instances_in_place(each, instances, count, draw_one);
-    const u64 written = __builtin_ppc_get_timebase();
-    g.ticks_constants += written - before;
-    before = written;
-    for (GLsizei instance = in_place; instance < instances; ++instance) {
-        ++g.draws;
-        each.load(instance);
-        const u64 loaded = __builtin_ppc_get_timebase();
-        draw_one(g.context);
-        const u64 drawn = __builtin_ppc_get_timebase();
-        g.ticks_constants += loaded - before;
-        g.ticks_commands += drawn - loaded;
-        before = drawn;
-    }
+    draw_instances(each, instances, count, before, index_draw(mode, indices_at, count, width));
     mark_used(target);
+}
+
+// Whether `kept` holds: what its words came from is as it was. The buffers its vertex array
+// reads are marked drawn, as a draw's are.
+bool kept_holds(const Kept& kept, const Program& program) {
+    if (kept.epoch != g_kept_epoch || g.vertex_array != kept.vertex_array || !kept_kind(program)) {
+        return false;
+    }
+    for (std::size_t i = 0; i < std::size(kKeptPassSlots); ++i) {
+        if (program.uniforms[kKeptPassSlots[i]] != kept.pass[i]) {
+            return false;
+        }
+    }
+    const auto array = g.vertex_arrays.find(kept.vertex_array);
+    if (array == g.vertex_arrays.end() || !same_attributes(array->second, kept.array)) {
+        return false;
+    }
+    for (const Kept::Read& read : kept.buffers) {
+        const auto buffer = g.buffers.find(read.name);
+        if (buffer == g.buffers.end() || buffer->second.memory.offset != read.offset
+            || buffer->second.size != read.size || buffer->second.written != read.written) {
+            return false;
+        }
+        buffer->second.drawn = g.frame;
+    }
+    return true;
+}
+
+// Whether the textures of `kept`'s draws are there as they were when it was recorded.
+bool kept_textures_hold(const Kept& kept) {
+    for (const KeptDraw& draw : kept.draws) {
+        if ((image(draw.texture) != nullptr) != draw.textured) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The draws of `record` again, for `instances` instances of the bound vertex array, of which
+// `seen` (a joined test's bytes, the first instance's) says which are drawn. False when the
+// record does not hold: the renderer makes the draws itself, into the record.
+GLboolean replay_draws(GLuint record, const unsigned char* seen, GLsizei instances) {
+    if (record >= g_kept.size() || g_kept[record] == nullptr || g_recording != nullptr) {
+        return GL_FALSE;
+    }
+    Kept& kept = *g_kept[record];
+    const auto program = g.programs.find(g.program);
+    if (!kept.complete || instances <= 0 || program == g.programs.end()
+        || g.program != kept.program) {
+        return GL_FALSE;
+    }
+    const u64 began = __builtin_ppc_get_timebase();
+    Target target;
+    if (!kept_holds(kept, program->second) || !kept_textures_hold(kept) || !apply_target(target)) {
+        kept.complete = false;
+        return GL_FALSE;
+    }
+    if (kept.draws.empty()) {
+        return GL_TRUE;
+    }
+    hand_over_written();
+    tell_vertices();
+    unbind_attributes(kept.bound);
+    put_words(kept.binds.data(), static_cast<u32>(kept.binds.size()));
+    g.attributes_bound |= kept.bound;
+    apply_state(target);
+    use_vertex(ProgramKind::Mesh, g_mesh);
+    Instances each(&program->second, 0, nullptr);
+    const Culling culling = g_culling;
+    g_culling.seen = seen;
+    u64 before = began;
+    for (const KeptDraw& draw : kept.draws) {
+        put_words(kept.words.data() + draw.words_at, draw.words);
+        g_fragment_set = draw.fragment;
+        Image* const texture = image(draw.texture);
+        load_texture(0, texture != nullptr ? *texture : g_white, &draw.sampled);
+        each.slots = draw.slots;
+        each.follow_streams();
+        const u64 stated = __builtin_ppc_get_timebase();
+        g.ticks_state += stated - before;
+        ++g.draws_asked;
+        ++g.draws_replayed;
+        draw_instances(
+            each,
+            instances,
+            draw.count,
+            stated,
+            index_draw(draw.mode, draw.indices_at, draw.count, draw.width)
+        );
+        before = __builtin_ppc_get_timebase();
+    }
+    g_culling = culling;
+    mark_used(target);
+    return GL_TRUE;
 }
 
 void draw_elements(GLenum mode, GLsizei count, GLenum type, const void* indices) {
@@ -2815,6 +3391,8 @@ void draw_copy(Image& source, const GLint from[4], const GLint to[4], bool linea
     sampler.wrap_s = sampler.wrap_t = GL_CLAMP_TO_EDGE;
     load_texture(0, source, &sampler);
     ++g.copies;
+    g.vertices_written = true;
+    tell_vertices();
     rsxDrawVertexArray(g.context, GCM_TYPE_TRIANGLES, 0, kCopyVertices);
     mark_used(target);
 }
@@ -2928,6 +3506,83 @@ void read_pixels(
     }
 }
 
+// What the first draws of the bound vertex array read of its vertices, read now and in the
+// caller's memory, and its indices read there from now on (gl.h). Bytes that are not a buffer's
+// own size are not taken for its.
+void read_vertex_array(
+    const void* vertices, GLsizeiptr vertex_bytes, const void* indices, GLsizeiptr index_bytes
+) {
+    const auto array = g.vertex_arrays.find(g.vertex_array);
+    if (array == g.vertex_arrays.end()) {
+        return;
+    }
+    const auto filled_with = [](GLuint name, const void* bytes, GLsizeiptr size) -> Buffer* {
+        const auto buffer = g.buffers.find(name);
+        return bytes != nullptr && buffer != g.buffers.end()
+                       && buffer->second.memory.address != nullptr && size >= 0
+                       && buffer->second.size == static_cast<u32>(size)
+                   ? &buffer->second
+                   : nullptr;
+    };
+    const auto* const source = static_cast<const unsigned char*>(vertices);
+    const Attribute& slot = array->second.attributes[mesh::kLightSlot];
+    if (Buffer* const buffer = filled_with(slot.buffer, vertices, vertex_bytes);
+        buffer != nullptr && slot.enabled && slot.type == GL_FLOAT) {
+        slots_named(*buffer, slot, source);
+    }
+    const Attribute& joints = array->second.attributes[mesh::kJoints];
+    const Attribute& weights = array->second.attributes[mesh::kWeights];
+    if (Buffer* const buffer = filled_with(joints.buffer, vertices, vertex_bytes);
+        buffer != nullptr && weights.buffer == joints.buffer && joints.enabled && weights.enabled
+        && joints.type == GL_UNSIGNED_BYTE && joints.size == 4 && weights.type == GL_FLOAT
+        && weights.size == 4) {
+        joints_weighed(*buffer, *buffer, joints, weights, source, source);
+    }
+    if (Buffer* const elements = filled_with(array->second.elements, indices, index_bytes);
+        elements != nullptr) {
+        join_instances();  // a queued draw may read the copy
+        std::vector<unsigned char>().swap(elements->kept);
+        elements->lent = static_cast<const unsigned char*>(indices);
+    }
+}
+
+// The read framebuffer scaled down by taking the pixel at each one's centre (gl.h): a word read
+// for each pixel asked for and no other, as the RSX's memory is slow to read.
+void read_pixels_sampled(GLsizei wide, GLsizei high, unsigned char* rgba) {
+    Target source;
+    if (wide <= 0 || high <= 0 || !target_of(g.read_framebuffer, source)
+        || (!source.screen && source.colour == nullptr) || source.width == 0
+        || source.height == 0) {
+        return;
+    }
+    park_target();
+    wait_idle();
+    const auto* picture = static_cast<const volatile u32*>(
+        source.screen ? g.colour[g.drawn].address : source.colour->memory.address
+    );
+    const u32 words = (source.screen ? g.colour_pitch : source.colour->pitch) / 4;
+    const u32 from_wide = source.width;
+    const u32 from_high = source.height;
+    for (u32 row = 0; row < static_cast<u32>(high); ++row) {
+        // From the top: the screen's memory has its top row first, a target's its bottom row.
+        const u32 down =
+            std::min(from_high - 1, (2 * row + 1) * from_high / (2 * static_cast<u32>(high)));
+        const u32 line = source.screen ? down : from_high - 1 - down;
+        for (u32 column = 0; column < static_cast<u32>(wide); ++column) {
+            const u32 across = std::min(
+                from_wide - 1, (2 * column + 1) * from_wide / (2 * static_cast<u32>(wide))
+            );
+            const u32 pixel = picture[line * words + across];  // A8R8G8B8
+            unsigned char* const out = rgba + (static_cast<std::size_t>(row) * wide + column) * 4;
+            out[0] = static_cast<unsigned char>(pixel >> 16);
+            out[1] = static_cast<unsigned char>(pixel >> 8);
+            out[2] = static_cast<unsigned char>(pixel);
+            out[3] = source.screen ? static_cast<unsigned char>(0xFF)
+                                   : static_cast<unsigned char>(pixel >> 24);
+        }
+    }
+}
+
 void finish() {
     wait_idle();
 }
@@ -3002,9 +3657,17 @@ const Entry kDrawFunctions[] = {
     OPENRAC_RSXGL_ENTRY(glDrawArraysInstanced, draw_arrays_instanced),
     OPENRAC_RSXGL_ENTRY(glDrawElements, draw_elements),
     OPENRAC_RSXGL_ENTRY(glDrawElementsInstanced, draw_elements_instanced),
+    OPENRAC_RSXGL_ENTRY(glTestInstancesOPENRAC, test_instances),
+    OPENRAC_RSXGL_ENTRY(glJoinInstanceTestsOPENRAC, join_tests),
+    OPENRAC_RSXGL_ENTRY(glCullInstancesOPENRAC, cull_instances),
+    OPENRAC_RSXGL_ENTRY(glRecordDrawsOPENRAC, record_draws),
+    OPENRAC_RSXGL_ENTRY(glReplayDrawsOPENRAC, replay_draws),
+    OPENRAC_RSXGL_ENTRY(glDropDrawRecordsOPENRAC, drop_draw_records),
     OPENRAC_RSXGL_ENTRY(glBlitFramebuffer, blit_framebuffer),
     OPENRAC_RSXGL_ENTRY(glCopyTexSubImage2D, copy_tex_sub_image),
     OPENRAC_RSXGL_ENTRY(glReadPixels, read_pixels),
+    OPENRAC_RSXGL_ENTRY(glReadPixelsSampledOPENRAC, read_pixels_sampled),
+    OPENRAC_RSXGL_ENTRY(glReadVertexArrayOPENRAC, read_vertex_array),
     OPENRAC_RSXGL_ENTRY(glFinish, finish),
 };
 const std::size_t kDrawFunctionCount = std::size(kDrawFunctions);

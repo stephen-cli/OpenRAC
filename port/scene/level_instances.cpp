@@ -302,7 +302,51 @@ renderer::GpuCullBounds LevelScene::gpu_cull_bounds(
     };
 }
 
+void LevelScene::test_by_backend(Layer layer, const renderer::GpuCullView& view) {
+    BackendTest& test = m_backend_tests[static_cast<std::size_t>(layer)];
+    if (test.stale) {
+        test.bounds.clear();
+        test.first.clear();
+        test.usable = true;
+        for (const Group& g : m_groups[static_cast<std::size_t>(layer)]) {
+            test.usable = test.usable && g.gpu_bounds.size() == static_cast<std::size_t>(g.count);
+            test.first.push_back(static_cast<std::uint32_t>(test.bounds.size()));
+            test.bounds.insert(test.bounds.end(), g.gpu_bounds.begin(), g.gpu_bounds.end());
+        }
+        // The bytes from a multiple of 128, with room to the next multiple of 16 after them.
+        test.room.assign(test.bounds.size() + 127 + 16, 0);
+        const auto at = reinterpret_cast<std::uintptr_t>(test.room.data());
+        test.seen = test.room.data() + (128 - at % 128) % 128;
+        test.stale = false;
+        test.tested = false;
+    }
+    if (!test.usable || test.bounds.empty()) {
+        return;
+    }
+    const bool same = test.tested && test.view.planes == view.planes && test.view.pvs == view.pvs
+                      && test.view.plane_count == view.plane_count
+                      && test.view.use_pvs == view.use_pvs;
+    if (same) {
+        return;
+    }
+    glTestInstancesOPENRAC(
+        test.bounds.data(), static_cast<GLsizei>(test.bounds.size()), &view, test.seen
+    );
+    test.view = view;
+    test.tested = true;
+}
+
+void LevelScene::drop_draw_records(Layer layer) {
+    if (glDropDrawRecordsOPENRAC != nullptr) {
+        glDropDrawRecordsOPENRAC(first_draw_record(layer), kDrawRecordsALayer);
+    }
+}
+
 void LevelScene::build_groups(Layer layer, const std::vector<Instance>& instances, bool live) {
+    m_backend_tests[static_cast<std::size_t>(layer)].stale = true;
+    if (backend_culls(layer)) {
+        drop_draw_records(layer);
+    }
     // Instances grouped by class model and blend (Instance::blend), in first-seen order. The lists
     // are kept between calls (a live layer is grouped again every frame).
     for (auto& group : m_grouping) {
@@ -399,7 +443,7 @@ void LevelScene::build_groups(Layer layer, const std::vector<Instance>& instance
         g.caster_bounds.clear();
         g.gpu_bounds.clear();
         g.caster_bounds.reserve(g.cpu_instances.size());
-        const bool native_gpu_bounds = gl::is_vulkan();
+        const bool native_gpu_bounds = gl::is_vulkan() || backend_culls(layer);
         if (native_gpu_bounds) {
             g.gpu_bounds.reserve(g.cpu_instances.size());
         }

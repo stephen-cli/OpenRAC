@@ -49,6 +49,8 @@ u32 done();
 
 // Waits until the SPU has done every job queued. False when it did not: it is given no more.
 bool wait();
+// The same, until it has done `jobs` of the jobs ever queued.
+bool wait_for(u32 jobs);
 
 // The streams' buckets, which the layer fills and the SPU reads (kSpuStreamBuckets of them).
 SpuStream (*streams())[kSpuStreamsABucket];

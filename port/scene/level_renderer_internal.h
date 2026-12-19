@@ -13,6 +13,7 @@
 #include "renderer/gl/gl.h"
 #include "renderer/math.h"
 #include "renderer/settings/render_opt.h"
+#include "scene/level.h"
 #if defined(OPENRAC_VULKAN)
 #include "renderer/vulkan/vkgl.h"
 #endif
@@ -23,6 +24,13 @@ inline bool gpu_driven() {
 #else
     return false;
 #endif
+}
+
+// Whether the backend leaves out a layer's instances the camera does not see by itself, as it
+// writes their draws (glCullInstancesOPENRAC, gl.h): the ties and the shrubs, whose groups keep
+// their instances and bounds from one frame to the next.
+inline bool backend_culls(Layer layer) {
+    return gl::glCullInstancesOPENRAC != nullptr && (layer == Layer::Ties || layer == Layer::Shrubs);
 }
 
 // The joint palette texture: RGBA32F, four texels (columns) per matrix, this many texels a row.

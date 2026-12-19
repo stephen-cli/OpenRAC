@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstdlib>
 #include <cstring>
+#include <map>
 #include <span>
 #include <string_view>
 #include <unordered_map>
@@ -21,6 +23,113 @@ namespace openrac::rsxgl {
 using namespace openrac::gl;
 
 namespace {
+
+// ---- The RSX's memory ----
+//
+// The RSX's own memory (gcmGetConfiguration's local memory), handed out here and not by librsx:
+// its allocator keeps its lists inside that memory, which the program reads slowly, and asked
+// for a block when none is left it does not come back (a console stood still in a level's load
+// with the memory full). The lists here are the program's own: free stretches by their offset,
+// the blocks out by theirs. A block is the first stretch from the bottom that holds it.
+struct LocalMemory {
+    unsigned char* base = nullptr;
+    std::map<u32, u32> free;           // offset -> bytes, no two touching
+    std::unordered_map<u32, u32> out;  // offset -> bytes
+    u32 free_bytes = 0;
+};
+
+LocalMemory g_local;
+
+LocalMemory& local_memory() {
+    if (g_local.base == nullptr) {
+        gcmConfiguration config;
+        gcmGetConfiguration(&config);
+        g_local.base = static_cast<unsigned char*>(config.localAddress);
+        g_local.free_bytes = static_cast<u32>(config.localSize) & ~63u;
+        g_local.free[0] = g_local.free_bytes;
+    }
+    return g_local;
+}
+
+// A block of this size or more is long-lived and large (a level's vertices, a surface): those
+// are placed from the top of the memory down and the rest from the bottom up, so that the small
+// blocks that come and go do not leave the large ones without a stretch that holds them.
+constexpr u32 kFromTheTop = 1u << 20;
+
+// The stretch `from` to `end` with the block `at` taken out of it.
+void* take_from(LocalMemory& local, std::map<u32, u32>::iterator stretch, u32 at, u32 bytes) {
+    const u32 from = stretch->first;
+    const u32 end = from + stretch->second;
+    local.free.erase(stretch);
+    if (at != from) {
+        local.free[from] = at - from;
+    }
+    if (at + bytes != end) {
+        local.free[at + bytes] = end - (at + bytes);
+    }
+    local.out[at] = bytes;
+    local.free_bytes -= bytes;
+    return local.base + at;
+}
+
+// `bytes` of it at a multiple of `alignment` (a power of two, 64 at the least); null when no
+// stretch holds them.
+void* take_local(u32 alignment, u32 bytes) {
+    LocalMemory& local = local_memory();
+    bytes = (bytes + 63) & ~63u;
+    if (bytes >= kFromTheTop) {
+        for (auto stretch = local.free.end(); stretch != local.free.begin();) {
+            --stretch;
+            const u32 from = stretch->first;
+            const u32 end = from + stretch->second;
+            if (end - from < bytes) {
+                continue;
+            }
+            const u32 at = (end - bytes) & ~(alignment - 1);
+            if (at >= from) {
+                return take_from(local, stretch, at, bytes);
+            }
+        }
+        return nullptr;
+    }
+    for (auto stretch = local.free.begin(); stretch != local.free.end(); ++stretch) {
+        const u32 from = stretch->first;
+        const u32 end = from + stretch->second;
+        const u32 at = (from + alignment - 1) & ~(alignment - 1);
+        if (at >= from && at <= end && end - at >= bytes) {
+            return take_from(local, stretch, at, bytes);
+        }
+    }
+    return nullptr;
+}
+
+void give_local(void* address) {
+    LocalMemory& local = local_memory();
+    u32 at = static_cast<u32>(static_cast<unsigned char*>(address) - local.base);
+    const auto block = local.out.find(at);
+    if (block == local.out.end()) {
+        return;
+    }
+    u32 bytes = block->second;
+    local.out.erase(block);
+    local.free_bytes += bytes;
+    // Joined to the free stretches it touches.
+    const auto after = local.free.find(at + bytes);
+    if (after != local.free.end()) {
+        bytes += after->second;
+        local.free.erase(after);
+    }
+    const auto next = local.free.lower_bound(at);
+    if (next != local.free.begin()) {
+        const auto before = std::prev(next);
+        if (before->first + before->second == at) {
+            at = before->first;
+            bytes += before->second;
+            local.free.erase(before);
+        }
+    }
+    local.free[at] = bytes;
+}
 
 // The RSX's allocator takes a tenth of a millisecond a call on a console, and a frame asks nine
 // times (its buffers' new stores, the copies' vertices). Blocks given back are kept by size and
@@ -39,6 +148,7 @@ struct KeptBlock {
 std::vector<KeptBlock> g_kept;
 u32 g_kept_bytes = 0;
 std::unordered_map<void*, u32> g_block_sizes;  // of every block allocate has out
+std::uint64_t g_out_bytes = 0;                 // their sum
 
 u32 block_size(u32 bytes) {
     if (bytes <= 4096) {
@@ -54,9 +164,31 @@ void drop_kept(u32 older_than) {
             return false;
         }
         g_kept_bytes -= block.size;
-        rsxFree(block.address);
+        give_local(block.address);
         return true;
     });
+}
+
+}  // namespace
+
+namespace {
+
+constexpr u32 kLevelBlock = 8u << 20;
+
+// What GL gave up since the last frame the RSX drew is still held (retire): a level loaded
+// straight after a level has the last one's buffers and textures there, and the two do not fit
+// (Veldin's end, the one place the game has no flight between). The RSX is let finish what is
+// queued, and all of it goes back.
+void release_retired() {
+    wait_idle();
+    for (const State::Retired& given_up : g.retired) {
+        u32 offset = 0;
+        rsxAddressToOffset(given_up.memory, &offset);
+        unbind_surface(offset);
+        give_back(given_up.memory);
+    }
+    g.retired.clear();
+    drop_kept(~0u);
 }
 
 }  // namespace
@@ -72,16 +204,34 @@ Memory allocate(u32 bytes) {
         g_kept_bytes -= size;
         g_kept.erase(std::next(kept).base());
     } else {
-        memory.address = rsxMemalign(64, size);
+        // A level's own buffers: what the last level gave up goes back first, so that they are
+        // placed in its room and not around it.
+        if (size >= kLevelBlock && !g.retired.empty()) {
+            release_retired();
+        }
+        memory.address = take_local(64, size);
         if (memory.address == nullptr && !g_kept.empty()) {
             drop_kept(~0u);
-            memory.address = rsxMemalign(64, size);
+            memory.address = take_local(64, size);
+        }
+        if (memory.address == nullptr && !g.retired.empty()) {
+            release_retired();
+            memory.address = take_local(64, size);
         }
     }
     if (memory.address == nullptr) {
-        log::error("rsxgl: no RSX memory for {} bytes", bytes);
+        log::error(
+            "rsxgl: no RSX memory for {} bytes ({} MB in {} blocks held, {} MB free in {} "
+            "stretches)",
+            bytes,
+            g_out_bytes >> 20,
+            g_block_sizes.size(),
+            g_local.free_bytes >> 20,
+            g_local.free.size()
+        );
         return memory;
     }
+    g_out_bytes += size;
     g_block_sizes[memory.address] = size;
     rsxAddressToOffset(memory.address, &memory.offset);
     return memory;
@@ -91,13 +241,14 @@ void give_back(void* address) {
     drop_kept(g.frame > kKeptFrames ? g.frame - kKeptFrames : 0);
     const auto found = g_block_sizes.find(address);
     if (found == g_block_sizes.end()) {
-        rsxFree(address);  // a surface's region
+        give_local(address);  // a surface's region
         return;
     }
     const u32 size = found->second;
     g_block_sizes.erase(found);
+    g_out_bytes -= size;
     if (size > kLargestKept || g_kept_bytes + size > kMostKept) {
-        rsxFree(address);
+        give_local(address);
         return;
     }
     g_kept.push_back({address, size, g.frame});
@@ -109,8 +260,12 @@ namespace {
 constexpr u32 kRegionAlignment = 0x10000;  // a tiled region's offset and size: 64 KB whole
 constexpr u32 kRegions = 15;
 
+// The rows a tiled region is laid out in at a time: a surface's memory holds its last band whole.
+constexpr u32 kBandRows = 64;
+
 u32 region_size(u32 pitch, u32 rows) {
-    return (pitch * rows + kRegionAlignment - 1) & ~(kRegionAlignment - 1);
+    const u32 banded = (rows + kBandRows - 1) & ~(kBandRows - 1);
+    return (pitch * banded + kRegionAlignment - 1) & ~(kRegionAlignment - 1);
 }
 
 struct Region {
@@ -143,7 +298,7 @@ u32 surface_pitch(u32 width) {
 
 Memory allocate_surface(u32 pitch, u32 rows) {
     Memory memory;
-    memory.address = rsxMemalign(kRegionAlignment, region_size(pitch, rows));
+    memory.address = take_local(kRegionAlignment, region_size(pitch, rows));
     if (memory.address == nullptr) {
         log::error("rsxgl: no RSX memory for a surface of {} rows of {} bytes", rows, pitch);
         return memory;
@@ -371,6 +526,13 @@ void fill_memory(void* rsx, unsigned char value, std::size_t bytes) {
     }
     for (; bytes != 0; --bytes) {
         *out++ = value;
+    }
+}
+
+void tell_vertices() {
+    if (g.vertices_written) {
+        rsxInvalidateVertexCache(g.context);
+        g.vertices_written = false;
     }
 }
 
@@ -865,6 +1027,7 @@ void new_store(Buffer& buffer, u32 bytes, bool keep) {
             read_memory(piece, static_cast<const unsigned char*>(old.address) + at, run);
             write_memory(static_cast<unsigned char*>(buffer.memory.address) + at, piece, run);
         }
+        g.vertices_written = true;
     }
     retire(old);
     buffer.size = bytes;
@@ -877,9 +1040,10 @@ void buffer_data(GLenum target, GLsizeiptr size, const void* data, GLenum) {
         return;
     }
     Buffer& into = g.buffers[name];
-    if (!into.kept.empty()) {
+    if (!into.kept.empty() || into.lent != nullptr) {
         join_instances();  // a queued draw may read its instances there
     }
+    into.lent = nullptr;
     const auto bytes = static_cast<u32>(size);
     if (into.memory.address == nullptr || into.size != bytes || !frame_done(into.drawn)) {
         new_store(into, bytes, false);
@@ -887,6 +1051,7 @@ void buffer_data(GLenum target, GLsizeiptr size, const void* data, GLenum) {
     ++into.written;
     if (data != nullptr && into.memory.address != nullptr) {
         write_memory(into.memory.address, data, bytes);
+        g.vertices_written = true;
     }
     if (!into.kept.empty()) {
         into.kept.resize(into.memory.address != nullptr ? bytes : 0);
@@ -905,9 +1070,10 @@ void buffer_sub_data(GLenum target, GLintptr offset, GLsizeiptr size, const void
     if (into.memory.address == nullptr || static_cast<u32>(offset + size) > into.size) {
         return;
     }
-    if (!into.kept.empty()) {
+    if (!into.kept.empty() || into.lent != nullptr) {
         join_instances();
     }
+    into.lent = nullptr;
     if (!frame_done(into.drawn)) {
         new_store(into, into.size, true);
         if (into.memory.address == nullptr) {
@@ -918,6 +1084,7 @@ void buffer_sub_data(GLenum target, GLintptr offset, GLsizeiptr size, const void
     write_memory(
         static_cast<unsigned char*>(into.memory.address) + offset, data, static_cast<u32>(size)
     );
+    g.vertices_written = true;
     if (into.kept.size() == into.size) {
         std::memcpy(into.kept.data() + offset, data, static_cast<std::size_t>(size));
     }
