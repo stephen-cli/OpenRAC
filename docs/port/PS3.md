@@ -780,8 +780,13 @@ surface, the vertex array, GL's state, the program and the texture.
   millisecond a material, and the terrain's again whenever its visible
   indices were made anew. Each buffer is now read once in one pass into
   a byte a vertex in main memory, and a draw's indices from a copy
-  there. 9.0 ms became 3.0. The pass and the copy are a pause of 1.3 s
-  at a level's first drawn frame, where the reads were spread before.
+  there. 9.0 ms became 3.0. Out of RSX memory the pass and the copy
+  were a pause at a level's first drawn frame, 1.3 s on Veldin and
+  2.1 s on Novalis, where the reads were spread before. The level's
+  renderer now hands the layer its vertices and indices in main memory
+  while the level loads (`glReadVertexArrayOPENRAC`): the pass is 0.1 s
+  of the load, the indices are read in the renderer's own array and not
+  copied, and the first frame has no pause.
 - **Light colours.** A lit tie or shrub had up to 64 colours sent as
   constants for every one of its draws. Converting bytes through a
   table instead of through memory took 10.6 ms to 9.1: the cost is the
@@ -1129,9 +1134,10 @@ second at full speed. The port had no timer: the register held the 0
 the loop wrote, the update ran once a tick whatever the tick took
 (counted: 50.6 updates in 50.6 ticks a second), and a late tick was a
 slow game, 84% of its speed on Veldin. On the PS3 the register is given
-the tick's work after the draw (`openrac_game_tick_work`: the time gone
-by less the waits, in the game's units for the port's tick;
-`rac1-pal/host/tick_parts.c`). A tick that ran the update twice is two
+after the draw how long ago the tick was due to begin
+(`openrac_game_tick_late`, in the game's units for the port's tick;
+`rac1-pal/host/tick_parts.c`; until 2026-12-14 the tick's work, see "The
+frame clock by what the game is behind"). A tick that ran the update twice is two
 fields on the schedule: the next is due two fields on, and it is late
 for a frame to be left out only past them (`vsync.cpp`). The other
 hosts are as they were: their ticks take a fraction of a field.
@@ -1505,6 +1511,64 @@ tick's lists among them. The level's line in the log counts them.
 | Veldin from the title | 62 MB | 82 MB |
 | Novalis, by a flight from Veldin | 10 MB | 67 MB |
 | Novalis's heap there | 161 MB, 71 free | 98 MB, 14 free |
+
+### The frame clock by what the game is behind (2026-12-14)
+
+The game's thread is what holds Kerwan at 30 pictures a second, not the render thread: with a
+picture drawn only every fourth tick the two updates of a tick took what they take (27 ms), so
+the two threads of the one core do not slow each other to speak of. Sixty updates take that
+thread 690 to 780 ms of a second, and a picture costs it the game's own draw and the port's
+read, posing and handoff (6.5 ms).
+
+The frame clock was fed a tick's work, and the game ran its update once more whenever that was
+over a field: a tick of 18 ms made every tick a double one, 30 pictures a second with a wait in
+each, and a millisecond saved showed only once a whole tick fit a field. The clock is fed how
+long ago the tick was due to begin (`openrac_game_tick_late`): a tick a little over a field
+runs one update, what it is late by carries on, and the update runs twice when the game is a
+field behind. The window leaves a frame out only past that field (`vsync`). Kerwan's
+benchmark: 30.9 to 32.8 pictures a second at the same 58.4 updates, stretches that stood at 30
+now at 35 to 50; where two updates, a draw and a picture take over two fields nothing is
+gained (20 to 25, frames left out as before). Pictures then come one or two updates apart.
+
+### The sound's mix, a third thread on the one core (2026-12-19)
+
+The sound's output mixes on a thread of its own, and on the console that thread shares the
+PPU's two hardware threads with the game's and the render thread. Timers around the mix on
+Kerwan's benchmark (some 15 voices playing, one music stream, no reverb): the 48 voices took
+2.1 s of every 10 s of sound, the stream 0.29 s, and the game's thread waited half a
+millisecond a picture for the sound's lock, which the mix holds for a whole request.
+
+The voices were mixed a sample at a time, each voice called for every sample with its numbers
+read from memory and stored again. They are mixed a stretch at a time (`VoiceMixer::mix`,
+`Voice::add_to`: the frames up to the sound library's next tick, in which no register
+changes): a voice plays the stretch with its position and envelope in registers, the
+envelope's shifts are worked out when its phase changes (a shift by a register is microcode on
+the PPU), and the interpolation's four samples lie side by side. The arithmetic is the same:
+the old and the new mixer gave the same samples for 2,000,000 voice stretches on the console,
+and for random samples and register writes on a desktop (5,000,000 frames, reverb, held and
+stopped voices and every stretch length among them).
+
+A voice costs 80 ms of every 10 s after it (131 before), and the render thread's job 13.5 ms
+(15.05 before) at 44 pictures a second (43.3). What is left is the PPU's pace for such a loop
+with the other two threads busy: a voice's sample is some hundred instructions and takes 170
+nanoseconds of the thread's time.
+
+The voices that play sounds in memory are played by an SPU (`audio/cell`): the mixer hands it a
+stretch's voices as they are (`VoiceCore`, 144 bytes a voice with where its sound is), the SPU
+plays them with the same code (`audio/voice_core.h`, compiled by both compilers), fetching a
+voice's sound eight frames at a time as the voice comes to them, and hands back the four sums
+and the voices. Streams, the reverb and the master volume stay the mixer's. The mixer waits for
+the job within the mix, so nothing is heard later; an SPU that does not answer in a quarter of a
+second is ended and the mixer plays its voices itself. What the SPU transfers lies at multiples
+of 16 in buffers of the worker's own: a transfer from an address that is not stops the SPU and
+the program with it (the first try froze in Kerwan's load so).
+
+The SPU's sums and voices were the PPU's for 110,000 stretches of the benchmark, and one bit
+of a sum changed on purpose was reported in every stretch. A voice's sample takes the SPU 83
+nanoseconds, in scalar code: a job of 13 voices and 120 frames 0.13 ms, 5% of the mixer's
+thread's time spent waiting where the voices took 14%. Kerwan: 44.4 pictures a second (43.9),
+the render thread's job 13.1 ms (13.5), the game's 14.2 (14.4). Left for later: the wait as a
+sleep and not a loop, the SPU's loop in its vector instructions, the music's stream on the SPU.
 
 ## 7. Next steps
 
