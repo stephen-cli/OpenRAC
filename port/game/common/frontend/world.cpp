@@ -34,6 +34,7 @@
 #include "common/byte_order.h"
 #include "common/c_boundary.h"
 #include "common/env.h"
+#include "common/load_blocks.h"
 #include "common/guest_memory.h"
 #include "common/log.h"
 #include "common/stats.h"
@@ -200,6 +201,7 @@ struct AheadJob {
 
 void* read_ahead(void* arg) {
     const std::unique_ptr<AheadJob> job(static_cast<AheadJob*>(arg));
+    const LoadBlocks blocks;
     Preload::Read read;
     try {
         read.ok = scene::load_level(
@@ -298,6 +300,7 @@ gaddr occlusion_address() {
 // Uploads a level's geometry; while the boot program runs (the title and the main menu), the title
 // world's, or level 0's when the title world was not extracted.
 void use_level(int number) {
+    const LoadBlocks blocks;  // the level's data and the load's copies: the system's on the PS3
     static unsigned loaded_generation;
     static unsigned loaded_props;
     int wanted = number;
