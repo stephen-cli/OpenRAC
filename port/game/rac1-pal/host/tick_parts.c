@@ -28,14 +28,64 @@
         openrac_game_part(name, since_);                   \
     } while (0)
 
+/*
+ * The game's frame clock. The level's main loop zeroes EE timer 1 at its head and reads it after
+ * the tick's update and draw: a tick in play or in a cutscene that took over one field runs its
+ * update once more before the field's wait, the game's own frame skip (a console's 30 frames a
+ * second at full speed). The timer counts 576,000 a second, 9,600 a field (11,520 in the 50 Hz
+ * mode). The port has no timer: the register holds what the loop left in it, 0, and a late tick
+ * was a slow game. (The other hosts run the game's tick in a fraction of a field and draw between
+ * ticks.)
+ *
+ * On the PS3, where a tick with its picture can take over a field, the clock is asked after the
+ * draw how long ago the tick was due to begin (openrac_game_tick_late): the update runs once more
+ * when the game is a field behind, and a tick a little over a field does not make every tick a
+ * double one. That update is owed to the next tick, which runs it ahead of its own and starts at
+ * once to do so (openrac_game_next_tick_now), and not run after the draw as the console's loop
+ * does. The console showed the picture its draw had made;
+ * the port's picture is read from the game's memory at the tick's end, the camera as the draw
+ * used it, so an update between the two left every moby an update ahead of the camera: the hero,
+ * whom the camera follows, shook against the screen on every late tick. The game's calls are in
+ * the same order either way (func_00218908, then the update, each time).
+ */
+static int g_update_owed;
+
+static void feed_frame_clock(void) {
+#ifdef __lv2ppu__
+    const uint32_t field = GREF(int, 0x0015EE80u) ? 11520u : 9600u;
+    g_update_owed = openrac_game_tick_late(field) > field;
+    if (g_update_owed) {
+        openrac_game_next_tick_now();
+    }
+#endif
+}
+
+/* The update the last tick's clock asked for, with the loop's own conditions for it. */
+static int take_owed_update(void) {
+    const int owed = g_update_owed;
+    g_update_owed = 0;
+    /* Hero.fall_fade_pending (0x0013F450 + 0x20B1): the loop is about to leave the level. */
+    return owed && GREF(uint8_t, 0x00141501u) == 0;
+}
+
 /* handle_pause_input: the update of a tick in play. */
 void func_L00_00299250(void) {
+    if (take_owed_update()) {
+        openrac_game_update_ran();
+        TIMED("update", func_L00_00299250__game());
+        func_00218908();
+    }
     openrac_game_update_ran();
     TIMED("update", func_L00_00299250__game());
 }
 
 /* update_cutscene_playback: the update of a tick in a cutscene. */
 void func_L00_0029A300(void) {
+    if (take_owed_update() && GREF(int16_t, OPENRAC_LDATA(0, 0x0016C9B0u)) == 0) {
+        openrac_game_update_ran();
+        TIMED("update", func_L00_0029A300__game());
+        func_00218908();
+    }
     openrac_game_update_ran();
     TIMED("update", func_L00_0029A300__game());
 }
@@ -72,23 +122,6 @@ int func_L00_0023B610(int a0) {
 /* Help_Update. */
 void func_001FE6C0(void) {
     TIMED("help", func_001FE6C0__game());
-}
-
-/*
- * The game's frame clock. The level's main loop zeroes EE timer 1 at its head and reads it after
- * the tick's update and draw: a tick in play or in a cutscene that took over one field runs its
- * update once more before the field's wait, the game's own frame skip (a console's 30 frames a
- * second at full speed). The timer counts 576,000 a second, 9,600 a field (11,520 in the 50 Hz
- * mode). The port has no timer: the register holds what the loop left in it, 0, and a late tick
- * was a slow game. On the PS3, where a tick with its picture takes about two fields, the register
- * is given the tick's work after the draw, in the game's own units for the port's tick. (The
- * other hosts run the game's tick in a fraction of a field and draw between ticks.)
- */
-static void feed_frame_clock(void) {
-#ifdef __lv2ppu__
-    const uint32_t field = GREF(int, 0x0015EE80u) ? 11520u : 9600u;
-    GREF(uint32_t, 0x10000800u) = openrac_game_tick_work(field);
-#endif
 }
 
 /* draw_debug_profiler_if_enabled: the draw of a tick in play, its display lists. */

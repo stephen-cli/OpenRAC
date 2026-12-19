@@ -1014,11 +1014,18 @@ void openrac_game_part(const char* name, uint64_t since);
 void openrac_game_update_ran(void);
 uint32_t openrac_game_updates(void);
 
-/* The program's work since this was last asked, in units of which a tick of the game has
- * `period_units`: the time gone by less the waits for a tick to be due. A game's own frame clock
- * (rac1: EE timer 1, which its main loop reads to make up for a field it was late by) is fed
- * with it. 0 the first time, and always in a run that is not paced (OPENRAC_UNCAPPED). */
-uint32_t openrac_game_tick_work(uint32_t period_units);
+/* How long ago the tick that runs now was due to begin, in units of which a tick of the game has
+ * `period_units`. A game's own frame clock (rac1: EE timer 1, which its main loop reads to make
+ * up for a field it was late by) is fed with it after the tick's update and draw: the game then
+ * runs its update once more when it is a field behind the clock, not whenever a tick's work is
+ * longer than a field. What a tick is late by carries to the next, so ticks that take a little
+ * over a field run one update each until a field has gone by. 0 before the first tick, and
+ * always in a run that is not paced (OPENRAC_UNCAPPED). */
+uint32_t openrac_game_tick_late(uint32_t period_units);
+
+/* The tick's vsync does not wait for the next tick to be due: the game owes an update, which the
+ * next tick runs ahead of its own in the time the wait would have taken. */
+void openrac_game_next_tick_now(void);
 
 /* Plays a PSS movie from the disc in the window, blocking as the game's own player does: `bytes`
  * bytes at sector `lsn`, the ADPCM channel `channel` (the language; channel 0 when the file has no

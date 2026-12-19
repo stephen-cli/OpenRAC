@@ -211,9 +211,8 @@ void apply_writes() {
 // before the first).
 std::chrono::steady_clock::time_point g_tick_resumed{};
 
-// What openrac_game_tick_work measures from: when it was last asked, and the waits since.
-std::chrono::steady_clock::time_point g_work_from{};
-std::chrono::steady_clock::duration g_work_waited{};
+// Set by openrac_game_next_tick_now for the vsync that follows (the game's thread, both).
+bool g_next_tick_now = false;
 
 // [debug tools] The game's tick length, stretched by the overlay's slow motion (debug_overlay.h).
 std::chrono::microseconds tick_period() {
@@ -331,14 +330,22 @@ int vsync() {
         // (not after a long stop, a level loading: the count below starts again from now).
         const bool counted = g_next_frame.time_since_epoch().count() != 0
                              && now <= g_next_frame + std::chrono::milliseconds(100);
+        // Where the game's frame clock is fed with what a tick is late by
+        // (openrac_game_tick_late), the game makes up for a field of it itself with its next
+        // double update: the window leaves a frame out only for what is past that.
+#if defined(__lv2ppu__)
+        const auto made_up_next = period;
+#else
+        const std::chrono::microseconds made_up_next{0};
+#endif
         frontend::set_tick(
             g_next_frame.time_since_epoch().count() == 0 || now > g_next_frame + period
                 ? now
                 : g_next_frame,
             period,
-            counted && now > g_next_frame + made_up
-                ? std::chrono::duration<double>(now - g_next_frame - made_up)
-                                          : std::chrono::duration<double>(0.0),
+            counted && now > g_next_frame + made_up + made_up_next
+                ? std::chrono::duration<double>(now - g_next_frame - made_up - made_up_next)
+                : std::chrono::duration<double>(0.0),
             counted && g_tick_resumed.time_since_epoch().count() != 0
                 ? std::chrono::duration<double>(now - g_tick_resumed)
                 : std::chrono::duration<double>(0.0)
@@ -567,9 +574,10 @@ int vsync() {
         if (!render_pending) {
             wait.emplace("wait", profiling::ZoneColour::Idle);
         }
-        const auto wait_began = steady_clock::now();
-        precise_wait::until(g_next_frame);
-        g_work_waited += steady_clock::now() - wait_began;
+        // A tick that owes an update starts it now (openrac_game_next_tick_now).
+        if (!std::exchange(g_next_tick_now, false)) {
+            precise_wait::until(g_next_frame);
+        }
     }
 #ifdef OPENRAC_FRONTEND
     openrac::platform::
@@ -594,18 +602,21 @@ int vsync() {
 
 }  // namespace openrac::program
 
-uint32_t openrac_game_tick_work(uint32_t period_units) {
+void openrac_game_next_tick_now(void) {
+    openrac::program::g_next_tick_now = true;
+}
+
+uint32_t openrac_game_tick_late(uint32_t period_units) {
     using namespace std::chrono;
     using namespace openrac::program;
-    const auto now = steady_clock::now();
     double periods = 0.0;
     // A run that is not paced has no field to be late by: its ticks are the same every time.
     static const bool uncapped = openrac::env::flag(openrac::env::Var::Uncapped);
-    if (g_work_from.time_since_epoch().count() != 0 && !uncapped) {
-        periods = duration<double>(now - g_work_from - g_work_waited) / tick_period();
+    // g_next_frame is when the tick that runs now was due to begin (vsync waited for it, or the
+    // tick before ended past it).
+    if (g_next_frame.time_since_epoch().count() != 0 && !uncapped) {
+        periods = duration<double>(steady_clock::now() - g_next_frame) / tick_period();
     }
-    g_work_from = now;
-    g_work_waited = {};
     // A long stop (a level loading) is no more than a few ticks to the game.
     return static_cast<uint32_t>(std::clamp(periods, 0.0, 4.0) * period_units);
 }
