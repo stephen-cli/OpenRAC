@@ -98,6 +98,12 @@ next instance gets at once, and a piece outgrown goes to the next stream
 of its size two frames on. Veldin's 1,388 lit instances take 2.7 MB. A
 vertex with a slot gets no viewer's sun.
 
+A shrub fading in at its draw distance is drawn among the blended mobys
+(`LevelScene::add_shrub_effects`), by `moby.vp`: that program reads
+attribute 13 the same way, and the layer binds a lit instance's stream
+in the mobys' passes too. Without it a fading shrub had its stored
+vertex colours until it was drawn whole, and changed colour there.
+
 `effect.vp` is `effect.vert`: world positions through the camera, the
 strip's fog line, and `direct.fp`'s numbers handed on as `direct.vp`
 hands them.

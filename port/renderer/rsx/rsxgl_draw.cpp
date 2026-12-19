@@ -2414,7 +2414,9 @@ struct Instances {
             model = instance_values(mesh::kModel, model_stride);
             tint = instance_values(mesh::kTint, tint_stride);
         }
-        if (kind == ProgramKind::Mesh) {
+        // A lit tie or shrub among the mobys too: a shrub fading in at its draw distance is drawn
+        // with the blended mobys (LevelScene::add_shrub_effects).
+        if (kind == ProgramKind::Mesh || kind == ProgramKind::Moby) {
             lights = instance_values(mesh::kLights, lights_stride);
             const auto texture = g.images.find(g.texture[mesh::kLightUnit]);
             if (texture != g.images.end()) {
@@ -2545,9 +2547,10 @@ bool joints_of_draw(const Program& program, u32 first, u32 count, u32 width, u32
     return true;
 }
 
-// The light slots a tie's or shrub's draw names: null for another program's draw.
+// The light slots a tie's or shrub's draw names, in the mobys' passes too (a fading shrub): null
+// for another program's draw.
 const SlotsDrawn* slots_of_draw(const Program& program, u32 first, u32 count, u32 width) {
-    return drawn_kind(program) == ProgramKind::Mesh ? slots_drawn(first, count, width) : nullptr;
+    return program.kind == ProgramKind::Mesh ? slots_drawn(first, count, width) : nullptr;
 }
 
 // ---- Instances written in place ----

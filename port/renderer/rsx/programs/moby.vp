@@ -11,7 +11,8 @@
 #
 # The attributes are GL's locations: 0 position, 1 normal, 2 uv, 3 colour, 10 the four joints
 # (bytes, which the RSX hands over as parts of 255), 11 their weights, 12 the light slot (-2: a
-# vertex of a glow packet).
+# vertex of a glow packet; 0 or more: a lit tie's or shrub's, whose colour is attribute 13 as in
+# mesh.vp, where c[8].w is 1).
 #
 # Of the instance:
 #   c[16]         the moby's ambient colour; w: 1 where the instance has joints, else 0
@@ -137,6 +138,15 @@ MAD R10.xyz, R8.z, c[21], R10;
 MUL R10.xyz, R10, vertex.attrib[3];
 MIN R10.xyz, R10, c[20].w;
 MOV R10.w, vertex.attrib[3].w;
+# A lit shrub's vertex with a light slot takes the slot's colour and no sun, as in mesh.vp: a
+# shrub fading in at its draw distance is drawn among the blended mobys.
+SGE R9.x, vertex.attrib[12].x, c[11].y;
+MUL R9.x, R9.x, c[8].w;
+MUL R11, vertex.attrib[13], c[7].w;
+ADD R11, R11, -R10;
+MAD R10, R11, R9.x, R10;
+ADD R7.y, c[11].w, -R4.z;
+MAD R4.z, R7.y, R9.x, R4.z;
 # A glow packet's vertex in the moby's glow colour, unlit.
 SLT R11.x, vertex.attrib[12].x, c[24].z;
 MUL R11.x, R11.x, c[24].w;
