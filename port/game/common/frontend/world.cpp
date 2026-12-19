@@ -51,6 +51,7 @@
 #include "game/common/frontend/state.h"
 #include "game/common/mods.h"
 #include "game/common/particle_texture_cache.h"
+#include "openrac/sound_engine.h"
 #include "openrac/game_host.h"
 #include "openrac/guest.h"
 #include "options_menu.h"
@@ -321,6 +322,12 @@ void use_level(int number) {
         return;
     }
     crash::level_breadcrumb("level load started", wanted);
+    // The game stands still from here to the level's first picture: so does its sound.
+    struct SoundHold {
+        SoundHold() { openrac_sound_hold(1); }
+        ~SoundHold() { openrac_sound_hold(0); }
+    };
+    const SoundHold sound_hold;
     loaded_generation = openrac_game_mods_generation;
     loaded_props = props;
     g->loaded = wanted;

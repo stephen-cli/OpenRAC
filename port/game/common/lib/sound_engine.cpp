@@ -229,11 +229,16 @@ struct Stream {
     std::int32_t volume = audio::kFullVolume;
     std::int32_t group = 1;
     bool paused = false;
+    // Its group is paused (snd_PauseAllSoundsInGroup: the game's pause stops the speech of a help
+    // message, a stream of the speech group, with the group's sounds).
+    bool group_paused = false;
     // The output frames in which it has moved on (to count its share of the frames not heard).
     std::uint64_t mixed = 0;
 };
 
 std::vector<std::unique_ptr<Stream>> g_streams;
+// The holds not yet released (openrac_sound_hold).
+int g_holds = 0;
 std::uint32_t g_next_stream = 1;
 
 Stream* find_stream(std::uint32_t handle) {
@@ -377,7 +382,7 @@ void mix_streams(std::span<std::int16_t> out) {
             static_cast<double>(g_master[static_cast<std::size_t>(s.group)]) / audio::kFullVolume;
         const double gain = static_cast<double>(s.volume) / audio::kFullVolume * master * master;
 
-        for (std::size_t f = 0; f < frames && !s.parts.empty() && !s.paused;) {
+        for (std::size_t f = 0; f < frames && !s.parts.empty() && !s.paused && !s.group_paused;) {
             const Track& t = *s.parts.front().track;
             const Track* left = s.parts.front().left.get();
 
@@ -881,14 +886,29 @@ void openrac_sound_set_master_volume(int32_t group, int32_t volume) {
     player().set_master_volume(static_cast<std::size_t>(group), volume);
 }
 
+namespace {
+
+// The streams of the groups in `mask`, paused or not with their groups.
+void pause_streams_of(uint32_t mask, bool paused) {
+    for (auto& s : g_streams) {
+        if ((mask >> (static_cast<uint32_t>(s->group) & 31) & 1) != 0) {
+            s->group_paused = paused;
+        }
+    }
+}
+
+}  // namespace
+
 void openrac_sound_pause_groups(uint32_t mask) {
     std::lock_guard lock(g_lock);
     player().pause_groups(mask);
+    pause_streams_of(mask, true);
 }
 
 void openrac_sound_continue_groups(uint32_t mask) {
     std::lock_guard lock(g_lock);
     player().continue_groups(mask);
+    pause_streams_of(mask, false);
 }
 
 uint32_t openrac_sound_command(uint32_t command, const void* data, uint32_t size) {
@@ -1090,7 +1110,8 @@ int32_t openrac_stream_remaining_ms(uint32_t stream) {
     const double left = static_cast<double>(length) - s->position;
     // The frames rendered and not heard yet in which it moved on are still to come.
     const std::uint64_t unheard = g_rendered - heard_frames();
-    const double ahead_ms = t.ready && !s->paused ? static_cast<double>(std::min(unheard, s->mixed))
+    const bool moving = t.ready && !s->paused && !s->group_paused;
+    const double ahead_ms = moving ? static_cast<double>(std::min(unheard, s->mixed))
                                                         * 1000.0 / audio::kOutputRate
                                                   : 0.0;
     return static_cast<int32_t>(std::max(0.0, left) * 1000.0 / t.rate + ahead_ms);
@@ -1129,8 +1150,17 @@ void openrac_stream_set_volume(uint32_t stream, int32_t volume) {
     }
 }
 
+void openrac_sound_hold(int held) {
+    std::lock_guard lock(g_lock);
+    g_holds += held != 0 ? 1 : -1;
+}
+
 void openrac_sound_render(int16_t* interleaved, size_t frames) {
     std::lock_guard lock(g_lock);
+    if (g_holds > 0) {
+        std::fill(interleaved, interleaved + frames * 2, int16_t{0});
+        return;
+    }
     player().render(std::span(interleaved, frames * 2));
     mix_streams(std::span(interleaved, frames * 2));
     mix_mod_voices(std::span(interleaved, frames * 2));

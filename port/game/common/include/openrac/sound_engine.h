@@ -40,6 +40,10 @@ void openrac_sound_stop_all(void);
 void openrac_sound_set_master_volume(int32_t group, int32_t volume);
 void openrac_sound_pause_groups(uint32_t mask);
 void openrac_sound_continue_groups(uint32_t mask);
+/* While held (a count: each hold has its release), the engine renders silence and nothing in it
+ * moves on: the window's thread holds it for the time it stops the game to load a level, so that
+ * a scene's speech, which the game started on the tick before, does not run ahead of its picture. */
+void openrac_sound_hold(int held);
 
 /* One 989snd command from the EE's batch (u16 command, u16 size, then `size` bytes); returns the
  * IOP's reply word. Commands the port does not take yet answer 0. */

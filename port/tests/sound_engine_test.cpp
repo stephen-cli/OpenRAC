@@ -149,6 +149,28 @@ int main() {
     CHECK(now <= first - first / 8 + 1 && now >= first - first / 8 - 1);
     const std::int32_t fade = 0x400 * (interval - (first - now)) / interval;
     CHECK(fade > 0x400 / 2 - 0x20 && fade < 0x400 / 2 + 0x20);
+    // A pause of the stream's group holds it where it is, another group's does not, and the
+    // group's continue lets it go on (the speech of a help message under the game's pause).
+    openrac_sound_pause_groups(1u << 1);
+    render_ms(200);
+    const std::int32_t held = openrac_stream_remaining_ms(h);
+    render_ms(200);
+    CHECK(openrac_stream_remaining_ms(h) == held);
+    openrac_sound_pause_groups(1u << 4);
+    openrac_sound_continue_groups(1u << 4);
+    render_ms(200);
+    CHECK(openrac_stream_remaining_ms(h) == held);
+    openrac_sound_continue_groups(1u << 1);
+    render_ms(400);
+    CHECK(openrac_stream_remaining_ms(h) < held - 100);
+    // A held engine stands still, and goes on from where it was when released.
+    const std::int32_t before_hold = openrac_stream_remaining_ms(h);
+    openrac_sound_hold(1);
+    render_ms(300);
+    CHECK(openrac_stream_remaining_ms(h) == before_hold);
+    openrac_sound_hold(0);
+    render_ms(300);
+    CHECK(openrac_stream_remaining_ms(h) < before_hold - 100);
     openrac_stream_stop(h);
     CHECK(!openrac_stream_live(h));
 

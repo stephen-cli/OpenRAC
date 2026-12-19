@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -178,6 +179,20 @@ void report_health() {
     g_health = {now, 0, 0.0, 0.0};
 }
 
+// When the game's last tick ended (audio_tick), on SDL's clock; 0 before the first.
+std::atomic<std::uint64_t> g_last_tick_ms{0};
+
+// Whether the game has stood still for longer than a few ticks last (a level's first pictures
+// being made, a file read inside a tick). Its sound stands with it: a cutscene's speech that ran
+// on through a stop of a second was a second ahead of its picture from there to its end. A stop
+// shorter than this is heard through, as a gap in the music would be worse than the stop.
+bool game_stands() {
+    constexpr std::uint64_t kStoodMs = 66;
+    const std::uint64_t last = g_last_tick_ms.load(std::memory_order_relaxed);
+    const std::uint64_t now = SDL_GetTicks();
+    return last != 0 && now > last && now - last > kStoodMs;
+}
+
 }  // namespace
 #endif
 
@@ -187,6 +202,7 @@ bool audio_ticked() {
 
 void audio_tick() {
 #ifdef OPENRAC_FRONTEND
+    g_last_tick_ms.store(SDL_GetTicks(), std::memory_order_relaxed);
     if (!audio_ticked() || !g_window) {
         return;
     }
@@ -216,7 +232,11 @@ void open_sound(bool report) {
     g_sound = platform::AudioOutput::open(
         why,
         [](std::span<std::int16_t> samples) {
-            openrac_sound_render(samples.data(), samples.size() / 2);
+            if (game_stands()) {
+                std::fill(samples.begin(), samples.end(), std::int16_t{0});
+            } else {
+                openrac_sound_render(samples.data(), samples.size() / 2);
+            }
             audio::ui_sounds::mix(samples);  // the menu's tones over the game's sound
 
             // The player's volume (settings.h): at 0 the output is silence itself.
