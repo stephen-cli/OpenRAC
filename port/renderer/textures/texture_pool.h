@@ -22,6 +22,7 @@
 
 #pragma once
 
+#include <future>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -420,6 +421,15 @@ private:
     texture_pack::CycleWatch m_cycles;
     texture_pack::LiveWatch m_live;  // uploads the game makes anew each tick: not dumped
     std::unordered_map<std::uint64_t, TextureHandle> m_distance_fields;  // by the source's content
+    // The fields being made on a thread of their own (distance_field, the PS3), by the source's
+    // content: a few at a time.
+    struct PendingField {
+        std::uint64_t hash = 0;
+        std::future<Rgba8Image> image;
+        std::string name;
+    };
+    static constexpr std::size_t kMostPendingFields = 2;
+    std::vector<PendingField> m_pending_fields;
     // The field last given for a handle, with a sample of its texels (distance_field).
     std::unordered_map<TextureHandle, std::pair<std::uint64_t, TextureHandle>> m_field_of_handle;
 

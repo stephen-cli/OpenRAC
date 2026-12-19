@@ -3,6 +3,7 @@
 
 #include "renderer/textures/texture_pool.h"
 
+#include <future>
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -1444,6 +1445,131 @@ std::vector<float> distance_2d(const std::vector<std::uint8_t>& inside, int w, i
 
 }  // namespace
 
+// The distance field of `src`'s glyphs (TexturePool::distance_field), four times its size: a
+// function of the image alone, so that it can be made off the frame's thread.
+static Rgba8Image field_of(const Rgba8Image& src, bool full_alpha) {
+    constexpr int kScale = 4;
+    const int w = src.width * kScale;
+    const int h = src.height * kScale;
+    const float opaque = full_alpha ? 255.0f : 128.0f;
+    // The alpha as floats, converted once: the field reads each source texel some twenty times,
+    // and a byte made a float each time is a store and a load on a PowerPC (the field of a HUD
+    // page took a PS3 0.8 s).
+    std::vector<float> alpha_of(static_cast<std::size_t>(src.width * src.height));
+    for (std::size_t i = 0; i < alpha_of.size(); ++i) {
+        alpha_of[i] = static_cast<float>(src.pixels[i * 4 + 3]);
+    }
+    auto texel = [&](int x, int y) {
+        x = std::clamp(x, 0, src.width - 1);
+        y = std::clamp(y, 0, src.height - 1);
+        return alpha_of[static_cast<std::size_t>(y * src.width + x)];
+    };
+    // The glyphs' shape: at least half as opaque as the glyph is nearby (a source texel's 5 x 5
+    // neighbourhood), so a font that fades its glyphs downwards in their alpha keeps its lower part
+    // and one that does not keeps its weight; below a 32nd of opaque is always outside.
+    std::vector<float> local(static_cast<std::size_t>(src.width * src.height));
+    for (int y = 0; y < src.height; ++y) {
+        for (int x = 0; x < src.width; ++x) {
+            float m = 0.0f;
+            for (int dy = -2; dy <= 2; ++dy) {
+                for (int dx = -2; dx <= 2; ++dx) {
+                    m = std::max(m, texel(x + dx, y + dy));
+                }
+            }
+            local[static_cast<std::size_t>(y * src.width + x)] = m;
+        }
+    }
+    auto local_at = [&](int x, int y) {
+        x = std::clamp(x, 0, src.width - 1);
+        y = std::clamp(y, 0, src.height - 1);
+        return local[static_cast<std::size_t>(y * src.width + x)];
+    };
+    // The glyphs' shape is read through a Catmull-Rom cubic of the alpha, not the bilinear filter:
+    // a bilinear edge bends at every source texel, so a 16-pixel glyph drawn large got lumpy curves
+    // (issue #380, the save list's planet names). The cubic's curves are smooth across texels, and
+    // it passes through every texel, so thin strokes, accents and the TM sign keep their weight.
+    auto smooth_alpha = [&](int x0, int y0, float fx, float fy) {
+        const auto weights = [](float t, float* out) {
+            const float t2 = t * t;
+            const float t3 = t2 * t;
+            out[0] = (-t3 + 2.0f * t2 - t) * 0.5f;
+            out[1] = (3.0f * t3 - 5.0f * t2 + 2.0f) * 0.5f;
+            out[2] = (-3.0f * t3 + 4.0f * t2 + t) * 0.5f;
+            out[3] = (t3 - t2) * 0.5f;
+        };
+        float wx[4];
+        float wy[4];
+        weights(fx, wx);
+        weights(fy, wy);
+        float sum = 0.0f;
+        for (int j = 0; j < 4; ++j) {
+            float row = 0.0f;
+            for (int i = 0; i < 4; ++i) {
+                row += wx[i] * texel(x0 - 1 + i, y0 - 1 + j);
+            }
+            sum += wy[j] * row;
+        }
+        return sum;
+    };
+    Rgba8Image out(w, h);
+    std::vector<std::uint8_t> inside(static_cast<std::size_t>(w * h)), outside(static_cast<std::size_t>(w * h));
+    // Each field column's two source columns and its weight, the same in every row.
+    std::vector<int> column0(static_cast<std::size_t>(w));
+    std::vector<float> column_weight(static_cast<std::size_t>(w));
+    for (int x = 0; x < w; ++x) {
+        const float sx = (static_cast<float>(x) + 0.5f) / kScale - 0.5f;
+        column0[static_cast<std::size_t>(x)] = static_cast<int>(std::floor(sx));
+        column_weight[static_cast<std::size_t>(x)] = sx - std::floor(sx);
+    }
+    in_bands(h, [&](int band_begin, int band_end) {
+        for (int y = band_begin; y < band_end; ++y) {
+            const float sy = (static_cast<float>(y) + 0.5f) / kScale - 0.5f;
+            const int y0 = static_cast<int>(std::floor(sy));
+            const float fy = sy - static_cast<float>(y0);
+            for (int x = 0; x < w; ++x) {
+                const int x0 = column0[static_cast<std::size_t>(x)];
+                const float fx = column_weight[static_cast<std::size_t>(x)];
+                // Only the alpha is filtered: the field is made from it alone.
+                const float a00 = texel(x0, y0), a10 = texel(x0 + 1, y0);
+                const float a01 = texel(x0, y0 + 1), a11 = texel(x0 + 1, y0 + 1);
+                const float alpha = smooth_alpha(x0, y0, fx, fy);
+                const std::size_t i = static_cast<std::size_t>(y * w + x);
+                // R: the glyph's own opacity here, from the nearest opaque-enough texel of the four (so
+                // it holds up to the edge instead of fading with the filter), 0..1 as 0..255.
+                const float near_alpha = std::max(std::max(a00, a10), std::max(a01, a11));
+                const float near_local =
+                    (local_at(x0, y0) * (1.0f - fx) + local_at(x0 + 1, y0) * fx) * (1.0f - fy)
+                    + (local_at(x0, y0 + 1) * (1.0f - fx) + local_at(x0 + 1, y0 + 1) * fx) * fy;
+                const float edge = std::max(near_local * 0.5f, opaque / 32.0f);
+                const float own = alpha >= edge
+                                      ? std::max(alpha, std::min(near_alpha, alpha * 2.0f))
+                                      : near_alpha;
+                out.pixels[i * 4 + 0] =
+                    static_cast<std::uint8_t>(std::clamp(own / opaque, 0.0f, 1.0f) * 255.0f + 0.5f);
+                out.pixels[i * 4 + 1] = 0;
+                out.pixels[i * 4 + 2] = 0;
+                inside[i] = alpha >= edge;
+                outside[i] = !inside[i];
+            }
+        }
+    });
+    const float spread = 2.0f * kScale;  // two source texels either side of the edge
+    const std::vector<float> to_inside = distance_2d(inside, w, h, 2 * kScale);
+    const std::vector<float> to_outside = distance_2d(outside, w, h, 2 * kScale);
+    in_bands(h, [&](int band_begin, int band_end) {
+        for (std::size_t i = static_cast<std::size_t>(band_begin * w);
+             i < static_cast<std::size_t>(band_end * w);
+             ++i) {
+            const float signed_distance =
+                inside[i] ? std::sqrt(to_outside[i]) : -std::sqrt(to_inside[i]);
+            const float value = 0.5f + signed_distance / (2.0f * spread);
+            out.pixels[i * 4 + 3] =
+                static_cast<std::uint8_t>(std::clamp(value, 0.0f, 1.0f) * 255.0f + 0.5f);
+        }
+    });
+    return out;
+}
+
 TextureHandle TexturePool::distance_field(TextureHandle source) {
     const Rgba8Image& src = image(source);
     if (src.width <= 0 || src.height <= 0) {
@@ -1484,122 +1610,45 @@ TextureHandle TexturePool::distance_field(TextureHandle source) {
         m_resting_fields.erase(resting);
         return add_field(std::move(field.image), std::move(field.name), hash, sample, source);
     }
+    const bool full_alpha = alpha_scale(source) == AlphaScale::Full;
+#if defined(__lv2ppu__)
+    // On the PS3 a field is some hundreds of milliseconds of its processor, a stop a player
+    // sees when a menu opens: it is made on a thread of its own, and until it is there the
+    // glyphs are drawn from the page as it is.
+    const auto pending = std::find_if(
+        m_pending_fields.begin(), m_pending_fields.end(), [hash](const PendingField& field) {
+            return field.hash == hash;
+        }
+    );
+    if (pending != m_pending_fields.end()) {
+        if (pending->image.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            return source;
+        }
+        Rgba8Image made = pending->image.get();
+        std::string made_name = std::move(pending->name);
+        m_pending_fields.erase(pending);
+        ++m_fields_made;
+        return add_field(std::move(made), std::move(made_name), hash, sample, source);
+    }
+    if (m_pending_fields.size() < kMostPendingFields) {
+        m_pending_fields.push_back(
+            {hash,
+             std::async(
+                 std::launch::async,
+                 [copy = src, full_alpha] { return field_of(copy, full_alpha); }
+             ),
+             name(source) + " (distance field)"}
+        );
+    }
+    return source;
+#else
     // Timed apart in a capture: the HUD's frame that makes one is a hitch.
     const stats::Scope timing("distance field");
-    constexpr int kScale = 4;
-    const int w = src.width * kScale;
-    const int h = src.height * kScale;
-    const float opaque = alpha_scale(source) == AlphaScale::Full ? 255.0f : 128.0f;
-    auto texel = [&](int x, int y, int c) {
-        x = std::clamp(x, 0, src.width - 1);
-        y = std::clamp(y, 0, src.height - 1);
-        return static_cast<float>(src.pixels[static_cast<std::size_t>((y * src.width + x) * 4 + c)]);
-    };
-    // The glyphs' shape: at least half as opaque as the glyph is nearby (a source texel's 5 x 5
-    // neighbourhood), so a font that fades its glyphs downwards in their alpha keeps its lower part
-    // and one that does not keeps its weight; below a 32nd of opaque is always outside.
-    std::vector<float> local(static_cast<std::size_t>(src.width * src.height));
-    for (int y = 0; y < src.height; ++y) {
-        for (int x = 0; x < src.width; ++x) {
-            float m = 0.0f;
-            for (int dy = -2; dy <= 2; ++dy) {
-                for (int dx = -2; dx <= 2; ++dx) {
-                    m = std::max(m, texel(x + dx, y + dy, 3));
-                }
-            }
-            local[static_cast<std::size_t>(y * src.width + x)] = m;
-        }
-    }
-    auto local_at = [&](int x, int y) {
-        x = std::clamp(x, 0, src.width - 1);
-        y = std::clamp(y, 0, src.height - 1);
-        return local[static_cast<std::size_t>(y * src.width + x)];
-    };
-    // The glyphs' shape is read through a Catmull-Rom cubic of the alpha, not the bilinear filter:
-    // a bilinear edge bends at every source texel, so a 16-pixel glyph drawn large got lumpy curves
-    // (issue #380, the save list's planet names). The cubic's curves are smooth across texels, and
-    // it passes through every texel, so thin strokes, accents and the TM sign keep their weight.
-    auto smooth_alpha = [&](int x0, int y0, float fx, float fy) {
-        const auto weights = [](float t, float* out) {
-            const float t2 = t * t;
-            const float t3 = t2 * t;
-            out[0] = (-t3 + 2.0f * t2 - t) * 0.5f;
-            out[1] = (3.0f * t3 - 5.0f * t2 + 2.0f) * 0.5f;
-            out[2] = (-3.0f * t3 + 4.0f * t2 + t) * 0.5f;
-            out[3] = (t3 - t2) * 0.5f;
-        };
-        float wx[4];
-        float wy[4];
-        weights(fx, wx);
-        weights(fy, wy);
-        float sum = 0.0f;
-        for (int j = 0; j < 4; ++j) {
-            float row = 0.0f;
-            for (int i = 0; i < 4; ++i) {
-                row += wx[i] * texel(x0 - 1 + i, y0 - 1 + j, 3);
-            }
-            sum += wy[j] * row;
-        }
-        return sum;
-    };
-    Rgba8Image out(w, h);
-    std::vector<std::uint8_t> inside(static_cast<std::size_t>(w * h)), outside(static_cast<std::size_t>(w * h));
-    // Each field column's two source columns and its weight, the same in every row.
-    std::vector<int> column0(static_cast<std::size_t>(w));
-    std::vector<float> column_weight(static_cast<std::size_t>(w));
-    for (int x = 0; x < w; ++x) {
-        const float sx = (static_cast<float>(x) + 0.5f) / kScale - 0.5f;
-        column0[static_cast<std::size_t>(x)] = static_cast<int>(std::floor(sx));
-        column_weight[static_cast<std::size_t>(x)] = sx - std::floor(sx);
-    }
-    in_bands(h, [&](int band_begin, int band_end) {
-        for (int y = band_begin; y < band_end; ++y) {
-            const float sy = (static_cast<float>(y) + 0.5f) / kScale - 0.5f;
-            const int y0 = static_cast<int>(std::floor(sy));
-            const float fy = sy - static_cast<float>(y0);
-            for (int x = 0; x < w; ++x) {
-                const int x0 = column0[static_cast<std::size_t>(x)];
-                const float fx = column_weight[static_cast<std::size_t>(x)];
-                // Only the alpha is filtered: the field is made from it alone.
-                const float a00 = texel(x0, y0, 3), a10 = texel(x0 + 1, y0, 3);
-                const float a01 = texel(x0, y0 + 1, 3), a11 = texel(x0 + 1, y0 + 1, 3);
-                const float alpha = smooth_alpha(x0, y0, fx, fy);
-                const std::size_t i = static_cast<std::size_t>(y * w + x);
-                // R: the glyph's own opacity here, from the nearest opaque-enough texel of the four (so
-                // it holds up to the edge instead of fading with the filter), 0..1 as 0..255.
-                const float near_alpha = std::max(std::max(a00, a10), std::max(a01, a11));
-                const float near_local =
-                    (local_at(x0, y0) * (1.0f - fx) + local_at(x0 + 1, y0) * fx) * (1.0f - fy)
-                    + (local_at(x0, y0 + 1) * (1.0f - fx) + local_at(x0 + 1, y0 + 1) * fx) * fy;
-                const float edge = std::max(near_local * 0.5f, opaque / 32.0f);
-                const float own = alpha >= edge
-                                      ? std::max(alpha, std::min(near_alpha, alpha * 2.0f))
-                                      : near_alpha;
-                out.pixels[i * 4 + 0] =
-                    static_cast<std::uint8_t>(std::clamp(own / opaque, 0.0f, 1.0f) * 255.0f + 0.5f);
-                out.pixels[i * 4 + 1] = 0;
-                out.pixels[i * 4 + 2] = 0;
-                inside[i] = alpha >= edge;
-                outside[i] = !inside[i];
-            }
-        }
-    });
-    const float spread = 2.0f * kScale;  // two source texels either side of the edge
-    const std::vector<float> to_inside = distance_2d(inside, w, h, 2 * kScale);
-    const std::vector<float> to_outside = distance_2d(outside, w, h, 2 * kScale);
-    in_bands(h, [&](int band_begin, int band_end) {
-        for (std::size_t i = static_cast<std::size_t>(band_begin * w);
-             i < static_cast<std::size_t>(band_end * w);
-             ++i) {
-            const float signed_distance =
-                inside[i] ? std::sqrt(to_outside[i]) : -std::sqrt(to_inside[i]);
-            const float value = 0.5f + signed_distance / (2.0f * spread);
-            out.pixels[i * 4 + 3] =
-                static_cast<std::uint8_t>(std::clamp(value, 0.0f, 1.0f) * 255.0f + 0.5f);
-        }
-    });
     ++m_fields_made;
-    return add_field(std::move(out), name(source) + " (distance field)", hash, sample, source);
+    return add_field(
+        field_of(src, full_alpha), name(source) + " (distance field)", hash, sample, source
+    );
+#endif
 }
 
 TextureHandle TexturePool::add_field(
