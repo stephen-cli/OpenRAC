@@ -296,6 +296,34 @@ if(OPENRAC_PS3)
   target_link_libraries(openrac_renderer_rsx PUBLIC openrac_common -lrsx -lgcm_sys)
   openrac_warnings(openrac_renderer_rsx)
   target_link_libraries(openrac_platform PRIVATE openrac_renderer_rsx)
+  # The sound's SPU program (audio/cell): the mixer's voices played on an SPU, built by the
+  # toolchain's SPU compiler from the code the mixer plays them with, and embedded as the RSX
+  # programs are.
+  set(cell_generated "${CMAKE_CURRENT_BINARY_DIR}/generated/cell")
+  add_custom_command(OUTPUT "${cell_generated}/voices.spu"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${cell_generated}"
+    COMMAND spu-g++ -O2 -std=c++17 -fno-exceptions -fno-rtti -Wall -Wextra -Werror
+            "-I$ENV{PS3DEV}/spu/include" "-I${CMAKE_CURRENT_SOURCE_DIR}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/audio/cell/voices.cpp"
+            -o "${cell_generated}/voices.spu" "-L$ENV{PS3DEV}/spu/lib" -lsputhread
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/audio/cell/voices.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/audio/cell/voice_job.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/audio/voice_core.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/audio/envelope.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/audio/gaussian.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets/sound/adpcm_frame.h"
+    VERBATIM)
+  add_custom_command(OUTPUT "${cell_generated}/cell_programs.h"
+    COMMAND "${CMAKE_COMMAND}" "-DINPUTS=${cell_generated}/voices.spu"
+            "-DOUTPUT=${cell_generated}/cell_programs.h"
+            "-DNAMESPACE=openrac::audio::cell::programs"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/renderer/rsx/programs/embed.cmake"
+    DEPENDS "${cell_generated}/voices.spu"
+            "${CMAKE_CURRENT_SOURCE_DIR}/renderer/rsx/programs/embed.cmake"
+    VERBATIM)
+  target_sources(openrac_audio PRIVATE audio/cell/voice_worker.cpp
+                 "${cell_generated}/cell_programs.h")
+  target_include_directories(openrac_audio PRIVATE "${cell_generated}")
   # The layer checked by its pictures, a program for the console (tools/ps3/rsxgl-test).
   add_executable(openrac-rsxgl-test tools/ps3/rsxgl-test/main.cpp)
   target_link_libraries(openrac-rsxgl-test PRIVATE openrac_renderer_rsx)

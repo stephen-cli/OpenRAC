@@ -24,16 +24,9 @@
 #include <vector>
 
 #include "assets/bytes.h"
+#include "assets/sound/adpcm_frame.h"
 
 namespace openrac::assets {
-
-inline constexpr std::size_t kAdpcmFrameBytes = 16;
-inline constexpr std::size_t kAdpcmFrameSamples = 28;
-
-// Frame flags (byte 1).
-inline constexpr u8 kAdpcmFlagEnd = 1;
-inline constexpr u8 kAdpcmFlagRepeat = 2;
-inline constexpr u8 kAdpcmFlagLoopStart = 4;
 
 // Which rounding the prediction uses. Nothing on the disc decides between
 // the two: one prediction differs by up to 2 LSB and the error then feeds the
@@ -44,13 +37,6 @@ enum class AdpcmRounding : u8 {
     // s += (K0 * h1) >> 6; s += (K1 * h2) >> 6, as OpenGOAL's voice decoder
     // does it (game/sound/common/voice.cpp); kept for trace comparisons.
     Truncated,
-};
-
-// The decoder's history: the two previous output samples (h1 the newest),
-// zero when a voice keys on.
-struct AdpcmHistory {
-    int h1 = 0;
-    int h2 = 0;
 };
 
 // Decodes one frame (`frame` holds at least 16 bytes) and updates `history`.

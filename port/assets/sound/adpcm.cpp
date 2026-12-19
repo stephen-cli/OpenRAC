@@ -12,38 +12,29 @@
 
 namespace openrac::assets {
 
-namespace {
-
-// The prediction coefficients (in 1/64), indexed by the filter nibble: the
-// hardware's, as psx-spx lists them.
-constexpr int kPositive[5] = {0, 60, 115, 98, 122};
-constexpr int kNegative[5] = {0, 0, -52, -55, -60};
-
-}  // namespace
-
 std::array<s16, kAdpcmFrameSamples> decode_adpcm_frame(
     const u8* frame, AdpcmHistory& history, AdpcmRounding rounding
 ) {
+    std::array<s16, kAdpcmFrameSamples> out{};
+
+    if (rounding == AdpcmRounding::Rounded) {
+        decode_adpcm_frame_rounded(frame, history, out.data());
+        return out;
+    }
+
     const int shift = frame[0] & 0x0f;
     const int filter = std::min(frame[0] >> 4, 4);
-    const int k0 = kPositive[filter];
-    const int k1 = kNegative[filter];
-    std::array<s16, kAdpcmFrameSamples> out{};
+    const int k0 = kAdpcmPositive[filter];
+    const int k1 = kAdpcmNegative[filter];
 
     // A frame holds two samples per byte after its 2-byte header, low nibble first.
     for (std::size_t i = 0; i < kAdpcmFrameSamples; ++i) {
         const int nibble = (frame[2 + i / 2] >> ((i & 1) * 4)) & 0x0f;
         // The nibble is the top four bits of a signed 16-bit value.
         int s = static_cast<s16>(static_cast<u16>(nibble << 12)) >> shift;
-
-        // The rounded form adds half a step before the shift; the other form truncates.
-        if (rounding == AdpcmRounding::Rounded) {
-            s += (k0 * history.h1 + k1 * history.h2 + 32) >> 6;
-        } else {
-            s += (k0 * history.h1) >> 6;
-            s += (k1 * history.h2) >> 6;
-        }
-
+        // Each product is cut on its own.
+        s += (k0 * history.h1) >> 6;
+        s += (k1 * history.h2) >> 6;
         s = std::clamp(s, -32768, 32767);
         history.h2 = history.h1;
         history.h1 = s;
@@ -118,8 +109,8 @@ FrameTry try_frame(
     std::span<const s16, kAdpcmFrameSamples> samples, int filter, int shift, AdpcmHistory history
 ) {
     FrameTry out;
-    const int k0 = kPositive[filter];
-    const int k1 = kNegative[filter];
+    const int k0 = kAdpcmPositive[filter];
+    const int k1 = kAdpcmNegative[filter];
     const int half = (1 << 12 >> shift) / 2;
 
     // A sample at a time, as what each nibble decodes to feeds the next one's prediction.

@@ -16,7 +16,10 @@ processors' memory or registers.
 | File | |
 |---|---|
 | `sound_player.h` | banks loaded, sounds played: each sound's grain script run at 240 Hz (tones, loops, registers, random choices, pitch bends, LFOs), tones allocated onto voices by priority, instance limits, master volume groups, pausing; the volume and pan curves computed, not copied |
-| `spu.h` | the voices: ADPCM decoded at the voice's address, Gaussian interpolation at its pitch, the envelope, left and right volume; 48 voices mixed at 48 kHz, streams queued part after part |
+| `spu.h` | the voices: ADPCM decoded at the voice's address, Gaussian interpolation at its pitch, the envelope, left and right volume; 48 voices mixed at 48 kHz a stretch at a time, streams queued part after part |
+| `voice_core.h` | what a voice's samples are made from and the loop that makes them, with no memory of its own: the same code on the mixer's processor and on an SPU |
+| `gaussian.h` | the interpolation's table and sum |
+| `cell/` | a PlayStation 3's SPU as the mixer's helper: `voice_job.h` a stretch of the voices as a job, `voices.cpp` the SPU's program (built by the SPU compiler), `voice_worker.h` the mixer's side |
 | `envelope.h` | the ADSR envelope |
 | `pitch.h` | notes to pitch words (the note table computed), pitch bend |
 | `reverb.h` | a native stereo reverb with the character of each of the library's effect types (measured results, not the library's tables) |

@@ -38,6 +38,9 @@
 #include "platform/audio.h"
 #include "settings.h"
 #endif
+#if defined(OPENRAC_FRONTEND) && defined(__lv2ppu__)
+#include "audio/cell/voice_worker.h"
+#endif
 
 namespace openrac::program {
 
@@ -222,6 +225,9 @@ void close_sound() {
     // The engine stops asking the output before the output goes.
     openrac_sound_set_unheard(nullptr, nullptr);
     g_sound.reset();
+#if defined(__lv2ppu__)
+    audio::cell::stop_voice_worker();
+#endif
     close_dump();
 }
 
@@ -229,6 +235,13 @@ void open_sound(bool report) {
     std::string why;
     const int ahead = ahead_frames();
     open_dump();
+#if defined(__lv2ppu__)
+    // The mixer's voices on an SPU (audio/cell): the output's thread shares the PPU's one core
+    // with the game's and the render thread.
+    if (std::string no_spu; !audio::cell::start_voice_worker(no_spu)) {
+        log::warn("sound: the voices are mixed on the PPU: {}", no_spu);
+    }
+#endif
     g_sound = platform::AudioOutput::open(
         why,
         [](std::span<std::int16_t> samples) {
