@@ -334,12 +334,17 @@ void set_camera(SceneFrame& frame) {
     auto& input = frame.input;
     const float picture_scale = frame.picture_scale;
     // Turned by the late camera latch (frontend/camera_latch.h) when it is on.
-    const auto state = turned_camera(
-        scene.has_prev_state && frame.output.alpha < 1.0f
-            ? blend_camera(scene.prev_state, scene.state, frame.output.alpha)
-            : scene.state,
-        {frame.output.latch_yaw, frame.output.latch_pivot}
-    );
+    // A state holds the tick's mobys: one is made only where the camera is blended or turned.
+    std::optional<host::GameState> moved;
+    if (scene.has_prev_state && frame.output.alpha < 1.0f) {
+        moved = blend_camera(scene.prev_state, scene.state, frame.output.alpha);
+    }
+    if (frame.output.latch_yaw != 0.0f) {
+        moved = turned_camera(
+            moved ? *moved : scene.state, {frame.output.latch_yaw, frame.output.latch_pivot}
+        );
+    }
+    const host::GameState& state = moved ? *moved : scene.state;
     renderer::Camera camera;
     camera.view = state.view();
     camera.target = state.camera_target;
