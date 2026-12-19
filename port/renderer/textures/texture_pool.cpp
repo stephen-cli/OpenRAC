@@ -343,6 +343,28 @@ std::vector<std::uint8_t> TexturePool::texture_raster(
         return reinterpret_at(up.data, up.dpsm, static_cast<int>(up.x), static_cast<int>(up.y), up_w, up_h, up.dbw,
                               tex0.tbp0 - up.dbp, tex0.psm, tw, th, std::max<std::uint32_t>(tex0.tbw, 1));
     }
+    const std::uint32_t tbw = std::max<std::uint32_t>(tex0.tbw, 1);
+    if (up.dpsm == gs::kPsmct32 && tex0.psm == gs::kPsmct24 && up.dbw == tbw
+        && static_cast<std::uint32_t>(std::max(tw, up_w)) <= tbw * 64) {
+        // 32-bit pixels read as 24-bit ones in a buffer of the same width (the game's animated
+        // effect textures, sent anew every few frames): each pixel lies where it was sent, and the
+        // reading is its three colour bytes.
+        std::vector<std::uint8_t> out(image_bytes(tex0.psm, tw, th));
+        const int columns = std::min(tw, up_w);
+        for (int y = 0; y < std::min(th, up_h); ++y) {
+            const std::uint8_t* from = up.data.data() + static_cast<std::size_t>(y * up_w) * 4;
+            std::uint8_t* to = out.data() + static_cast<std::size_t>(y * tw) * 3;
+            if (static_cast<std::size_t>(y * up_w + columns) * 4 > up.data.size()) {
+                break;
+            }
+            for (int x = 0; x < columns; ++x) {
+                to[x * 3] = from[x * 4];
+                to[x * 3 + 1] = from[x * 4 + 1];
+                to[x * 3 + 2] = from[x * 4 + 2];
+            }
+        }
+        return out;
+    }
     const bool both_16 = gs::bits_per_pixel(up.dpsm) == 16 && gs::bits_per_pixel(tex0.psm) == 16;
     if ((up.dpsm != tex0.psm && !both_16) || tw > tex0.width() || th > tex0.height()) {
         // Sent in one format and read in another (an 8-bit texture sent as
