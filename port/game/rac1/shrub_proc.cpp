@@ -309,6 +309,24 @@ Verdict judge_host(
     return out;
 }
 
+// The first test of judge_host, by its own sums in their order: whether it gives `culled`. Most
+// of a level's shrubs are, each tick; the test is asked first, of numbers held in registers
+// (judge_host keeps its sums in an array, and a number stored and read straight back stalls the
+// PS3's processor).
+bool host_culls(float s0, float s1, float s2, float s3, double distance, const HostView& v) {
+    const double r = s3;
+    const double rel0 = static_cast<double>(s0) - v.eye[0];
+    const double rel1 = static_cast<double>(s1) - v.eye[1];
+    const double rel2 = static_cast<double>(s2) - v.eye[2];
+    double z = 0.0;
+    z += v.rows[0][2] * rel0;
+    z += v.rows[1][2] * rel1;
+    z += v.rows[2][2] * rel2;
+    const double near_test = v.near_plane - (z + r);
+    const double far_test = (distance - r) - (z - r);
+    return far_test < 0 || !(near_test < 0);
+}
+
 // The billboard sprite of instance `matrices` (its 0x40-byte block) from the class's record
 // `record` (fade, width, height, bottom offset): turned about Z towards the eye (the direction
 // to the instance from it, normalised in 3D, its x and y kept), corners origin
@@ -451,8 +469,32 @@ std::vector<host::ShrubDraw> shrub_proc(
         const auto first = at<std::uint32_t>(ram, cls + 0x18);
         const auto record = at<std::uint32_t>(ram, cls + 0x1C);
         int opaque = 0;
+        // The class's instances where they lie in `ram`, when all of them do: their numbers are
+        // then read without a check of each address.
+        const std::uint32_t placed =
+            openrac_guest_ram_address_for_size(first, static_cast<std::uint32_t>(ram.size()));
+        const bool whole = on_host && placed + std::uint64_t{0x20} * instances <= ram.size();
+        const std::uint8_t* const base = ram.data();
         for (std::uint32_t n = 0; n < instances; ++n) {
             const std::uint32_t inst = first + 0x20 * n;
+            if (whole) {
+                const std::uint32_t at_inst = placed + 0x20 * n;
+                const u32 distance_bits = guest_memory::read_placed<u32>(base, at_inst + 0x10);
+                const bool capped = v.cap < static_cast<s32>(distance_bits);
+                if ((capped ? v.cap : static_cast<s32>(distance_bits)) == 0) {
+                    continue;
+                }
+                const double distance =
+                    capped ? host.cap : guest_memory::read_placed<float>(base, at_inst + 0x10);
+                if (host_culls(
+                        guest_memory::read_placed<float>(base, at_inst),
+                        guest_memory::read_placed<float>(base, at_inst + 4),
+                        guest_memory::read_placed<float>(base, at_inst + 8),
+                        guest_memory::read_placed<float>(base, at_inst + 0xC), distance, host
+                    )) {
+                    continue;
+                }
+            }
             const u32 draw_distance = at<u32>(ram, inst + 0x10);
             const std::uint8_t fade_distance = at<std::uint8_t>(ram, inst + 0x17);
             Verdict verdict;
