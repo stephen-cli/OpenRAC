@@ -2358,7 +2358,9 @@ void keep_tick(
     k.prev_matrices.added();
     k.water_impulses.swap(g->water_impulses);
     g->water_impulses.clear();
-    if (adjacent && k.has_state) {
+    // Read by the enhanced water alone (enhanced/renderer): where there is none, the tick's
+    // mobys are not gone through for their classes (0.12 ms of a PS3's tick on Kerwan).
+    if (adjacent && k.has_state && enhanced_graphics_available()) {
         water_projectile_impulses(*g->profile, state.mobys, k.prev_state.mobys, k.water_impulses);
     }
     k.prev_palette = std::move(k.palette);
