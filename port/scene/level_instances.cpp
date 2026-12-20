@@ -359,6 +359,7 @@ void LevelScene::build_groups(Layer layer, const std::vector<Instance>& instance
     const bool sphere_off = moby_sphere_culling_off();
     std::size_t used = 0;
     m_group_of_key.clear();
+    std::optional<stats::Scope> part(std::in_place, "group lists");
 
     // Each instance into the list of its key, a new list for a key not seen yet (first-seen order).
     for (const Instance& instance : instances) {
@@ -383,6 +384,7 @@ void LevelScene::build_groups(Layer layer, const std::vector<Instance>& instance
     }
     auto& groups = m_groups[static_cast<std::size_t>(layer)];
     auto& idle = m_idle[static_cast<std::size_t>(layer)];
+    part.emplace("group buffers and bounds");
     for (std::size_t i = 0; i < used; ++i) {
         const std::uint32_t model = m_grouping[i].key >> 6;
         // A live layer draws the same classes frame after frame: each keeps its vertex array and
@@ -625,7 +627,11 @@ void LevelScene::set_instances(Layer layer, const std::vector<Instance>& source)
     if (layer == Layer::Mobys
         && renderer::render_opt::enabled(renderer::render_opt::Opt::MobyPoseInPlace)
         && rewrite_mobys(instances)) {
+        stats::gauge("moby regroups", 0);
         return;
+    }
+    if (layer == Layer::Mobys) {
+        stats::gauge("moby regroups", 1);
     }
 
     auto& groups = m_groups[static_cast<std::size_t>(layer)];
