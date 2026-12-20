@@ -1139,14 +1139,20 @@ bool LevelScene::rewrite_mobys(const std::vector<Instance>& instances) {
     const bool native_gpu_bounds = gl::is_vulkan();
 
     // Each moby's attributes into its place; its bounds again only when its pose or sphere moved.
+    // A group none of whose mobys' attributes changed (crates, a level's standing machines) has
+    // them in its buffer already.
+    layout.changed.assign(groups.size(), 0);
     for (std::size_t n = 0; n < instances.size(); ++n) {
         Group& g = groups[layout.group[n]];
         const std::uint32_t slot = layout.slot[n];
         const InstanceData data = instance_data(instances[n]);
         const auto& sphere = instances[n].world_sphere;
+        const bool attributes =
+            std::memcmp(&g.cpu_instances[slot], &data, sizeof(data)) != 0;
         const bool moved =
-            std::memcmp(&g.cpu_instances[slot], &data, sizeof(data)) != 0
+            attributes
             || std::memcmp(layout.spheres[n].data(), sphere.data(), sizeof(sphere)) != 0;
+        layout.changed[layout.group[n]] |= attributes ? 1 : 0;
         g.cpu_instances[slot] = data;
         g.overlay_instances = g.overlay_instances || data.moby_light[3] > 1.5f;
         if (g.floats_on_water) {
@@ -1168,10 +1174,13 @@ bool LevelScene::rewrite_mobys(const std::vector<Instance>& instances) {
         }
     }
 
-    // Each group's instances sent, and what build_groups derives from them made again.
-    for (Group& g : groups) {
-        fill_group(g, g.cpu_instances, GL_STREAM_DRAW);
-        g.shadow_solid_instances = solid_shadow_instances(g.cpu_instances);
+    // Each changed group's instances sent, and what build_groups derives from them made again.
+    for (std::size_t index = 0; index < groups.size(); ++index) {
+        Group& g = groups[index];
+        if (layout.changed[index] != 0) {
+            fill_group(g, g.cpu_instances, GL_STREAM_DRAW);
+            g.shadow_solid_instances = solid_shadow_instances(g.cpu_instances);
+        }
         g.camera_valid = false;
         g.pvs_valid = false;
     }

@@ -803,6 +803,8 @@ private:
         std::vector<std::uint32_t> slot;
         std::vector<std::array<float, 4>> spheres;
         std::vector<std::uint32_t> filled;
+        // By group: 1 where an instance's attributes changed in this rewrite (rewrite_mobys).
+        std::vector<std::uint8_t> changed;
         bool sphere_off = false;  // OPENRAC_MOBY_SPHERE_CULL_OFF when the groups were made.
         bool valid = false;       // False until a regrouping, and after an upload or release.
     };
