@@ -2290,8 +2290,13 @@ void keep_tick(
     k.prev_matrices.clear();
     k.prev_spheres.clear();
     k.prev_poses.clear();
+    // The spheres and the poses are read only for a picture between two ticks.
+    const bool between = interpolating();
     for (std::size_t i = 0; adjacent && i < k.live.size() && i < k.addresses.size(); ++i) {
         k.prev_matrices[k.addresses[i]] = k.live[i].matrix;
+        if (!between) {
+            continue;
+        }
         k.prev_spheres[k.addresses[i]] = k.live[i].world_sphere;
         if (i < k.joints.size() && k.joints[i] > 0 && k.live[i].palette >= 0) {
             k.prev_poses[k.addresses[i]] = {k.live[i].palette, k.joints[i]};
@@ -2957,7 +2962,9 @@ bool prepare_frame(std::span<const std::uint8_t> ram) try {
     const auto started = std::chrono::steady_clock::now();
     PreparedTick prepared;
     prepared.level = g->loaded;
+    const std::uint64_t read_since = stats::game_part_clock();
     prepared.state = g->profile->read_state(ram, level);
+    stats::game_part("read state", read_since);
     static bool noting = false;  // the profile's diagnostics run (the game's thread, at its vsync)
     if (const bool recording = effects_dump::armed(); recording || noting) {
         const host::DiagnosticsInput diagnostics{
@@ -3045,7 +3052,9 @@ bool frame(std::span<const std::uint8_t> ram, std::uint32_t chain, std::uint32_t
         log_tick_state(ram, state, level, draws);
     }
     log_mobys_near_hero(ram, state);
+    part.emplace("2d path");
     auto packets = capture_2d_path(ram, chain, level, draws, debug);
+    part.reset();
     // Catch up before posing hundreds of objects for a picture that will never be displayed.
     if (pacing.late > pacing.period && g->skipped < kMostSkipped && g->index > 1 && world_ran
         && (draws & OPENRAC_DRAW_TERRAIN) != 0 && g->hud
