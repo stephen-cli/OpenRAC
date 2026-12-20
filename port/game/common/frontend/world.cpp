@@ -1198,12 +1198,17 @@ void particle_quads(std::span<const std::uint8_t> ram, const host::GameState& st
     const std::array<float, 3> right{-state.left[0], -state.left[1], -state.left[2]};
     const std::array<float, 3> down{-state.up[0], -state.up[1], -state.up[2]};
 
+    // A quad's depth and its place in `quads`: the order is sorted, not the quads themselves (a
+    // quad is some hundred bytes).
     struct Item {
         float depth;
-        renderer::EffectQuad quad;
+        std::uint32_t quad;
     };
 
     std::vector<Item> items;
+    std::vector<renderer::EffectQuad> quads;
+    items.reserve(g->particles.size());
+    quads.reserve(g->particles.size());
     // RAM cannot change during extraction. Resolve each visible address pair once,
     // retaining the content cache in particle_texture across passes/animation.
     game::ParticleTextureCache texture_cache;
@@ -1342,15 +1347,17 @@ void particle_quads(std::span<const std::uint8_t> ram, const host::GameState& st
         q.id = p.id;
         q.attachment = p.attachment;
         q.rigid = kind != 3;
-        items.push_back({z, q});
+        items.push_back({z, static_cast<std::uint32_t>(quads.size())});
+        quads.push_back(q);
     }
     stats::gauge("particle texture resolves", double(texture_resolves));
     stats::gauge("particle texture reuse", reuse_textures ? 1 : 0);
     std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
         return a.depth > b.depth;
     });
+    g->effects.reserve(g->effects.size() + items.size());
     for (const Item& it : items) {
-        g->effects.push_back(it.quad);
+        g->effects.push_back(quads[it.quad]);
     }
     g->particles.clear();
     g->sky_sprites.clear();
