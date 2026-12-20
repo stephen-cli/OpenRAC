@@ -1675,6 +1675,13 @@ void LevelScene::draw_layer(
                 }
                 record = first_draw_record(layer)
                          + static_cast<std::uint32_t>(static_cast<std::size_t>(pass) * groups.size() + gi);
+                // A group whose record was made of no draw (no primitive of its model is this
+                // pass's: most ties in the cutout and translucent passes) has nothing to replay.
+                const auto& drawless = m_drawless[static_cast<std::size_t>(layer)];
+                if (record - first_draw_record(layer) < drawless.size()
+                    && drawless[record - first_draw_record(layer)] != 0) {
+                    continue;
+                }
                 glBindVertexArray(g.vao);
                 if (glReplayDrawsOPENRAC(
                         record, backend_test.seen + backend_test.first[gi], g.count
@@ -1758,10 +1765,12 @@ void LevelScene::draw_layer(
             std::uint32_t run_first = 0;
             std::uint32_t run_count = 0;
             int run_material = -1;
+            bool group_drew = false;
             const auto flush = [&] {
                 if (run_count == 0) {
                     return;
                 }
+                group_drew = true;
                 const auto& original = m_materials[static_cast<std::size_t>(run_material)];
                 const bool enhanced_material = m_lighting && !state.depth_prepass;
                 const std::uint64_t variant =
@@ -1983,6 +1992,16 @@ void LevelScene::draw_layer(
             }
             if (record != 0) {
                 glRecordDrawsOPENRAC(0);
+                // Of all of its model's primitives none was this pass's: so it stays while the
+                // layer's records do (drop_draw_records).
+                if (!group_drew && primitives == &m_models[model].primitives) {
+                    auto& drawless = m_drawless[static_cast<std::size_t>(layer)];
+                    const std::size_t at = record - first_draw_record(layer);
+                    if (drawless.size() <= at) {
+                        drawless.resize(at + 1, 0);
+                    }
+                    drawless[at] = 1;
+                }
             }
             if (compact_indices) {
                 glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_indices);

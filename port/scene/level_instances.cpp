@@ -337,6 +337,7 @@ void LevelScene::test_by_backend(Layer layer, const renderer::GpuCullView& view)
 }
 
 void LevelScene::drop_draw_records(Layer layer) {
+    m_drawless[static_cast<std::size_t>(layer)].clear();
     if (glDropDrawRecordsOPENRAC != nullptr) {
         glDropDrawRecordsOPENRAC(first_draw_record(layer), kDrawRecordsALayer);
     }

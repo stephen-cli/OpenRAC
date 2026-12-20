@@ -730,6 +730,8 @@ private:
         return 1 + static_cast<std::uint32_t>(layer) * kDrawRecordsALayer;
     }
     int m_draw_records_chosen_by = -1;
+    // By a record's number in its layer: 1 where the record was made of no draw (draw_layer).
+    std::array<std::vector<std::uint8_t>, kLayerCount> m_drawless;
     void drop_draw_records(Layer layer);
     // Asks the backend to test the layer's instances against `view`, unless its bytes are of
     // it. They are there to read after glJoinInstanceTestsOPENRAC.
