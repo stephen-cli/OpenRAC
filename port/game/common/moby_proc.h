@@ -79,8 +79,17 @@ struct MobyProcFar {
 
     // The same of a moby's sphere and draw distance as its record holds them.
     bool culls(float s0, float s1, float s2, float s3, std::int32_t distance) const {
+        return reach_of(s0, s1, s2, s3, distance) == Reach::Culled;
+    }
+
+    // What moby_proc_distance's own first tests tell of a moby, by their sums: beyond its draw
+    // distance or behind the near plane, within both by more than the fade's 16 units (its fade
+    // is then 0x80), or near a limit, which the console's arithmetic settles.
+    enum class Reach : std::uint8_t { Culled, Whole, Near };
+
+    Reach reach_of(float s0, float s1, float s2, float s3, std::int32_t distance) const {
         if (!std::isfinite(s0) || !std::isfinite(s1) || !std::isfinite(s2) || !std::isfinite(s3)) {
-            return false;
+            return Reach::Near;
         }
         const float reach = static_cast<float>(distance < cap ? distance : cap) * 1024.0f;
         float z = 0.0f;
@@ -92,9 +101,20 @@ struct MobyProcFar {
         z += axis[2] * (s2 - eye[2]);
         size += std::fabs(s2) + eye_size[2];
         const float margin = size * 1.0e-4f + 16.0f;
-        return reach - z < -margin || near_plane - (s3 + z) > margin;
+        const float far_side = reach - z;
+        const float near_side = near_plane - (s3 + z);
+        if (far_side < -margin || near_side > margin) {
+            return Reach::Culled;
+        }
+        return far_side > 16384.0f + margin && near_side < -margin ? Reach::Whole : Reach::Near;
     }
 };
+
+/**
+ * moby_proc_distance_fade's test of the view's sides, of a moby's sphere (x y z r as its record
+ * holds them) that its distance tests pass: whether it leaves the moby out.
+ */
+bool moby_beyond_the_sides(const float* sphere, const GameState& state);
 
 /**
  * The same test for the freecam, which flies away from the game's camera: whether the moby is

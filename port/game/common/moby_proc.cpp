@@ -138,6 +138,10 @@ std::optional<std::uint8_t> moby_proc_distance(
 // the window drew them: rows thousands long, a cyan cover over the sky and the ground. The bound
 // is a tangent of 8, wider than any picture's field of view, so only such spheres are culled here
 // and every moby the wider pictures show is still drawn.
+// Never inlined: its two callers get the same sums, to the last bit.
+#if defined(__GNUC__)
+[[gnu::noinline]]
+#endif
 bool beyond_the_sides(
     const float* sphere, const renderer::Vec3& eye, const renderer::Vec3& forward
 ) {
@@ -152,6 +156,10 @@ bool beyond_the_sides(
 }
 
 }  // namespace
+
+bool moby_beyond_the_sides(const float* sphere, const GameState& state) {
+    return beyond_the_sides(sphere, state.camera_position, state.forward);
+}
 
 std::optional<std::uint8_t> moby_free_camera_reach(
     std::span<const std::uint8_t> ram, std::uint32_t moby, const GameState& state

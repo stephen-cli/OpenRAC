@@ -1662,7 +1662,9 @@ TickMobys pose_mobys(
     // has their gates (GameState::moby_gates), the ones the loop's first tests would not leave
     // out: a hidden one, one with a draw distance of 0 and one the far test culls are told here
     // from the gates, by the same tests, and neither their records nor their places in the list
-    // are read.
+    // are read. One the far test finds well within its reach, and the sides' test keeps, is
+    // marked (kWhole): its fade is 0x80, as the profile's call would say of it.
+    constexpr std::uint32_t kWhole = 0x80000000u;
     std::vector<std::uint32_t> order(state.mobys.size());
     {
         std::uint32_t* next = order.data();
@@ -1681,19 +1683,28 @@ TickMobys pose_mobys(
                 if ((gate.mode & 0x81) != 0 || gate.draw_distance == 0) {
                     continue;
                 }
+                std::uint32_t whole = 0;
                 if (far_tells
-                    && far_test.culls(
-                        gate.sphere[0], gate.sphere[1], gate.sphere[2], gate.sphere[3],
-                        gate.draw_distance
-                    )
                     && (no_own_camera
                         || std::none_of(
                             g->moby_cameras.begin(), g->moby_cameras.end(),
                             [&](const auto& c) { return c.first == state.mobys[i].address; }
                         ))) {
-                    continue;
+                    const host::MobyProcFar::Reach reach = far_test.reach_of(
+                        gate.sphere[0], gate.sphere[1], gate.sphere[2], gate.sphere[3],
+                        gate.draw_distance
+                    );
+                    if (reach == host::MobyProcFar::Reach::Culled) {
+                        continue;
+                    }
+                    if (reach == host::MobyProcFar::Reach::Whole) {
+                        if (host::moby_beyond_the_sides(gate.sphere.data(), state)) {
+                            continue;
+                        }
+                        whole = kWhole;
+                    }
                 }
-                *next++ = static_cast<std::uint32_t>(i);
+                *next++ = static_cast<std::uint32_t>(i) | whole;
             }
         }
         for (std::size_t i = first_ungated; i < state.mobys.size(); ++i) {
@@ -1702,9 +1713,10 @@ TickMobys pose_mobys(
         order.resize(static_cast<std::size_t>(next - order.data()));
     }
     for (std::size_t turn = 0; turn < order.size(); ++turn) {
-        const std::size_t index = order[turn];
+        const std::size_t index = order[turn] & ~kWhole;
+        const bool whole = (order[turn] & kWhole) != 0;
         if (turn + kAhead < order.size()) {
-            const host::LiveMoby& ahead = state.mobys[order[turn + kAhead]];
+            const host::LiveMoby& ahead = state.mobys[order[turn + kAhead] & ~kWhole];
             prefetch(&ahead);
             if (ahead.address + 0x100 <= ram.size()) {
                 prefetch(ram.data() + ahead.address);
@@ -1743,8 +1755,10 @@ TickMobys pose_mobys(
             // flies away from the game's camera, whose depth and sides it is not: a moby behind
             // Ratchet is in its view. Kept by its draw distance from the game's camera in any
             // direction, the window's own view of the freecam culls the rest.
-            if (far_test.usable() && !free_camera && m.address + 0x100 <= ram.size()
-                && far_test.culls(ram.data(), m.address)) {
+            if (whole) {
+                // Told from its gate: within its reach by more than the fade's 16 units.
+            } else if (far_test.usable() && !free_camera && m.address + 0x100 <= ram.size()
+                       && far_test.culls(ram.data(), m.address)) {
                 distance_fade = std::nullopt;
             } else if (free_camera) {
                 distance_fade = host::moby_free_camera_reach(ram, m.address, state);
