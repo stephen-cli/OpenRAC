@@ -45,6 +45,34 @@ struct Joint {
     }
 };
 
+// The helpers below return a few floats each. Called, each handed them back through memory, and
+// a number stored and read straight back stalls the PS3's processor some fifty cycles: a joint
+// made some ten such calls. Inlined, the floats stay in registers.
+#if defined(__GNUC__)
+#define OPENRAC_POSE_INLINE [[gnu::always_inline]] inline
+#else
+#define OPENRAC_POSE_INLINE inline
+#endif
+
+// A key's halfword as a float: the sum of its high byte's and its low byte's, from tables (both
+// whole numbers below 2^16, so the sum is the float the conversion gives). A whole number reaches
+// a float register through memory, the same stall, eight times a joint.
+struct HalfFloats {
+    std::array<f32, 256> high, low;
+};
+
+const HalfFloats& half_floats() {
+    static const HalfFloats made = [] {
+        HalfFloats tables{};
+        for (std::size_t i = 0; i < 256; ++i) {
+            tables.high[i] = static_cast<f32>(static_cast<s8>(i) * 256);
+            tables.low[i] = static_cast<f32>(i);
+        }
+        return tables;
+    }();
+    return made;
+}
+
 f32 from_bits(u32 bits) {
     f32 x;
     std::memcpy(&x, &bits, 4);
@@ -61,36 +89,39 @@ F3 trans_of(const MobyTransRecord& r) {
     };
 }
 
-// Joint j's quaternion from the frame's payload (zero lanes past its end), as floats.
-F4 quat_of(const MobyFrame& f, std::size_t j) {
+// Joint j's quaternion from the frame's payload (zero lanes past its end), as floats: each
+// halfword over 32768, a power of two, so the product by its inverse is the same number.
+OPENRAC_POSE_INLINE F4 quat_of(const MobyFrame& f, std::size_t j, const HalfFloats& halves) {
     F4 q{};
     const std::size_t at = 8 * j;
     const std::size_t lanes = at >= f.payload.size() ? 0 : std::min<std::size_t>(4, (f.payload.size() - at) / 2);
     for (std::size_t k = 0; k < lanes; ++k) {
-        const auto bits = static_cast<u16>(f.payload[at + 2 * k] | f.payload[at + 2 * k + 1] << 8);
-        q[k] = static_cast<f32>(static_cast<s16>(bits)) / 32768.0f;
+        q[k] = (halves.high[f.payload[at + 2 * k + 1]] + halves.low[f.payload[at + 2 * k]])
+               * (1.0f / 32768.0f);
     }
     return q;
 }
 
-F3 lerp(const F3& a, const F3& b, f32 u, f32 t) {
+OPENRAC_POSE_INLINE F3 lerp(const F3& a, const F3& b, f32 u, f32 t) {
     return {a[0] * u + b[0] * t, a[1] * u + b[1] * t, a[2] * u + b[2] * t};
 }
 
-F4 lerp(const F4& a, const F4& b, f32 u, f32 t) {
+OPENRAC_POSE_INLINE F4 lerp(const F4& a, const F4& b, f32 u, f32 t) {
     return {a[0] * u + b[0] * t, a[1] * u + b[1] * t, a[2] * u + b[2] * t, a[3] * u + b[3] * t};
 }
 
 // The shorter way round (b flipped when the dot product is negative), then normalised.
-F4 nlerp_flip(const F4& a, const F4& b, f32 u, f32 t) {
+OPENRAC_POSE_INLINE F4 nlerp_flip(const F4& a, const F4& b, f32 u, f32 t) {
     const f32 d = a[1] * b[1] + a[0] * b[0] + a[2] * b[2] + a[3] * b[3];
-    const F4 q = lerp(a, b, u, std::signbit(d) ? -t : t);
+    // The sign bit, read from the bits only for a zero or what is no number.
+    const bool negative = d < 0.0f || (!(d > 0.0f) && std::signbit(d));
+    const F4 q = lerp(a, b, u, negative ? -t : t);
     const f32 n = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
     const f32 scale = n > 0.0f ? 1.0f / std::sqrt(n) : 0.0f;
     return {q[0] * scale, q[1] * scale, q[2] * scale, q[3] * scale};
 }
 
-std::array<F3, 3> quat_rows(const F4& q) {
+OPENRAC_POSE_INLINE std::array<F3, 3> quat_rows(const F4& q) {
     const f32 x = q[0], y = q[1], z = q[2], w = q[3];
     const f32 x2 = x + x, y2 = y + y, z2 = z + z;
     const f32 xw2 = x2 * w, yw2 = y2 * w, zw2 = z2 * w;
@@ -104,7 +135,7 @@ std::array<F3, 3> quat_rows(const F4& q) {
 }
 
 // m's three axis rows times v.
-F3 turn(const std::array<F3, 4>& m, const F3& v) {
+OPENRAC_POSE_INLINE F3 turn(const std::array<F3, 4>& m, const F3& v) {
     return {
         m[0][0] * v[0] + m[1][0] * v[1] + m[2][0] * v[2],
         m[0][1] * v[0] + m[1][1] * v[1] + m[2][1] * v[2],
@@ -112,7 +143,7 @@ F3 turn(const std::array<F3, 4>& m, const F3& v) {
     };
 }
 
-F3 place(const std::array<F3, 4>& m, const F3& v) {
+OPENRAC_POSE_INLINE F3 place(const std::array<F3, 4>& m, const F3& v) {
     const F3 r = turn(m, v);
     return {r[0] + m[3][0], r[1] + m[3][1], r[2] + m[3][2]};
 }
@@ -144,6 +175,7 @@ std::optional<std::vector<JointMatrix>> evaluate_keys_host(
     }
     const f32 u = 1.0f - t;
     const std::size_t n = std::min(jc, kRecords);
+    const HalfFloats& halves = half_floats();
 
     // A parent the chain has not reached when its child is built (the game then reads the
     // parent's local values as a matrix): left to evaluate_keys.
@@ -196,7 +228,7 @@ std::optional<std::vector<JointMatrix>> evaluate_keys_host(
             }
         }
         for (std::size_t j = 0; j < n; ++j) {
-            joints[j].quat = quat_of(*fa, j);
+            joints[j].quat = quat_of(*fa, j, halves);
         }
     } else {
         std::array<F3, kRecords> scale_a;
@@ -249,8 +281,8 @@ std::optional<std::vector<JointMatrix>> evaluate_keys_host(
             if (translated[j]) {
                 joint.trans = lerp(joint.trans, joint.trans_b, u, t);
             }
-            const F4 qa = quat_of(*fa, j);
-            const F4 qb = quat_of(*fb, j);
+            const F4 qa = quat_of(*fa, j, halves);
+            const F4 qb = quat_of(*fb, j, halves);
             joint.quat = plain ? lerp(qa, qb, u, t) : nlerp_flip(qa, qb, u, t);
         }
     }
@@ -317,11 +349,11 @@ std::optional<std::vector<JointMatrix>> evaluate_keys_host(
                 }
                 return anim.rest[j];
             };
-            F4 q = quat_of(*l.a, j);
+            F4 q = quat_of(*l.a, j, halves);
             std::optional<F3> sc = find_scale(*l.a);
             F3 tr = find_trans(*l.a);
             if (lb != nullptr) {
-                const F4 qb = quat_of(*lb, j);
+                const F4 qb = quat_of(*lb, j, halves);
                 q = l.plain ? lerp(q, qb, lu, lt) : nlerp_flip(q, qb, lu, lt);
                 const std::optional<F3> sb = find_scale(*lb);
                 if (sc && sb) {
