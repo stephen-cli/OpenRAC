@@ -2346,7 +2346,7 @@ void keep_tick(
     // The spheres and the poses are read only for a picture between two ticks.
     const bool between = interpolating();
     for (std::size_t i = 0; adjacent && i < k.live.size() && i < k.addresses.size(); ++i) {
-        k.prev_matrices[k.addresses[i]] = k.live[i].matrix;
+        k.prev_matrices.add(k.addresses[i], k.live[i].matrix);
         if (!between) {
             continue;
         }
@@ -2355,6 +2355,7 @@ void keep_tick(
             k.prev_poses[k.addresses[i]] = {k.live[i].palette, k.joints[i]};
         }
     }
+    k.prev_matrices.added();
     k.water_impulses.swap(g->water_impulses);
     g->water_impulses.clear();
     if (adjacent && k.has_state) {

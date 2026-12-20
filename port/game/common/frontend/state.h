@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -61,6 +62,49 @@ enum class Var : std::uint16_t;
 
 namespace openrac::frontend {
 
+// A tick's matrix of each moby drawn in it, by the moby's address: filled whole each tick
+// (`add` each, then `added`), a row in the order of the addresses. A hash table gave each of a
+// tick's some 150 nodes back and took it again, 0.16 ms of a PS3's tick and at times a whole
+// millisecond.
+class MatricesByAddress {
+public:
+    void clear() { m_rows.clear(); }
+
+    void add(std::uint32_t address, const renderer::Mat4& matrix) {
+        m_rows.push_back({address, static_cast<std::uint32_t>(m_rows.size()), matrix});
+    }
+
+    // After a tick's adds. The mobys come in their table's order, which is their addresses': the
+    // row is nearly always in order as it is.
+    void added() {
+        const auto before = [](const Row& a, const Row& b) {
+            return a.address != b.address ? a.address < b.address : a.turn < b.turn;
+        };
+        if (!std::is_sorted(m_rows.begin(), m_rows.end(), before)) {
+            std::sort(m_rows.begin(), m_rows.end(), before);
+        }
+    }
+
+    // The matrix added for `address` (the last, of several), or null.
+    const renderer::Mat4* find(std::uint32_t address) const {
+        const auto after = std::upper_bound(
+            m_rows.begin(), m_rows.end(), address,
+            [](std::uint32_t a, const Row& row) { return a < row.address; }
+        );
+        return after != m_rows.begin() && (after - 1)->address == address ? &(after - 1)->matrix
+                                                                          : nullptr;
+    }
+
+private:
+    struct Row {
+        std::uint32_t address;
+        std::uint32_t turn;  // its place among the adds
+        renderer::Mat4 matrix;
+    };
+
+    std::vector<Row> m_rows;
+};
+
 // One tick's scene, as frame() read it from the game, for the frames drawn until the next tick
 // (between), and the last tick's camera and moby matrices to move them from.
 struct Kept {
@@ -71,7 +115,7 @@ struct Kept {
     bool has_state = false, has_prev_state = false;
     std::vector<scene::Instance> live;
     std::vector<std::uint32_t> addresses;  // each live moby's address, for its last matrix
-    std::unordered_map<std::uint32_t, renderer::Mat4> prev_matrices;
+    MatricesByAddress prev_matrices;
     std::unordered_map<std::uint32_t, std::array<float, 4>> prev_spheres;
     std::vector<scene::LevelScene::JointColumns> palette;
     std::vector<renderer::ShadowCapsule> shadows, prev_shadows;

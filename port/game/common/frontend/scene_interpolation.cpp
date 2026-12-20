@@ -27,17 +27,17 @@ std::vector<scene::Instance> blend_instances(const Kept& scene, float alpha) {
     if (alpha < 1.0f) {
         // Addresses align current instances with their previous transform.
         for (std::size_t n = 0; n < live.size() && n < scene.addresses.size(); ++n) {
-            auto it = scene.prev_matrices.find(scene.addresses[n]);
+            const renderer::Mat4* const it = scene.prev_matrices.find(scene.addresses[n]);
 
             // Newly spawned mobys have no previous transform.
-            if (it != scene.prev_matrices.end()) {
-                live[n].matrix = blend_matrix(it->second, live[n].matrix, alpha);
+            if (it != nullptr) {
+                live[n].matrix = blend_matrix(*it, live[n].matrix, alpha);
                 const auto sphere = scene.prev_spheres.find(scene.addresses[n]);
                 live[n].world_sphere = sphere == scene.prev_spheres.end()
                                            ? std::array<float, 4>{}
                                            : moby_sphere_envelope(
                                                  sphere->second,
-                                                 it->second,
+                                                 *it,
                                                  scene.live[n].world_sphere,
                                                  scene.live[n].matrix,
                                                  live[n].matrix
@@ -62,12 +62,12 @@ std::vector<scene::LevelScene::JointColumns> blend_palette(
         const auto pose = scene.prev_poses.find(scene.addresses[n]);
         const int first = live[n].palette;
         const int count = scene.joints[n];
-        const auto last = scene.prev_matrices.find(scene.addresses[n]);
+        const renderer::Mat4* const last = scene.prev_matrices.find(scene.addresses[n]);
 
         // Reused moby slots and changed skeletons start a new pose without blending.
         if (pose == scene.prev_poses.end() || first < 0 || count <= 0
-            || pose->second.second != count || last == scene.prev_matrices.end()
-            || !same_moby(last->second, scene.live[n].matrix)
+            || pose->second.second != count || last == nullptr
+            || !same_moby(*last, scene.live[n].matrix)
             || static_cast<std::size_t>(first) + static_cast<std::size_t>(count) > palette.size()) {
             continue;
         }
@@ -254,14 +254,14 @@ void blend_shadow_sets(SceneFrame& frame, float alpha) {
             scene.prev_shadow_sets.end(),
             [&](const renderer::ShadowSet& s) { return s.moby == set.moby; }
         );
-        const auto previous = scene.prev_matrices.find(set.moby);
+        const renderer::Mat4* const previous = scene.prev_matrices.find(set.moby);
         const auto now = std::find(scene.addresses.begin(), scene.addresses.end(), set.moby);
         // A reused slot or a changed proxy list has no endpoint to blend from.
         if (before == scene.prev_shadow_sets.end() || before->capsules.size() != set.capsules.size()
             || before->heights.has_value() != set.heights.has_value()
-            || previous == scene.prev_matrices.end() || now == scene.addresses.end()
+            || previous == nullptr || now == scene.addresses.end()
             || !same_moby(
-                previous->second,
+                *previous,
                 scene.live[static_cast<std::size_t>(now - scene.addresses.begin())].matrix
             )) {
             continue;
@@ -310,13 +310,13 @@ void blend_shadows(SceneFrame& frame) {
         return;
     }
 
-    const auto previous = scene.prev_matrices.find(scene.shadow_moby);
+    const renderer::Mat4* const previous = scene.prev_matrices.find(scene.shadow_moby);
     const auto now = std::find(scene.addresses.begin(), scene.addresses.end(), scene.shadow_moby);
 
     // A matching address alone does not prove that a reused moby slot still holds the same actor.
-    if (previous == scene.prev_matrices.end() || now == scene.addresses.end()
+    if (previous == nullptr || now == scene.addresses.end()
         || !same_moby(
-            previous->second,
+            *previous,
             scene.live[static_cast<std::size_t>(now - scene.addresses.begin())].matrix
         )) {
         return;

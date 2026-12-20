@@ -71,20 +71,16 @@ EffectParents effect_parents(const SceneFrame& frame) {
             continue;
         }
 
-        const auto previous = scene.prev_matrices.find(address);
+        const renderer::Mat4* const previous = scene.prev_matrices.find(address);
         const renderer::Mat4& current = scene.live[n].matrix;
 
-        if (previous == scene.prev_matrices.end() || !same_moby(previous->second, current)) {
+        if (previous == nullptr || !same_moby(*previous, current)) {
             continue;
         }
 
         parents.emplace(
             address,
-            EffectParent{
-                previous->second,
-                current,
-                blend_matrix(previous->second, current, frame.output.alpha)
-            }
+            EffectParent{*previous, current, blend_matrix(*previous, current, frame.output.alpha)}
         );
     }
 
@@ -180,10 +176,10 @@ CallbackParents owner_moves(const Kept& scene, float alpha) {
             const renderer::Mat4& now = scene.live[n].matrix;
             const float dx = now[12] - m.matrix[12], dy = now[13] - m.matrix[13],
                         dz = now[14] - m.matrix[14];
-            const auto last = scene.prev_matrices.find(scene.addresses[n]);
+            const renderer::Mat4* const last = scene.prev_matrices.find(scene.addresses[n]);
 
-            if (dx * dx + dy * dy + dz * dz < 1e-6f && last != scene.prev_matrices.end()) {
-                moves.emplace(m.address, std::pair{now, blend_matrix(last->second, now, alpha)});
+            if (dx * dx + dy * dy + dz * dz < 1e-6f && last != nullptr) {
+                moves.emplace(m.address, std::pair{now, blend_matrix(*last, now, alpha)});
                 break;
             }
         }
