@@ -1239,6 +1239,16 @@ void particle_quads(std::span<const std::uint8_t> ram, const host::GameState& st
             draw_coverage::particle(r[0], reason, updates[r[0]]);
         }
     };
+    // A particle's turn is a byte: its cosine and sine, worked out once for each of the 256 (the
+    // console's are the library's own code, a few microseconds a particle).
+    static const std::array<std::array<float, 2>, 256> turns = [] {
+        std::array<std::array<float, 2>, 256> made{};
+        for (std::size_t turn = 0; turn < made.size(); ++turn) {
+            const float theta = static_cast<float>(turn) * 6.2831853f / 256.0f;
+            made[turn] = {std::cos(theta), std::sin(theta)};
+        }
+        return made;
+    }();
     for (const State::Particle& p : g->particles) {
         const std::uint8_t* r = p.record.data();
         const int kind = r[1] & 3;
@@ -1267,9 +1277,8 @@ void particle_quads(std::span<const std::uint8_t> ram, const host::GameState& st
         }
         const float st[4][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};
         std::memcpy(q.st, st, sizeof(st));
-        const float theta = static_cast<float>(r[8]) * 6.2831853f / 256.0f;
-        const float c = std::cos(theta);
-        const float s = std::sin(theta);
+        const float c = turns[r[8]][0];
+        const float s = turns[r[8]][1];
         if (kind == 0) {
             const float h = f32(r + 0xC) / 210000.0f * (z / (z + 0.5f));
             float a[3];
