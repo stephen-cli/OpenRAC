@@ -123,10 +123,9 @@ renderer::Mat4 rotation_z(float a) {
 
 namespace {
 
-// read_live_moby into `live`, which is as LiveMoby starts. A level's 900 mobys are read each tick,
-// each into its place in the state's list: built apart and copied there, a moby's floats were
-// stored and read straight back as words, which the PS3's processor stalls on.
-bool read_live_moby_into(std::span<const std::uint8_t> ram, std::uint32_t m, host::LiveMoby& live) {
+// read_live_moby into `live`, which is as LiveMoby starts: every part of it, a moby without rows
+// too (read_live_moby_into reads the others itself).
+bool read_live_moby_whole(std::span<const std::uint8_t> ram, std::uint32_t m, host::LiveMoby& live) {
     if (m == 0 || m + 0x100 > ram.size()) {
         return false;
     }
@@ -178,6 +177,86 @@ bool read_live_moby_into(std::span<const std::uint8_t> ram, std::uint32_t m, hos
             )
         )
     );
+    return true;
+}
+
+// A number of a moby's record, where the record is known to lie in `ram`: no check of the
+// address. Each of the record's numbers lies whole in one of mirrored memory's 16 bytes
+// (guest_memory.h).
+template <typename T>
+T field(const std::uint8_t* ram, std::uint32_t address) {
+    T value;
+    std::memcpy(
+        &value, ram + (guest_memory::kMirrored ? (address ^ 15u) - (sizeof(T) - 1) : address),
+        sizeof value
+    );
+    return value;
+}
+
+// read_live_moby into `live`, which is as LiveMoby starts. A level's 900 mobys are read each tick,
+// and on the PS3 the read was a millisecond and a half of the tick, nearly all of it numbers kept
+// in memory between two steps (a position returned as an array, a matrix built apart and copied,
+// an address checked for every number): a number stored and read straight back stalls its
+// processor some fifty cycles. Here each number is read once, into a register, and each of the
+// moby's is written once.
+bool read_live_moby_into(std::span<const std::uint8_t> ram, std::uint32_t m, host::LiveMoby& live) {
+    if (m == 0 || m + 0x100 > ram.size()) {
+        return false;
+    }
+    const std::uint8_t* const base = ram.data();
+    const float px = field<float>(base, m + 0x10);
+    const float py = field<float>(base, m + 0x14);
+    const float pz = field<float>(base, m + 0x18);
+    const float scale = field<float>(base, m + 0x2C);
+    if (!std::isfinite(px) || !std::isfinite(scale) || scale <= 0.0f || scale > 1000.0f) {
+        return false;
+    }
+    // The rotation rows (read_live_moby_whole says what they are): a moby without usable ones is
+    // read there.
+    const float r0x = field<float>(base, m + 0xC0), r0y = field<float>(base, m + 0xC4);
+    const float r0z = field<float>(base, m + 0xC8);
+    const float r1x = field<float>(base, m + 0xD0), r1y = field<float>(base, m + 0xD4);
+    const float r1z = field<float>(base, m + 0xD8);
+    const float r2x = field<float>(base, m + 0xE0), r2y = field<float>(base, m + 0xE4);
+    const float r2z = field<float>(base, m + 0xE8);
+    const auto usable = [](float x, float y, float z) {
+        return std::isfinite(x) && std::isfinite(y) && std::isfinite(z)
+            && x * x + y * y + z * z > 1.0e-6f;
+    };
+    if (!usable(r0x, r0y, r0z) || !usable(r1x, r1y, r1z) || !usable(r2x, r2y, r2z)) {
+        return read_live_moby_whole(ram, m, live);
+    }
+    live.address = m;
+    live.class_id = field<std::int16_t>(base, m + 0xA6);
+    live.occlusion = field<std::uint16_t>(base, m + 0x36);
+    const float sx = field<float>(base, m), sy = field<float>(base, m + 4);
+    const float sz = field<float>(base, m + 8), sr = field<float>(base, m + 0xC);
+    if (sr > 0 && std::isfinite(sx) && std::isfinite(sy) && std::isfinite(sz)
+        && std::isfinite(sr)) {
+        // A division by 1024, as a product: a power of two, so the same number.
+        constexpr float kUnit = 1.0f / 1024.0f;
+        live.world_sphere[0] = sx * kUnit;
+        live.world_sphere[1] = sy * kUnit;
+        live.world_sphere[2] = sz * kUnit;
+        live.world_sphere[3] = sr * kUnit;
+    }
+    float* const out = live.matrix.data();
+    out[0] = r0x * scale;
+    out[1] = r0y * scale;
+    out[2] = r0z * scale;
+    out[3] = 0.0f;
+    out[4] = r1x * scale;
+    out[5] = r1y * scale;
+    out[6] = r1z * scale;
+    out[7] = 0.0f;
+    out[8] = r2x * scale;
+    out[9] = r2y * scale;
+    out[10] = r2z * scale;
+    out[11] = 0.0f;
+    out[12] = px;
+    out[13] = py;
+    out[14] = pz;
+    out[15] = 1.0f;
     return true;
 }
 
