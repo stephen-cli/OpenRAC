@@ -515,6 +515,36 @@ static void vstw(gaddr a, V3 v, uint32_t w) {
     U32(a + 0xC) = w;
 }
 
+/* A halfword as a float. On the PS3 an integer reaches a float register through memory, stored
+ * and read straight back, which stalls its processor some fifty cycles: a query turns three
+ * halfwords of every vertex of every cell and mesh it meets. There the float is the sum of two
+ * from tables, the high byte's and the low byte's: both whole numbers below 2^16, so the sum is
+ * the same float. */
+#if defined(__lv2ppu__)
+static float g_half_high[256], g_half_low[256];
+
+static void half_tables(void) {
+    static int made;
+    if (!made) {
+        for (int i = 0; i < 256; ++i) {
+            g_half_high[i] = (float)((int8_t)i * 256);
+            g_half_low[i] = (float)i;
+        }
+        made = 1;
+    }
+}
+
+static inline float half_float(int h) {
+    return g_half_high[(h >> 8) & 0xFF] + g_half_low[h & 0xFF];
+}
+#else
+static inline void half_tables(void) {}
+
+static inline float half_float(int h) {
+    return (float)h;
+}
+#endif
+
 /* The cell's vertices as halfwords (x << 6, y << 6, z << 4) and their outcodes against [lo, hi]
  * with 16-bit wrapping compares (psubh). The decode loads two vertices at a time into vf1 / vf2, w
  * zero. */
@@ -523,6 +553,7 @@ static int decode_vertices(const Cell* c, const int16_t lo[3], const int16_t hi[
         return 0;
     }
     g_vf2w = 0;
+    half_tables();
     for (int i = 0; i < c->nv; ++i) {
         const uint32_t w = U32(c->vertices + 4 * (gaddr)i);
         const int32_t f[3] =
@@ -534,7 +565,7 @@ static int decode_vertices(const Cell* c, const int16_t lo[3], const int16_t hi[
             const int above = (int16_t)(hi[k] - h[k]) < 0;
             code |= (uint32_t)(below | (above << 1)) << (8 * k);
         }
-        g_verts[i].p = v3((float)h[0], (float)h[1], (float)h[2]);
+        g_verts[i].p = v3(half_float(h[0]), half_float(h[1]), half_float(h[2]));
         g_verts[i].code = code;
     }
     return 1;
@@ -764,9 +795,11 @@ static int moby_mesh_verts(const MobyColl* c, V3 lo, V3 hi) {
     if (n < 0 || !ensure_verts((size_t)n, expanded)) {
         return 0;
     }
+    half_tables();
     for (int i = 0; i < n; ++i) {
         const gaddr v = c->verts + 8 * (gaddr)i;
-        const V3 p = rot(rs, v3((float)S16(v), (float)S16(v + 2), (float)S16(v + 4)));
+        const V3 p =
+            rot(rs, v3(half_float(S16(v)), half_float(S16(v + 2)), half_float(S16(v + 4))));
         uint32_t code = 0;
         for (int k = 0; k < 3; ++k) {
             const int below = neg(fsub(p.v[k], lo.v[k]));
