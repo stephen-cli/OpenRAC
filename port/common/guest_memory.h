@@ -97,6 +97,19 @@ T read(std::span<const std::uint8_t> memory, std::size_t offset) {
 }
 
 // A number of type T written at `offset`.
+// A number at `offset` from `memory`, where the caller knows that it lies in the memory and, as
+// every number aligned to its size does, whole in one of the 16 bytes: no test of either. For a
+// loop over many records (a level's mobys each tick).
+template <typename T>
+T read_placed(const std::uint8_t* memory, std::size_t offset) {
+    static_assert(std::is_arithmetic_v<T> || std::is_enum_v<T>);
+    T value;
+    std::memcpy(
+        &value, memory + (kMirrored ? (offset ^ 15u) - (sizeof(T) - 1) : offset), sizeof value
+    );
+    return value;
+}
+
 template <typename T>
 void write(std::span<std::uint8_t> memory, std::size_t offset, T value) {
     static_assert(std::is_arithmetic_v<T> || std::is_enum_v<T>);

@@ -11,6 +11,9 @@
 #include <optional>
 #include <span>
 
+#include <cmath>
+
+#include "common/guest_memory.h"
 #include "game/common/profile.h"
 
 namespace openrac::host {
@@ -27,6 +30,65 @@ namespace openrac::host {
 std::optional<std::uint8_t> moby_proc_distance_fade(
     std::span<const std::uint8_t> ram, std::uint32_t moby, const GameState& state
 );
+
+/**
+ * The first answer of moby_proc_distance_fade for a loop over a level's mobys, most of which are
+ * far beyond their draw distances: of_view() takes from `state` what the test reads of it, once,
+ * and culls() says of the moby at `moby` (its record whole in the memory at `ram`) that the
+ * function gives none, by that function's own sums in their order (its test in the host's floats,
+ * with its margin). False says nothing, and the function is asked. Not usable() without the view
+ * block or with a draw distance other than the game's.
+ */
+struct MobyProcFar {
+    float eye[3]{};       // the camera's position x 1024
+    float eye_size[3]{};  // their magnitudes
+    float axis[3]{};
+    float near_plane = 0.0f;
+    float near_size = 0.0f;
+    std::int32_t cap = 0;
+    bool known = false;
+
+    static MobyProcFar of_view(const GameState& state) {
+        MobyProcFar far;
+        if (!state.moby_view || state.moby_view->scale != 1.0f) {
+            return far;
+        }
+        for (std::size_t i = 0; i < 3; ++i) {
+            far.eye[i] = state.camera_position[i] * 1024.0f;
+            far.eye_size[i] = std::fabs(far.eye[i]);
+            far.axis[i] = state.moby_view->depth_axis[i];
+        }
+        far.near_plane = state.moby_view->near_plane;
+        far.near_size = std::fabs(far.near_plane);
+        far.cap = state.moby_view->draw_cap;
+        far.known = true;
+        return far;
+    }
+
+    bool usable() const { return known; }
+
+    bool culls(const std::uint8_t* ram, std::uint32_t moby) const {
+        const float s0 = guest_memory::read_placed<float>(ram, moby);
+        const float s1 = guest_memory::read_placed<float>(ram, moby + 4);
+        const float s2 = guest_memory::read_placed<float>(ram, moby + 8);
+        const float s3 = guest_memory::read_placed<float>(ram, moby + 0xC);
+        if (!std::isfinite(s0) || !std::isfinite(s1) || !std::isfinite(s2) || !std::isfinite(s3)) {
+            return false;
+        }
+        const std::int32_t distance = guest_memory::read_placed<std::int16_t>(ram, moby + 0x32);
+        const float reach = static_cast<float>(distance < cap ? distance : cap) * 1024.0f;
+        float z = 0.0f;
+        float size = std::fabs(s3) + std::fabs(reach) + near_size;
+        z += axis[0] * (s0 - eye[0]);
+        size += std::fabs(s0) + eye_size[0];
+        z += axis[1] * (s1 - eye[1]);
+        size += std::fabs(s1) + eye_size[1];
+        z += axis[2] * (s2 - eye[2]);
+        size += std::fabs(s2) + eye_size[2];
+        const float margin = size * 1.0e-4f + 16.0f;
+        return reach - z < -margin || near_plane - (s3 + z) > margin;
+    }
+};
 
 /**
  * The same test for the freecam, which flies away from the game's camera: whether the moby is

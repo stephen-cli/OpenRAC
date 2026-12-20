@@ -181,6 +181,10 @@ public:
         return std::uint8_t{0x80};
     }
 
+    // Whether moby_distance_fade is host::moby_proc_distance_fade and nothing more: a loop over a
+    // level's mobys may then ask host::MobyProcFar first (game/common/moby_proc.h).
+    virtual bool moby_distance_is_moby_proc() const { return false; }
+
     // The camera as the game's shrub renderer takes it, read where the world renderers have just
     // run (a menu drawn later in the tick sets its own); empty when it is not known. Small: it
     // is read every tick, and shrub_draws only for a tick that is drawn.

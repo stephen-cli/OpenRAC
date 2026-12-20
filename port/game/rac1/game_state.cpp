@@ -180,17 +180,10 @@ bool read_live_moby_whole(std::span<const std::uint8_t> ram, std::uint32_t m, ho
     return true;
 }
 
-// A number of a moby's record, where the record is known to lie in `ram`: no check of the
-// address. Each of the record's numbers lies whole in one of mirrored memory's 16 bytes
-// (guest_memory.h).
+// A number of a moby's record, where the record is known to lie in `ram`.
 template <typename T>
 T field(const std::uint8_t* ram, std::uint32_t address) {
-    T value;
-    std::memcpy(
-        &value, ram + (guest_memory::kMirrored ? (address ^ 15u) - (sizeof(T) - 1) : address),
-        sizeof value
-    );
-    return value;
+    return guest_memory::read_placed<T>(ram, address);
 }
 
 // read_live_moby into `live`, which is as LiveMoby starts. A level's 900 mobys are read each tick,

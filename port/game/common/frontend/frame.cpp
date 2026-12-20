@@ -1654,6 +1654,9 @@ TickMobys pose_mobys(
     // and draw distance): asked for a few mobys ahead, with the moby's place in the list
     // (common/prefetch.h).
     constexpr std::size_t kAhead = 4;
+    const host::MobyProcFar far_test = g->profile->moby_distance_is_moby_proc()
+                                           ? host::MobyProcFar::of_view(state)
+                                           : host::MobyProcFar{};
     for (std::size_t index = 0; index < state.mobys.size(); ++index) {
         if (index + kAhead < state.mobys.size()) {
             const host::LiveMoby& ahead = state.mobys[index + kAhead];
@@ -1690,10 +1693,15 @@ TickMobys pose_mobys(
             });
         std::optional<std::uint8_t> distance_fade = std::uint8_t{0x80};
         if (!extra && world_ran && m.address + 0x34 <= ram.size() && !own_camera) {
-            // The freecam flies away from the game's camera, whose depth and sides it is not: a
-            // moby behind Ratchet is in its view. Kept by its draw distance from the game's camera
-            // in any direction, the window's own view of the freecam culls the rest.
-            if (free_camera) {
+            // Most of a level's mobys are far beyond their draw distances: those are told here,
+            // by the test's own sums, without the profile's call (host::MobyProcFar). The freecam
+            // flies away from the game's camera, whose depth and sides it is not: a moby behind
+            // Ratchet is in its view. Kept by its draw distance from the game's camera in any
+            // direction, the window's own view of the freecam culls the rest.
+            if (far_test.usable() && !free_camera && m.address + 0x100 <= ram.size()
+                && far_test.culls(ram.data(), m.address)) {
+                distance_fade = std::nullopt;
+            } else if (free_camera) {
                 distance_fade = host::moby_free_camera_reach(ram, m.address, state);
             } else if (state.moby_view && g->profile->keeps_game_draw_distance(m.class_id)) {
                 host::GameState retail = state;

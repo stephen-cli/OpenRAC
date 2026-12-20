@@ -217,6 +217,8 @@ public:
         return rac1::moby_distance_fade(ram, moby, state);
     }
 
+    bool moby_distance_is_moby_proc() const override { return true; }
+
     host::ShrubView shrub_view(std::span<const std::uint8_t> ram, int level) const override {
         return rac1::shrub_view(ram, addresses(level));
     }
