@@ -428,44 +428,64 @@ void LevelScene::build_groups(Layer layer, const std::vector<Instance>& instance
             groups.push_back(std::move(g));
             continue;
         }
+        // Rigid meshes keep their tighter native boxes. Animated meshes use the
+        // game's current world sphere, never their bind-pose box. Missing or
+        // malformed spheres remain unbounded. Refresh on every instance upload.
+        //
+        // A live layer is grouped again on most frames (a moby comes or goes), and most of its
+        // instances are where they were: one with the attributes and the sphere the group held
+        // at its place keeps the bounds made of them, and a group all of whose instances are
+        // such has them in its buffer already.
+        const bool bounds_stand =
+            g.built_sphere_off == sphere_off && g.floats_on_water == floats_on_water
+            && g.caster_bounds.size() == g.cpu_instances.size()
+            && g.built_spheres.size() == g.cpu_instances.size();
+        bool buffer_stands = static_cast<std::size_t>(g.count) == listed.instances.size()
+                             && g.cpu_instances.size() == listed.instances.size();
+        m_bounds_made.clear();
+        m_bounds_made.reserve(listed.instances.size());
+        for (std::size_t n = 0; n < listed.instances.size(); ++n) {
+            const bool held =
+                n < g.cpu_instances.size()
+                && std::memcmp(&g.cpu_instances[n], &listed.instances[n], sizeof(InstanceData)) == 0;
+            buffer_stands = buffer_stands && held;
+            if (held && bounds_stand && g.built_spheres[n] == listed.spheres[n]) {
+                m_bounds_made.push_back(g.caster_bounds[n]);
+            } else {
+                m_bounds_made.push_back(instance_bounds(
+                    m_models[model], listed.instances[n], listed.spheres[n], sphere_off,
+                    floats_on_water
+                ));
+            }
+        }
+        g.caster_bounds.swap(m_bounds_made);
         g.blend = blend;
         g.hero_shadow_caster = hero_shadow_caster;
         g.gameplay_essential = gameplay_essential;
         g.floats_on_water = floats_on_water;
-        if (!live) {
-            g.built_spheres = listed.spheres;
-            g.built_sphere_off = sphere_off;
+        g.built_spheres = listed.spheres;
+        g.built_sphere_off = sphere_off;
+        if (!buffer_stands) {
+            fill_group(g, m_grouping[i].instances, live ? GL_STREAM_DRAW : GL_STATIC_DRAW);
+            g.cpu_instances = m_grouping[i].instances;
         }
-        fill_group(g, m_grouping[i].instances, live ? GL_STREAM_DRAW : GL_STATIC_DRAW);
-        g.cpu_instances = m_grouping[i].instances;
         g.floating_ids = m_grouping[i].floating_ids;
         g.shadow_solid_instances = solid_shadow_instances(g.cpu_instances);
         g.camera_valid = false;
         g.pvs_valid = false;
         g.occlusion = m_grouping[i].occlusion;
-        g.caster_bounds.clear();
         g.gpu_bounds.clear();
-        g.caster_bounds.reserve(g.cpu_instances.size());
         const bool native_gpu_bounds = gl::is_vulkan() || backend_culls(layer);
         if (native_gpu_bounds) {
             g.gpu_bounds.reserve(g.cpu_instances.size());
         }
-        // Rigid meshes keep their tighter native boxes. Animated meshes use the
-        // game's current world sphere, never their bind-pose box. Missing or
-        // malformed spheres remain unbounded. Refresh on every instance upload.
         g.overlay_instances = false;
         for (std::size_t n = 0; n < g.cpu_instances.size(); ++n) {
             g.overlay_instances = g.overlay_instances || g.cpu_instances[n].moby_light[3] > 1.5f;
-            CasterBounds bounds = instance_bounds(
-                m_models[model],
-                g.cpu_instances[n],
-                m_grouping[i].spheres[n],
-                sphere_off,
-                g.floats_on_water
-            );
-            g.caster_bounds.push_back(bounds);
             if (native_gpu_bounds) {
-                g.gpu_bounds.push_back(gpu_cull_bounds(bounds, g.cpu_instances[n], g.occlusion[n]));
+                g.gpu_bounds.push_back(
+                    gpu_cull_bounds(g.caster_bounds[n], g.cpu_instances[n], g.occlusion[n])
+                );
             }
         }
         g.shadow_geometry_bounds.clear();
@@ -1172,6 +1192,10 @@ bool LevelScene::rewrite_mobys(const std::vector<Instance>& instances) {
                 m_models[g.model], data, sphere, layout.sphere_off, g.floats_on_water
             );
             layout.spheres[n] = sphere;
+            // The sphere those bounds are of, for build_groups.
+            if (slot < g.built_spheres.size()) {
+                g.built_spheres[slot] = sphere;
+            }
         }
 
         // The GPU's form also carries the PVS word, which may change with the same pose.
