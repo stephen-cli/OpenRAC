@@ -1427,10 +1427,16 @@ void LevelScene::draw_layer(
     bool program_depth_matched = false;
     std::uint64_t rigid_prepass_draws = 0, empty_prepass_groups = 0;
     // The mobys' glow pass runs twice (scene/moby_passes.h): its texels at or above the GS's alpha
-    // reference first, writing depth, then the rest without.
-    const auto moby_steps = input.opaque_effects
-                                ? std::span<const MobyPassStep>(kMobyOpaqueSplitSteps)
-                                : std::span<const MobyPassStep>(kMobyPassSteps);
+    // reference first, writing depth, then the rest without. The RSX's mesh program has no
+    // opacity_split: with the split's steps it drew every texel of a blended moby unblended in
+    // the first of them (a shrub fading in at its draw distance was whole from an alpha of 0x0C).
+#if defined(__lv2ppu__)
+    const bool split_opaque = false;
+#else
+    const bool split_opaque = input.opaque_effects;
+#endif
+    const auto moby_steps = split_opaque ? std::span<const MobyPassStep>(kMobyOpaqueSplitSteps)
+                                         : std::span<const MobyPassStep>(kMobyPassSteps);
     const int steps = mobys ? static_cast<int>(moby_steps.size()) : passes;
     for (int step = 0; step < steps; ++step) {
         const MobyPassStep moby_step =
