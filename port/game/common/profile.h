@@ -49,6 +49,14 @@ struct LiveMoby {
     renderer::Mat4 matrix = renderer::identity();  // Game axes, the moby's scale included.
 };
 
+// What the game's moby renderer tests first of a moby, as its record holds them: its sphere
+// (+0x00, in 1/1024 units), its draw distance (+0x32) and the low byte of its mode (+0x34).
+struct MobyGate {
+    std::array<float, 4> sphere{};
+    std::int16_t draw_distance = 0;
+    std::uint8_t mode = 0;
+};
+
 // The game's state at one frame: the camera the world is drawn from, and the live mobys.
 struct GameState {
     renderer::Vec3 camera_position{};  // The eye, in game units.
@@ -67,6 +75,11 @@ struct GameState {
 
     // The live mobys, in the order the game's table holds them.
     std::vector<LiveMoby> mobys;
+    // Each of `mobys`' gate, in their order, or empty where the read does not give them. Most of a
+    // level's mobys are far beyond their draw distances each tick: told from this row, some 20 KB
+    // of a level's 900, without each one's record and place in the list brought back into the
+    // cache (on the PS3 a third of a millisecond a tick on Kerwan).
+    std::vector<MobyGate> moby_gates;
     std::vector<renderer::Vec3> nanotech_orbs;  // The bobbing centres of R&C1's nanotech clusters.
 
     // What the game's moby renderer tests each moby's distance against, bit for bit as it loads

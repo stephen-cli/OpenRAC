@@ -362,6 +362,8 @@ host::GameState read_game_state(std::span<const std::uint8_t> ram, const GameAdd
         return s;
     }
     s.mobys.reserve((end - first) / 0x100);
+    s.moby_gates.resize((end - first) / 0x100);
+    const std::uint8_t* const base = ram.data();
     // The table is some 230 KB and the list it is read into some 90 KB, neither in the cache after
     // the game's update: each moby's two halves and its place in the list are asked for a few
     // mobys ahead (common/prefetch.h).
@@ -388,8 +390,17 @@ host::GameState read_game_state(std::span<const std::uint8_t> ram, const GameAdd
         }
         if (!read_live_moby_into(ram, m, s.mobys.emplace_back())) {
             s.mobys.pop_back();
+            continue;
         }
+        host::MobyGate& gate = s.moby_gates[s.mobys.size() - 1];
+        gate.sphere[0] = field<float>(base, m);
+        gate.sphere[1] = field<float>(base, m + 4);
+        gate.sphere[2] = field<float>(base, m + 8);
+        gate.sphere[3] = field<float>(base, m + 0xC);
+        gate.draw_distance = field<std::int16_t>(base, m + 0x32);
+        gate.mode = field<std::uint8_t>(base, m + 0x34);
     }
+    s.moby_gates.resize(s.mobys.size());
     return s;
 }
 

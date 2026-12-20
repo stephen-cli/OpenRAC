@@ -68,14 +68,20 @@ struct MobyProcFar {
     bool usable() const { return known; }
 
     bool culls(const std::uint8_t* ram, std::uint32_t moby) const {
-        const float s0 = guest_memory::read_placed<float>(ram, moby);
-        const float s1 = guest_memory::read_placed<float>(ram, moby + 4);
-        const float s2 = guest_memory::read_placed<float>(ram, moby + 8);
-        const float s3 = guest_memory::read_placed<float>(ram, moby + 0xC);
+        return culls(
+            guest_memory::read_placed<float>(ram, moby),
+            guest_memory::read_placed<float>(ram, moby + 4),
+            guest_memory::read_placed<float>(ram, moby + 8),
+            guest_memory::read_placed<float>(ram, moby + 0xC),
+            guest_memory::read_placed<std::int16_t>(ram, moby + 0x32)
+        );
+    }
+
+    // The same of a moby's sphere and draw distance as its record holds them.
+    bool culls(float s0, float s1, float s2, float s3, std::int32_t distance) const {
         if (!std::isfinite(s0) || !std::isfinite(s1) || !std::isfinite(s2) || !std::isfinite(s3)) {
             return false;
         }
-        const std::int32_t distance = guest_memory::read_placed<std::int16_t>(ram, moby + 0x32);
         const float reach = static_cast<float>(distance < cap ? distance : cap) * 1024.0f;
         float z = 0.0f;
         float size = std::fabs(s3) + std::fabs(reach) + near_size;

@@ -851,6 +851,7 @@ void copy_world_camera(host::GameState& state) {
         // A level's world under a menu's moby context: its mobys, not the menu's in the globals.
         if (g->world_under_menu && g->world_camera_mobys) {
             state.mobys = g->world_camera->mobys;
+            state.moby_gates.clear();  // read with the globals' mobys, not these
             state.nanotech_orbs = g->world_camera->nanotech_orbs;
         }
     }
@@ -1657,9 +1658,53 @@ TickMobys pose_mobys(
     const host::MobyProcFar far_test = g->profile->moby_distance_is_moby_proc()
                                            ? host::MobyProcFar::of_view(state)
                                            : host::MobyProcFar{};
-    for (std::size_t index = 0; index < state.mobys.size(); ++index) {
-        if (index + kAhead < state.mobys.size()) {
-            const host::LiveMoby& ahead = state.mobys[index + kAhead];
+    // The mobys the loop takes, by their places in the list: all of them, or, where the state
+    // has their gates (GameState::moby_gates), the ones the loop's first tests would not leave
+    // out: a hidden one, one with a draw distance of 0 and one the far test culls are told here
+    // from the gates, by the same tests, and neither their records nor their places in the list
+    // are read.
+    std::vector<std::uint32_t> order(state.mobys.size());
+    {
+        std::uint32_t* next = order.data();
+        std::size_t first_ungated = 0;
+        if (state.moby_gates.size() == listed) {
+            first_ungated = listed;
+#ifdef OPENRAC_LIGHT_AUTHORING
+            const bool far_tells = false;  // a moby out of reach may still light what is seen
+#else
+            const bool far_tells = world_ran && far_test.usable() && !free_camera;
+#endif
+            const bool no_own_camera = g->moby_cameras.empty();
+            const host::MobyGate* const gates = state.moby_gates.data();
+            for (std::size_t i = 0; i < listed; ++i) {
+                const host::MobyGate& gate = gates[i];
+                if ((gate.mode & 0x81) != 0 || gate.draw_distance == 0) {
+                    continue;
+                }
+                if (far_tells
+                    && far_test.culls(
+                        gate.sphere[0], gate.sphere[1], gate.sphere[2], gate.sphere[3],
+                        gate.draw_distance
+                    )
+                    && (no_own_camera
+                        || std::none_of(
+                            g->moby_cameras.begin(), g->moby_cameras.end(),
+                            [&](const auto& c) { return c.first == state.mobys[i].address; }
+                        ))) {
+                    continue;
+                }
+                *next++ = static_cast<std::uint32_t>(i);
+            }
+        }
+        for (std::size_t i = first_ungated; i < state.mobys.size(); ++i) {
+            *next++ = static_cast<std::uint32_t>(i);
+        }
+        order.resize(static_cast<std::size_t>(next - order.data()));
+    }
+    for (std::size_t turn = 0; turn < order.size(); ++turn) {
+        const std::size_t index = order[turn];
+        if (turn + kAhead < order.size()) {
+            const host::LiveMoby& ahead = state.mobys[order[turn + kAhead]];
             prefetch(&ahead);
             if (ahead.address + 0x100 <= ram.size()) {
                 prefetch(ram.data() + ahead.address);
