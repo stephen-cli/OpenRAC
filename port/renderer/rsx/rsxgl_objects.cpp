@@ -1047,7 +1047,7 @@ void buffer_data(GLenum target, GLsizeiptr size, const void* data, GLenum) {
         return;
     }
     Buffer& into = g.buffers[name];
-    if (!into.kept.empty() || into.lent != nullptr) {
+    if ((!into.kept.empty() && into.spu_reads) || into.lent != nullptr) {
         join_instances();  // a queued draw may read its instances there
     }
     into.lent = nullptr;
@@ -1081,7 +1081,7 @@ void buffer_sub_data(GLenum target, GLintptr offset, GLsizeiptr size, const void
     if (into.memory.address == nullptr || static_cast<u32>(offset + size) > into.size) {
         return;
     }
-    if (!into.kept.empty() || into.lent != nullptr) {
+    if ((!into.kept.empty() && into.spu_reads) || into.lent != nullptr) {
         join_instances();
     }
     into.lent = nullptr;

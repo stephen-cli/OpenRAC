@@ -88,6 +88,10 @@ struct Buffer {
     // Or its bytes where its filler has them and keeps them (glReadVertexArrayOPENRAC's
     // indices), until its next write: read there, and no copy is made.
     const unsigned char* lent = nullptr;
+    // A job of the SPU's may read `kept` (an instance's values of a tie or a shrub): it is
+    // written only when the queue is done. The mobys' values are read by the layer's thread
+    // alone, at their draws.
+    bool spu_reads = false;
 
     // A number of each of its vertices that a draw's range is asked for (slots_drawn,
     // joints_drawn), read from the RSX's memory once in one pass and kept here: one past the

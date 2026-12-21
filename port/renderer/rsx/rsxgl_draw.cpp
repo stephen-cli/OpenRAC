@@ -965,7 +965,8 @@ const unsigned char* kept_bytes(Buffer& buffer) {
 // Where the bound vertex array has the value of an instance for `attribute`: its first, and the
 // bytes from one to the next. Null when the attribute is not one value an instance. They are
 // read in the program's memory, where the buffer's bytes are kept from its first such draw.
-const float* instance_values(u32 attribute, u32& stride) {
+// `for_spu`: a job of the SPU's may read them there (Buffer::spu_reads).
+const float* instance_values(u32 attribute, u32& stride, bool for_spu = false) {
     const auto array = g.vertex_arrays.find(g.vertex_array);
     if (array == g.vertex_arrays.end()) {
         return nullptr;
@@ -977,6 +978,7 @@ const float* instance_values(u32 attribute, u32& stride) {
         return nullptr;
     }
     stride = static_cast<u32>(instanced.stride);
+    buffer->second.spu_reads = buffer->second.spu_reads || for_spu;
     return reinterpret_cast<const float*>(kept_bytes(buffer->second) + instanced.pointer);
 }
 
@@ -2403,13 +2405,14 @@ struct Instances {
           slots(slots_named) {
         if (program->kind == ProgramKind::Mesh) {
             weights.set(*program);
-            model = instance_values(mesh::kModel, model_stride);
-            tint = instance_values(mesh::kTint, tint_stride);
+            // A tie's or a shrub's instances are the SPU's to write (queue_instances).
+            model = instance_values(mesh::kModel, model_stride, kind == ProgramKind::Mesh);
+            tint = instance_values(mesh::kTint, tint_stride, kind == ProgramKind::Mesh);
         }
         // A lit tie or shrub among the mobys too: a shrub fading in at its draw distance is drawn
         // with the blended mobys (LevelScene::add_shrub_effects).
         if (kind == ProgramKind::Mesh || kind == ProgramKind::Moby) {
-            lights = instance_values(mesh::kLights, lights_stride);
+            lights = instance_values(mesh::kLights, lights_stride, kind == ProgramKind::Mesh);
             const auto texture = g.images.find(g.texture[mesh::kLightUnit]);
             if (texture != g.images.end()) {
                 colours = &texture->second;
@@ -2981,7 +2984,7 @@ void bind_missed(const Queued& queued) {
 const float* values_of(GLuint array, u32 attribute, u32& stride) {
     const GLuint bound = g.vertex_array;
     g.vertex_array = array;
-    const float* const values = instance_values(attribute, stride);
+    const float* const values = instance_values(attribute, stride, true);
     g.vertex_array = bound;
     return values;
 }
