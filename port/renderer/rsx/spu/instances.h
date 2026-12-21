@@ -138,7 +138,7 @@ struct SpuQueue {
     uint32_t queued; /* jobs ever queued: job n is jobs[n % kSpuJobs] */
     uint32_t quit;   /* not zero: the SPU thread ends */
     uint32_t jobs;   /* kSpuJobs SpuJob */
-    uint32_t done;   /* 16 bytes */
+    uint32_t done;   /* 16 bytes: the count, then the time base's units the jobs took */
     uint32_t padding[28];
 };
 

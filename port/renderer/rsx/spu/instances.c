@@ -227,9 +227,12 @@ static void test(void) {
 
 int main(uint64_t queue_at, uint64_t arg1, uint64_t arg2, uint64_t arg3) {
     uint32_t finished = 0;
+    uint32_t at_work = 0;
     (void)arg1;
     (void)arg2;
     (void)arg3;
+    /* The decrementer counts the time base down from here: a job's time is what it fell by. */
+    spu_writech(SPU_WrDec, 0xFFFFFFFFu);
     for (;;) {
         get(&queue, (uint32_t)queue_at, sizeof queue);
         if (queue.quit != 0) {
@@ -237,6 +240,7 @@ int main(uint64_t queue_at, uint64_t arg1, uint64_t arg2, uint64_t arg3) {
         }
         while (finished != queue.queued) {
             const uint32_t at = queue.jobs + (finished % kSpuJobs) * sizeof job;
+            const uint32_t began = spu_readch(SPU_RdDec);
             get(&job, at, sizeof job);
             /* A job with a stream missed says so in its last line, then the count is written:
              * the layer reads a job's line once the count has passed it. */
@@ -248,7 +252,9 @@ int main(uint64_t queue_at, uint64_t arg1, uint64_t arg2, uint64_t arg3) {
                 job.missed = 1;
                 put(&job.missed, at + sizeof job - 16, 16);
             }
+            at_work += began - spu_readch(SPU_RdDec);
             done[0] = ++finished;
+            done[1] = at_work;
             put(done, queue.done, sizeof done);
         }
     }

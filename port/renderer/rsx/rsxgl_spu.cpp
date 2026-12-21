@@ -142,6 +142,10 @@ u32 done() {
     return g_done[0];
 }
 
+u32 at_work() {
+    return g_done[1];
+}
+
 bool wait() {
     return wait_for(g_queue.queued);
 }

@@ -452,12 +452,16 @@ void present() {
         return static_cast<double>(ticks) / ticks_a_ms / kFramesALine;
     };
     if (g.frame % kFramesALine == 0) {
+        static u32 spu_before = 0;
+        const u32 spu_now = spu::at_work();
+        const u32 spu_took = spu_now - spu_before;
+        spu_before = spu_now;
         log::verbose(
             "rsxgl: {} frames: {} draws ({} written in place, {} of them by the SPU and {} of "
             "those again) of {} asked for, {} of them from a record, {} left out, {} copies; ms a "
             "frame: {:.1f} a draw's "
             "state, {:.1f} the instances' constants, {:.1f} the draw commands, {:.1f} waiting for "
-            "the RSX, {:.1f} for the flip",
+            "the RSX, {:.1f} for the flip; {:.1f} the SPU at its jobs",
             kFramesALine,
             g.draws,
             g.draws_in_place,
@@ -471,7 +475,8 @@ void present() {
             ms_a_frame(g.ticks_constants),
             ms_a_frame(g.ticks_commands),
             ms_a_frame(g.ticks_waits),
-            ms_a_frame(g.ticks_flip)
+            ms_a_frame(g.ticks_flip),
+            ms_a_frame(spu_took)
         );
         g.draws = g.draws_asked = g.draws_in_place = g.draws_left_out = g.copies = 0;
         g.draws_by_spu = g.draws_again = g.draws_replayed = 0;

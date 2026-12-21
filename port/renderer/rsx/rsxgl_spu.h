@@ -47,6 +47,9 @@ void queue();
 // How many of the jobs ever queued the SPU has done.
 u32 done();
 
+// The time the SPU has spent on jobs since it started, in the time base's units (it goes around).
+u32 at_work();
+
 // Waits until the SPU has done every job queued. False when it did not: it is given no more.
 bool wait();
 // The same, until it has done `jobs` of the jobs ever queued.
