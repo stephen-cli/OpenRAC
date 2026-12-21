@@ -784,8 +784,14 @@ private:
         bool valid = false;
         unsigned indices = 0;
         std::size_t rejected = 0;
+        // Made for the pass of the cutouts' translucent texels alone: without the primitives
+        // that pass draws none of, `filtered` of them.
+        bool cutouts_only = false;
+        std::size_t filtered = 0;
         std::vector<Primitive> primitives;
     };
+    // The indices of a model's primitives a mask shows, while its list is made.
+    std::vector<std::uint32_t> m_visible_indices;
 
     // Terrain filtering must preserve material runs instead of leaving holes
     // in the sorted index buffer and turning each fragment into another draw.

@@ -1892,10 +1892,24 @@ void LevelScene::draw_layer(
             bool compact_indices = false;
             if (use_pvs && layer == Layer::Terrain) {
                 auto& cached = m_pvs_models[model];
-                if (!cached.valid || cached.mask != pvs_mask) {
+                // The list is made again whenever the camera passes into another cell of the
+                // baked visibility, every second or so on foot: some 80,000 indices of Kerwan's
+                // terrain, once in the opaque passes' order and once in the model's own for the
+                // translucent pass, 4.7 ms of a frame on the PS3. That pass draws the cutouts'
+                // primitives alone (below): its list holds only those, a few of the model's,
+                // where the opaque passes have a list of their own. The indices are gathered
+                // into room kept from one list to the next.
+                const bool cutouts_only = pass == 2 && !enhanced_materials
+                                          && g.model < m_opaque.size() && m_opaque[g.model] != g.model;
+                if (!cached.valid || cached.mask != pvs_mask
+                    || cached.cutouts_only != cutouts_only) {
                     cached.primitives.clear();
+                    cached.primitives.reserve(primitives->size());
                     cached.rejected = 0;
-                    std::vector<std::uint32_t> visible_indices;
+                    cached.filtered = 0;
+                    cached.cutouts_only = cutouts_only;
+                    std::vector<std::uint32_t>& visible_indices = m_visible_indices;
+                    visible_indices.clear();
                     for (const auto& primitive : *primitives) {
                         const auto fragment = static_cast<std::size_t>(primitive.terrain_fragment);
                         // Another streamed chunk than the game's: not drawn (move_scenery).
@@ -1911,6 +1925,11 @@ void LevelScene::draw_layer(
                             ++cached.rejected;
                             continue;
                         }
+                        if (cutouts_only
+                            && !m_materials[static_cast<std::size_t>(primitive.material)].cutout) {
+                            ++cached.filtered;
+                            continue;
+                        }
                         auto kept = primitive;
                         kept.first_index = static_cast<std::uint32_t>(visible_indices.size());
                         visible_indices.insert(
@@ -1920,7 +1939,7 @@ void LevelScene::draw_layer(
                         );
                         cached.primitives.push_back(kept);
                     }
-                    if (cached.rejected && !visible_indices.empty()) {
+                    if ((cached.rejected || cached.filtered) && !visible_indices.empty()) {
                         if (!cached.indices) {
                             glGenBuffers(1, &cached.indices);
                         }
@@ -1937,7 +1956,7 @@ void LevelScene::draw_layer(
                     cached.valid = true;
                 }
                 pvs_primitives_rejected += cached.rejected;
-                if (cached.rejected) {
+                if (cached.rejected || cached.filtered) {
                     primitives = &cached.primitives;
                     compact_indices = !primitives->empty();
                     if (compact_indices) {
