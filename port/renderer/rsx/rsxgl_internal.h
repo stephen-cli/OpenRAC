@@ -123,13 +123,24 @@ struct Attribute {
 struct VertexArray {
     std::array<Attribute, kAttributes> attributes{};
     gl::GLuint elements = 0;  // GL_ELEMENT_ARRAY_BUFFER, which GL keeps with the vertex array
-    // Counts the calls that left an attribute or `elements` other than it was: what the layer
-    // keeps of the vertex array (a record's words, rsxgl_draw.cpp) holds until one.
+    // A number of what its attributes and `elements` are (the sum of a number for each, without
+    // carries): what the layer keeps of the vertex array (a record's words, rsxgl_draw.cpp)
+    // holds while it is the same. A binding changed and put back gives the number it had: the
+    // renderer puts the terrain's visible indices on its vertex array for its draws and the
+    // level's own back after them, every frame.
     u32 changed = 0;
     bool in_pass = false;  // as Buffer's
 };
 
 // What a framebuffer's attachment is: a texture's name or a renderbuffer's (both are Images).
+// A number of two, for VertexArray::changed.
+inline u32 state_number(u32 what, u32 value) {
+    u32 h = (what + 0x9E3779B9u) * 0x85EBCA6Bu ^ value * 0xC2B2AE35u;
+    h ^= h >> 15;
+    h *= 0x27D4EB2Fu;
+    return h ^ h >> 13;
+}
+
 struct Framebuffer {
     gl::GLuint colour = 0;
     gl::GLuint depth = 0;

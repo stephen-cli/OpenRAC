@@ -998,7 +998,7 @@ void bind_buffer(GLenum target, GLuint buffer) {
     } else if (target == GL_ELEMENT_ARRAY_BUFFER && g.vertex_array != 0) {
         VertexArray& array = g.vertex_arrays[g.vertex_array];
         if (array.elements != buffer) {
-            ++array.changed;
+            array.changed ^= state_number(0x100, array.elements) ^ state_number(0x100, buffer);
             if (array.in_pass) {
                 records_ended();
             }
@@ -1129,7 +1129,7 @@ void enable_attribute(GLuint index) {
     if (index < kAttributes && g.vertex_array != 0) {
         VertexArray& array = g.vertex_arrays[g.vertex_array];
         if (!array.attributes[index].enabled) {
-            ++array.changed;
+            array.changed ^= state_number(0x200 + index, 0) ^ state_number(0x200 + index, 1);
             if (array.in_pass) {
                 records_ended();
             }
@@ -1152,7 +1152,22 @@ void attribute_pointer(
                            && attribute.stride == stride && attribute.pointer == place
                            && attribute.buffer == g.array_buffer;
     if (!as_it_was) {
-        ++array.changed;
+        const auto of = [index](const Attribute& a) {
+            u32 h = state_number(0x400 + index, static_cast<u32>(a.size));
+            h = state_number(h, a.type);
+            h = state_number(h, a.normalized ? 1 : 0);
+            h = state_number(h, static_cast<u32>(a.stride));
+            h = state_number(h, a.pointer);
+            return state_number(h, a.buffer);
+        };
+        Attribute now = attribute;
+        now.size = size;
+        now.type = type;
+        now.normalized = normalized != GL_FALSE;
+        now.stride = stride;
+        now.pointer = place;
+        now.buffer = g.array_buffer;
+        array.changed ^= of(attribute) ^ of(now);
         if (array.in_pass) {
             records_ended();
         }
@@ -1176,7 +1191,8 @@ void attribute_divisor(GLuint index, GLuint divisor) {
     if (index < kAttributes && g.vertex_array != 0) {
         VertexArray& array = g.vertex_arrays[g.vertex_array];
         if (array.attributes[index].divisor != divisor) {
-            ++array.changed;
+            array.changed ^= state_number(0x300 + index, array.attributes[index].divisor)
+                             ^ state_number(0x300 + index, divisor);
             if (array.in_pass) {
                 records_ended();
             }

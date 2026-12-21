@@ -361,7 +361,7 @@ void LevelScene::drop_draw_records(Layer layer) {
 
 void LevelScene::build_groups(Layer layer, const std::vector<Instance>& instances, bool live) {
     m_backend_tests[static_cast<std::size_t>(layer)].stale = true;
-    if (backend_culls(layer)) {
+    if (backend_culls(layer) || layer == Layer::Terrain) {
         drop_draw_records(layer);
     }
     // Instances grouped by class model and blend (Instance::blend), in first-seen order. The lists

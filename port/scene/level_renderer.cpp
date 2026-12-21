@@ -1730,13 +1730,104 @@ void LevelScene::draw_layer(
                     continue;
                 }
             }
+            // The terrain's draws are of its visible list, which is on its vertex array from
+            // here: a record of them is of that list.
+            if (layer == Layer::Terrain) {
+                glBindVertexArray(g.vao);
+            }
+            // The opaque pass of a static layer in material order (m_opaque).
+            const std::uint32_t model =
+                pass <= 1 && !mobys && g.model < m_opaque.size() ? m_opaque[g.model] : g.model;
+            const auto* primitives = &m_models[model].primitives;
+            bool compact_indices = false;
+            if (use_pvs && layer == Layer::Terrain) {
+                auto& cached = m_pvs_models[model];
+                // The list is made again whenever the camera passes into another cell of the
+                // baked visibility, every second or so on foot: some 80,000 indices of Kerwan's
+                // terrain, once in the opaque passes' order and once in the model's own for the
+                // translucent pass, 4.7 ms of a frame on the PS3. That pass draws the cutouts'
+                // primitives alone (below): its list holds only those, a few of the model's,
+                // where the opaque passes have a list of their own. The indices are gathered
+                // into room kept from one list to the next.
+                const bool cutouts_only = pass == 2 && !enhanced_materials
+                                          && g.model < m_opaque.size() && m_opaque[g.model] != g.model;
+                if (!cached.valid || cached.mask != pvs_mask
+                    || cached.cutouts_only != cutouts_only) {
+                    cached.primitives.clear();
+                    cached.primitives.reserve(primitives->size());
+                    cached.rejected = 0;
+                    cached.filtered = 0;
+                    cached.cutouts_only = cutouts_only;
+                    std::vector<std::uint32_t>& visible_indices = m_visible_indices;
+                    visible_indices.clear();
+                    for (const auto& primitive : *primitives) {
+                        const auto fragment = static_cast<std::size_t>(primitive.terrain_fragment);
+                        // Another streamed chunk than the game's: not drawn (move_scenery).
+                        if (primitive.terrain_fragment >= 0 && m_terrain_chunk >= 0
+                            && primitive.terrain_chunk != m_terrain_chunk) {
+                            ++cached.rejected;
+                            continue;
+                        }
+                        const bool far = primitive.terrain_fragment >= 0
+                                         && fragment < m_terrain_far.size()
+                                         && m_terrain_far[fragment];
+                        if (far || !Pvs::visible(pvs_mask, primitive.occlusion)) {
+                            ++cached.rejected;
+                            continue;
+                        }
+                        if (cutouts_only
+                            && !m_materials[static_cast<std::size_t>(primitive.material)].cutout) {
+                            ++cached.filtered;
+                            continue;
+                        }
+                        auto kept = primitive;
+                        kept.first_index = static_cast<std::uint32_t>(visible_indices.size());
+                        visible_indices.insert(
+                            visible_indices.end(),
+                            m_cpu_indices.begin() + primitive.first_index,
+                            m_cpu_indices.begin() + primitive.first_index + primitive.index_count
+                        );
+                        cached.primitives.push_back(kept);
+                    }
+                    if ((cached.rejected || cached.filtered) && !visible_indices.empty()) {
+                        if (!cached.indices) {
+                            glGenBuffers(1, &cached.indices);
+                        }
+                        glBindBuffer(GL_ARRAY_BUFFER, cached.indices);
+                        glBufferData(
+                            GL_ARRAY_BUFFER,
+                            static_cast<GLsizeiptr>(visible_indices.size() * sizeof(std::uint32_t)),
+                            visible_indices.data(),
+                            GL_DYNAMIC_DRAW
+                        );
+                        glBindBuffer(GL_ARRAY_BUFFER, 0);
+                    }
+                    cached.mask = pvs_mask;
+                    cached.valid = true;
+                }
+                pvs_primitives_rejected += cached.rejected;
+                if (cached.rejected || cached.filtered) {
+                    primitives = &cached.primitives;
+                    compact_indices = !primitives->empty();
+                    if (compact_indices) {
+                        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, cached.indices);
+                    }
+                }
+            }
+            const auto level_indices_back = [&] {
+                if (compact_indices) {
+                    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_indices);
+                }
+            };
             // The backend's record of the group's draws in this pass, where it keeps them and
             // the pass is the plain one: its draws again, with the bytes of its test. A group
             // without one that holds is drawn below into its record, with every uniform of a
             // material set whatever the group before left set.
             std::uint32_t record = 0;
-            if (tested && culled && backend_culls(layer) && glReplayDrawsOPENRAC != nullptr
-                && !state.depth_prepass
+            // The terrain's draws are kept too: one instance, no test.
+            const bool terrain_kept = layer == Layer::Terrain && !inspection;
+            if (((tested && culled && backend_culls(layer)) || terrain_kept)
+                && glReplayDrawsOPENRAC != nullptr && !state.depth_prepass
                 && !state.reuse_prepass_depth && !colour_batch
                 && 3 * groups.size() <= kDrawRecordsALayer) {
                 // What a material's texture and colour are chosen by, besides the group's model:
@@ -1761,12 +1852,16 @@ void LevelScene::draw_layer(
                 const auto& drawless = m_drawless[static_cast<std::size_t>(layer)];
                 if (record - first_draw_record(layer) < drawless.size()
                     && drawless[record - first_draw_record(layer)] != 0) {
+                    level_indices_back();
                     continue;
                 }
                 glBindVertexArray(g.vao);
                 if (glReplayDrawsOPENRAC(
-                        record, backend_test.seen + backend_test.first[gi], g.count
+                        record,
+                        tested ? backend_test.seen + backend_test.first[gi] : nullptr,
+                        g.count
                     )) {
+                    level_indices_back();
                     continue;
                 }
                 set_material = -1;
@@ -1956,85 +2051,6 @@ void LevelScene::draw_layer(
                 }
                 run_count = 0;
             };
-            // The opaque pass of a static layer in material order (m_opaque).
-            const std::uint32_t model =
-                pass <= 1 && !mobys && g.model < m_opaque.size() ? m_opaque[g.model] : g.model;
-            const auto* primitives = &m_models[model].primitives;
-            bool compact_indices = false;
-            if (use_pvs && layer == Layer::Terrain) {
-                auto& cached = m_pvs_models[model];
-                // The list is made again whenever the camera passes into another cell of the
-                // baked visibility, every second or so on foot: some 80,000 indices of Kerwan's
-                // terrain, once in the opaque passes' order and once in the model's own for the
-                // translucent pass, 4.7 ms of a frame on the PS3. That pass draws the cutouts'
-                // primitives alone (below): its list holds only those, a few of the model's,
-                // where the opaque passes have a list of their own. The indices are gathered
-                // into room kept from one list to the next.
-                const bool cutouts_only = pass == 2 && !enhanced_materials
-                                          && g.model < m_opaque.size() && m_opaque[g.model] != g.model;
-                if (!cached.valid || cached.mask != pvs_mask
-                    || cached.cutouts_only != cutouts_only) {
-                    cached.primitives.clear();
-                    cached.primitives.reserve(primitives->size());
-                    cached.rejected = 0;
-                    cached.filtered = 0;
-                    cached.cutouts_only = cutouts_only;
-                    std::vector<std::uint32_t>& visible_indices = m_visible_indices;
-                    visible_indices.clear();
-                    for (const auto& primitive : *primitives) {
-                        const auto fragment = static_cast<std::size_t>(primitive.terrain_fragment);
-                        // Another streamed chunk than the game's: not drawn (move_scenery).
-                        if (primitive.terrain_fragment >= 0 && m_terrain_chunk >= 0
-                            && primitive.terrain_chunk != m_terrain_chunk) {
-                            ++cached.rejected;
-                            continue;
-                        }
-                        const bool far = primitive.terrain_fragment >= 0
-                                         && fragment < m_terrain_far.size()
-                                         && m_terrain_far[fragment];
-                        if (far || !Pvs::visible(pvs_mask, primitive.occlusion)) {
-                            ++cached.rejected;
-                            continue;
-                        }
-                        if (cutouts_only
-                            && !m_materials[static_cast<std::size_t>(primitive.material)].cutout) {
-                            ++cached.filtered;
-                            continue;
-                        }
-                        auto kept = primitive;
-                        kept.first_index = static_cast<std::uint32_t>(visible_indices.size());
-                        visible_indices.insert(
-                            visible_indices.end(),
-                            m_cpu_indices.begin() + primitive.first_index,
-                            m_cpu_indices.begin() + primitive.first_index + primitive.index_count
-                        );
-                        cached.primitives.push_back(kept);
-                    }
-                    if ((cached.rejected || cached.filtered) && !visible_indices.empty()) {
-                        if (!cached.indices) {
-                            glGenBuffers(1, &cached.indices);
-                        }
-                        glBindBuffer(GL_ARRAY_BUFFER, cached.indices);
-                        glBufferData(
-                            GL_ARRAY_BUFFER,
-                            static_cast<GLsizeiptr>(visible_indices.size() * sizeof(std::uint32_t)),
-                            visible_indices.data(),
-                            GL_DYNAMIC_DRAW
-                        );
-                        glBindBuffer(GL_ARRAY_BUFFER, 0);
-                    }
-                    cached.mask = pvs_mask;
-                    cached.valid = true;
-                }
-                pvs_primitives_rejected += cached.rejected;
-                if (cached.rejected || cached.filtered) {
-                    primitives = &cached.primitives;
-                    compact_indices = !primitives->empty();
-                    if (compact_indices) {
-                        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, cached.indices);
-                    }
-                }
-            }
             for (const Primitive& p : *primitives) {
                 const auto& material = m_materials[static_cast<std::size_t>(p.material)];
                 const bool glass =
@@ -2103,9 +2119,7 @@ void LevelScene::draw_layer(
                     drawless[at] = 1;
                 }
             }
-            if (compact_indices) {
-                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_indices);
-            }
+            level_indices_back();
         }
     }
     glDisable(GL_BLEND);
