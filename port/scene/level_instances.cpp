@@ -411,11 +411,13 @@ void LevelScene::build_groups(Layer layer, const std::vector<Instance>& instance
         const bool floats_on_water = (m_grouping[i].key & 32) != 0;
         // A static layer is set again whenever one of its instances passes its draw distance
         // (choose_scenery), and most of its groups hold the instances they held: such a group
-        // is kept as it is, its buffer, its bounds and its culled lists with it. (Vulkan's
-        // groups are registered with their bounds below and are made again.)
+        // is kept as it is, its buffer, its bounds and its culled lists with it. A live layer's
+        // too: the mobys are grouped again whenever one comes or goes, and the groups of the
+        // ones that stand still (crates, lamps, a vendor) are what they were. (Vulkan's groups
+        // are registered with their bounds below and are made again.)
         const auto& listed = m_grouping[i];
         const bool as_it_was =
-            !live && layer != Layer::Animated && !gl::is_vulkan() && g.count > 0
+            layer != Layer::Animated && !gl::is_vulkan() && g.count > 0
             && g.blend == blend && g.hero_shadow_caster == hero_shadow_caster
             && g.gameplay_essential == gameplay_essential && g.floats_on_water == floats_on_water
             && g.built_sphere_off == sphere_off
