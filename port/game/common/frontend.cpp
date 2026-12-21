@@ -517,7 +517,10 @@ void mobys_drawn(std::span<const std::uint8_t> ram, std::uint32_t first, int cou
         return;
     }
     const int level = openrac_game_loaded_overlay();
-    const host::GameState camera = g->profile->read_state(ram, level);
+    // The camera alone: each of the mobys keeps a copy of it, and with the level's live mobys in
+    // it (read_state) a menu's dozen were as many copies of the whole table every tick, each
+    // read from the game's memory first.
+    const host::GameState camera = g->profile->read_camera(ram, level);
     for (int i = 0; i < count; ++i) {
         g->moby_cameras.emplace_back(first + static_cast<std::uint32_t>(i) * 0x100u, camera);
     }
