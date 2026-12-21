@@ -996,7 +996,9 @@ void bind_buffer(GLenum target, GLuint buffer) {
     if (target == GL_ARRAY_BUFFER) {
         g.array_buffer = buffer;
     } else if (target == GL_ELEMENT_ARRAY_BUFFER && g.vertex_array != 0) {
-        g.vertex_arrays[g.vertex_array].elements = buffer;
+        VertexArray& array = g.vertex_arrays[g.vertex_array];
+        array.changed += array.elements != buffer ? 1 : 0;
+        array.elements = buffer;
     }
 }
 
@@ -1110,7 +1112,9 @@ void bind_vertex_array(GLuint vertex_array) {
 
 void enable_attribute(GLuint index) {
     if (index < kAttributes && g.vertex_array != 0) {
-        g.vertex_arrays[g.vertex_array].attributes[index].enabled = true;
+        VertexArray& array = g.vertex_arrays[g.vertex_array];
+        array.changed += array.attributes[index].enabled ? 0 : 1;
+        array.attributes[index].enabled = true;
     }
 }
 
@@ -1120,12 +1124,19 @@ void attribute_pointer(
     if (index >= kAttributes || g.vertex_array == 0) {
         return;
     }
-    Attribute& attribute = g.vertex_arrays[g.vertex_array].attributes[index];
+    VertexArray& array = g.vertex_arrays[g.vertex_array];
+    Attribute& attribute = array.attributes[index];
+    const auto place = static_cast<u32>(reinterpret_cast<std::uintptr_t>(pointer));
+    const bool as_it_was = attribute.size == size && attribute.type == type
+                           && attribute.normalized == (normalized != GL_FALSE)
+                           && attribute.stride == stride && attribute.pointer == place
+                           && attribute.buffer == g.array_buffer;
+    array.changed += as_it_was ? 0 : 1;
     attribute.size = size;
     attribute.type = type;
     attribute.normalized = normalized != GL_FALSE;
     attribute.stride = stride;
-    attribute.pointer = static_cast<u32>(reinterpret_cast<std::uintptr_t>(pointer));
+    attribute.pointer = place;
     attribute.buffer = g.array_buffer;
 }
 
@@ -1138,7 +1149,9 @@ void attribute_integer_pointer(
 
 void attribute_divisor(GLuint index, GLuint divisor) {
     if (index < kAttributes && g.vertex_array != 0) {
-        g.vertex_arrays[g.vertex_array].attributes[index].divisor = divisor;
+        VertexArray& array = g.vertex_arrays[g.vertex_array];
+        array.changed += array.attributes[index].divisor != divisor ? 1 : 0;
+        array.attributes[index].divisor = divisor;
     }
 }
 

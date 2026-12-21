@@ -2100,7 +2100,7 @@ struct Kept {
     GLuint program = 0;
     GLuint vertex_array = 0;
     std::array<GLfloat, 4> pass[std::size(kKeptPassSlots)] = {};
-    VertexArray array;
+    u32 array_changed = 0;  // VertexArray::changed when it was recorded
 
     // A buffer the vertex array reads, as it was.
     struct Read {
@@ -2123,22 +2123,6 @@ std::vector<std::unique_ptr<Kept>> g_kept;
 
 Kept* g_recording = nullptr;
 KeptDraw* g_kept_draw = nullptr;  // the recorded draw begin_draw kept, until it has its indices
-
-bool same_attributes(const VertexArray& a, const VertexArray& b) {
-    if (a.elements != b.elements) {
-        return false;
-    }
-    for (u32 i = 0; i < kAttributes; ++i) {
-        const Attribute& x = a.attributes[i];
-        const Attribute& y = b.attributes[i];
-        if (x.enabled != y.enabled || x.size != y.size || x.type != y.type
-            || x.normalized != y.normalized || x.stride != y.stride || x.pointer != y.pointer
-            || x.buffer != y.buffer || x.divisor != y.divisor) {
-            return false;
-        }
-    }
-    return true;
-}
 
 // The buffers a vertex array reads: its enabled attributes' and its indices'.
 template <typename Each>
@@ -2193,11 +2177,11 @@ void record_draws(GLuint record) {
     kept.epoch = g_kept_epoch;
     kept.program = g.program;
     kept.vertex_array = g.vertex_array;
-    kept.array = array->second;
+    kept.array_changed = array->second.changed;
     for (std::size_t i = 0; i < std::size(kKeptPassSlots); ++i) {
         kept.pass[i] = program->second.uniforms[kKeptPassSlots[i]];
     }
-    buffers_read(kept.array, [&](GLuint name) {
+    buffers_read(array->second, [&](GLuint name) {
         const auto buffer = g.buffers.find(name);
         if (buffer == g.buffers.end()) {
             kept.failed = true;
@@ -3215,13 +3199,16 @@ bool kept_holds(const Kept& kept, const Program& program) {
     if (kept.epoch != g_kept_epoch || g.vertex_array != kept.vertex_array || !kept_kind(program)) {
         return false;
     }
+    // The numbers as bytes: a comparison of floats is slow on this processor, and a record of
+    // other bytes that are the same numbers (a zero of the other sign) is only made again.
     for (std::size_t i = 0; i < std::size(kKeptPassSlots); ++i) {
-        if (program.uniforms[kKeptPassSlots[i]] != kept.pass[i]) {
+        if (std::memcmp(&program.uniforms[kKeptPassSlots[i]], &kept.pass[i], sizeof kept.pass[i])
+            != 0) {
             return false;
         }
     }
     const auto array = g.vertex_arrays.find(kept.vertex_array);
-    if (array == g.vertex_arrays.end() || !same_attributes(array->second, kept.array)) {
+    if (array == g.vertex_arrays.end() || array->second.changed != kept.array_changed) {
         return false;
     }
     for (const Kept::Read& read : kept.buffers) {

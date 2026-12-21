@@ -116,6 +116,9 @@ struct Attribute {
 struct VertexArray {
     std::array<Attribute, kAttributes> attributes{};
     gl::GLuint elements = 0;  // GL_ELEMENT_ARRAY_BUFFER, which GL keeps with the vertex array
+    // Counts the calls that left an attribute or `elements` other than it was: what the layer
+    // keeps of the vertex array (a record's words, rsxgl_draw.cpp) holds until one.
+    u32 changed = 0;
 };
 
 // What a framebuffer's attachment is: a texture's name or a renderbuffer's (both are Images).
