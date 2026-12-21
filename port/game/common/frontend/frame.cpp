@@ -2297,9 +2297,11 @@ TickMobys pose_mobys(
                     c[4 * i + 2] = f[i][2];
                     c[4 * i + 3] = 0.0f;
                 }
-                c[12] = f[3][0] / 1024.0f;
-                c[13] = f[3][1] / 1024.0f;
-                c[14] = f[3][2] / 1024.0f;
+                // A division by 1024, as a product: a power of two, so the same number.
+                constexpr float kUnit = 1.0f / 1024.0f;
+                c[12] = f[3][0] * kUnit;
+                c[13] = f[3][1] * kUnit;
+                c[14] = f[3][2] * kUnit;
                 c[15] = 1.0f;
             }
             palette.push_back(c);
