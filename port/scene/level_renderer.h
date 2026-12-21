@@ -761,6 +761,10 @@ private:
         return 1 + static_cast<std::uint32_t>(layer) * kDrawRecordsALayer;
     }
     int m_draw_records_chosen_by = -1;
+    // The mobys' records are numbered by what a group is (its key: model, blend and the rest),
+    // not by where it is among the groups, which changes whenever a moby comes or goes: a key's
+    // place, eight records from it (a pass's step each).
+    std::unordered_map<std::uint32_t, std::uint32_t> m_moby_record_places;
     // build_groups' bounds of the group it is making, before they are the group's.
     std::vector<CasterBounds> m_bounds_made;
     // By a record's number in its layer: 1 where the record was made of no draw (draw_layer).

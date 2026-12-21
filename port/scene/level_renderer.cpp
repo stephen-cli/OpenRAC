@@ -1826,7 +1826,18 @@ void LevelScene::draw_layer(
             std::uint32_t record = 0;
             // The terrain's draws are kept too: one instance, no test.
             const bool terrain_kept = layer == Layer::Terrain && !inspection;
-            if (((tested && culled && backend_culls(layer)) || terrain_kept)
+            // And the mobys', with the backend's test of them. A blended moby's blend is the
+            // group's own, set here for a record's draws as for the others.
+            const bool mobys_kept = mobys && tested && culled && step < 8;
+            if (mobys_kept && effects && !opaque_fragment) {
+                glBlendFuncSeparate(
+                    g.blend == 2 ? GL_ONE : GL_SRC_ALPHA,
+                    g.blend == 2 ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA,
+                    GL_ZERO,
+                    GL_ONE
+                );
+            }
+            if (((tested && culled && backend_culls(layer)) || terrain_kept || mobys_kept)
                 && glReplayDrawsOPENRAC != nullptr && !state.depth_prepass
                 && !state.reuse_prepass_depth && !colour_batch
                 && 3 * groups.size() <= kDrawRecordsALayer) {
@@ -1843,10 +1854,29 @@ void LevelScene::draw_layer(
                     for (std::size_t each = 0; each < kLayerCount; ++each) {
                         drop_draw_records(static_cast<Layer>(each));
                     }
+                    m_moby_record_places.clear();
                     m_draw_records_chosen_by = chosen_by;
                 }
                 record = first_draw_record(layer)
                          + static_cast<std::uint32_t>(static_cast<std::size_t>(pass) * groups.size() + gi);
+                if (mobys_kept) {
+                    const std::uint32_t key =
+                        g.model << 6 | (g.floats_on_water ? 32u : 0u)
+                        | (g.gameplay_essential ? 16u : 0u)
+                        | static_cast<std::uint32_t>(g.blend & 7) << 1
+                        | (g.hero_shadow_caster ? 1u : 0u);
+                    // No place left for a key not seen yet: every place is given up.
+                    if (m_moby_record_places.size() >= kDrawRecordsALayer / 8
+                        && !m_moby_record_places.contains(key)) {
+                        drop_draw_records(layer);
+                        m_moby_record_places.clear();
+                    }
+                    const auto place = m_moby_record_places.try_emplace(
+                        key, static_cast<std::uint32_t>(m_moby_record_places.size())
+                    );
+                    record = first_draw_record(layer) + place.first->second * 8
+                             + static_cast<std::uint32_t>(step);
+                }
                 // A group whose record was made of no draw (no primitive of its model is this
                 // pass's: most ties in the cutout and translucent passes) has nothing to replay.
                 const auto& drawless = m_drawless[static_cast<std::size_t>(layer)];

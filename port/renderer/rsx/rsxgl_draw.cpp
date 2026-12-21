@@ -2095,6 +2095,7 @@ struct KeptDraw {
     u32 indices_at = 0;
     GLsizei count = 0;
     u32 width = 0;
+    u32 joints = 0;       // how many joints its vertices are skinned with (a moby's)
     bool placed = false;  // draw_elements_instanced gave it its indices
 };
 
@@ -2102,6 +2103,7 @@ struct Kept {
     bool complete = false;
     bool failed = false;
     u32 epoch = 0;
+    ProgramKind kind = ProgramKind::None;  // the RSX program its draws take (drawn_kind)
     GLuint program = 0;
     GLuint vertex_array = 0;
     std::array<GLfloat, 4> pass[std::size(kKeptPassSlots)] = {};
@@ -2128,6 +2130,15 @@ std::vector<std::unique_ptr<Kept>> g_kept;
 // Counts the records made, ended and forgotten: what was made of several of them (a pass's
 // table) is made again after one.
 u32 g_records_changed = 1;
+// The records the passes' tables were made of or asked for: from the first to one past the last.
+// The others' coming and going (the terrain's at every cell of the baked visibility, the
+// mobys' with every moby) changes no table.
+GLuint g_pass_records[2] = {~0u, 0};
+GLuint g_recording_number = 0;
+
+bool in_pass_tables(GLuint first, GLuint count) {
+    return first < g_pass_records[1] && first + count > g_pass_records[0];
+}
 
 Kept* g_recording = nullptr;
 KeptDraw* g_kept_draw = nullptr;  // the recorded draw begin_draw kept, until it has its indices
@@ -2151,9 +2162,16 @@ void buffers_read(const VertexArray& array, Each&& each) {
     once(array.elements);
 }
 
-// Whether a draw with `program` bound can be of a record: a tie's or a shrub's, of a pass that
-// is not the mobys' own.
+// Whether a draw with `program` bound can be of a record: the mesh program's, as stored (the
+// terrain, a tie, a shrub) or a live moby's in any of its passes. A moby's record holds its
+// draws' state as a tie's does; its instances are loaded one at a time as ever (their joints,
+// their lights).
 bool kept_kind(const Program& program) {
+    return program.kind == ProgramKind::Mesh;
+}
+
+// And of a pass the SPU writes whole (replay_pass): the static layers' alone.
+bool pass_kind(const Program& program) {
     return program.kind == ProgramKind::Mesh && drawn_kind(program) == ProgramKind::Mesh
            && moby_pass(program) == MobyPass::Solid;
 }
@@ -2161,7 +2179,11 @@ bool kept_kind(const Program& program) {
 // Opens `record` for the draws that follow, of the bound program and vertex array; 0 closes the
 // one open. A record closed with a draw it could not hold is no record.
 void record_draws(GLuint record) {
-    ++g_records_changed;
+    if (in_pass_tables(record, 1)
+        || (g_recording != nullptr && in_pass_tables(g_recording_number, 1))) {
+        ++g_records_changed;
+    }
+    g_recording_number = record;
     if (g_recording != nullptr) {
         Kept& done = *g_recording;
         const bool placed =
@@ -2184,13 +2206,21 @@ void record_draws(GLuint record) {
     g_kept[record] = std::make_unique<Kept>();
     Kept& kept = *g_kept[record];
     kept.epoch = g_kept_epoch;
+    kept.kind = drawn_kind(program->second);
     kept.program = g.program;
     kept.vertex_array = g.vertex_array;
     kept.array_changed = array->second.changed;
     for (std::size_t i = 0; i < std::size(kKeptPassSlots); ++i) {
         kept.pass[i] = program->second.uniforms[kKeptPassSlots[i]];
     }
-    buffers_read(array->second, [&](GLuint name) {
+    // The buffers the RSX reads: a buffer of values an instance is read by the layer at each
+    // draw, where it is then, and is in none of the record's words (the mobys' is written
+    // every frame).
+    VertexArray read = array->second;
+    for (Attribute& attribute : read.attributes) {
+        attribute.enabled = attribute.enabled && attribute.divisor == 0;
+    }
+    buffers_read(read, [&](GLuint name) {
         const auto buffer = g.buffers.find(name);
         if (buffer == g.buffers.end()) {
             kept.failed = true;
@@ -2203,7 +2233,9 @@ void record_draws(GLuint record) {
 }
 
 void drop_draw_records(GLuint first, GLuint count) {
-    ++g_records_changed;
+    if (in_pass_tables(first, count)) {
+        ++g_records_changed;
+    }
     g_recording = nullptr;
     g_kept_draw = nullptr;
     for (GLuint record = first; record - first < count; ++record) {
@@ -2222,7 +2254,8 @@ Kept* recording(const Program& program) {
     }
     // The draw before this one was kept and never had its indices.
     if (g_kept_draw != nullptr || kept->failed || g.program != kept->program
-        || g.vertex_array != kept->vertex_array || !kept_kind(program)) {
+        || g.vertex_array != kept->vertex_array || !kept_kind(program)
+        || drawn_kind(program) != kept->kind) {
         kept->failed = true;
         g_kept_draw = nullptr;
         return nullptr;
@@ -3026,6 +3059,9 @@ bool build_pass(PassTable& t, PassTable::OfPass& p, GLuint first_record) {
     p.built = false;
     p.epoch = g_kept_epoch;
     p.records = g_records_changed;
+    g_pass_records[0] = std::min(g_pass_records[0], first_record);
+    g_pass_records[1] =
+        std::max(g_pass_records[1], first_record + static_cast<GLuint>(t.groups.size()));
     p.named = t.named;
     p.first_record = first_record;
     p.program = g.program;
@@ -3057,7 +3093,7 @@ bool build_pass(PassTable& t, PassTable::OfPass& p, GLuint first_record) {
             continue;
         }
         if (!kept.complete || kept.epoch != g_kept_epoch || kept.program != g.program
-            || kept.vertex_array != source.array) {
+            || kept.vertex_array != source.array || kept.kind != ProgramKind::Mesh) {
             return false;
         }
         if (!pass_kept) {
@@ -3692,6 +3728,7 @@ void draw_elements_instanced(
     if (g_kept_draw != nullptr) {
         KeptDraw& kept = *g_kept_draw;
         kept.slots = each.slots;
+        kept.joints = joints;
         kept.mode = mode;
         kept.indices_at = indices_at;
         kept.count = count;
@@ -3709,7 +3746,8 @@ void draw_elements_instanced(
 // Whether `kept` holds: what its words came from is as it was. The buffers its vertex array
 // reads are marked drawn, as a draw's are.
 bool kept_holds(const Kept& kept, const Program& program) {
-    if (kept.epoch != g_kept_epoch || g.vertex_array != kept.vertex_array || !kept_kind(program)) {
+    if (kept.epoch != g_kept_epoch || g.vertex_array != kept.vertex_array || !kept_kind(program)
+        || drawn_kind(program) != kept.kind) {
         return false;
     }
     // The numbers as bytes: a comparison of floats is slow on this processor, and a record of
@@ -3773,7 +3811,7 @@ GLboolean replay_draws(GLuint record, const unsigned char* seen, GLsizei instanc
     put_words(kept.binds.data(), static_cast<u32>(kept.binds.size()));
     g.attributes_bound |= kept.bound;
     apply_state(target);
-    use_vertex(ProgramKind::Mesh, g_mesh);
+    use_vertex(kept.kind, kept.kind == ProgramKind::Moby ? g_moby : g_mesh);
     Instances each(&program->second, 0, nullptr);
     const Culling culling = g_culling;
     g_culling.seen = seen;
@@ -3784,6 +3822,7 @@ GLboolean replay_draws(GLuint record, const unsigned char* seen, GLsizei instanc
         Image* const texture = image(draw.texture);
         load_texture(0, texture != nullptr ? *texture : g_white, &draw.sampled);
         each.slots = draw.slots;
+        each.joints = draw.joints;
         each.follow_streams();
         const u64 stated = __builtin_ppc_get_timebase();
         g.ticks_state += stated - before;
@@ -3881,7 +3920,7 @@ GLboolean replay_pass(GLuint table, GLuint pass, GLuint first_record, const unsi
         return GL_FALSE;
     }
     const auto program = g.programs.find(g.program);
-    if (program == g.programs.end() || !kept_kind(program->second)) {
+    if (program == g.programs.end() || !pass_kind(program->second)) {
         return GL_FALSE;
     }
     PassTable& t = g_pass_tables[table];
