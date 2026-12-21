@@ -197,6 +197,19 @@ as the filter within the level. Levels are not uploaded one by one
 anisotropic filter is asked for. Seen under RPCS3 (2026-11-26); on a
 console not yet.
 
+## The screen
+
+The screen is the console's video mode, except that a console set to
+1080 lines is asked for 720 where the display takes them (`open`,
+`videoGetResolutionAvailability`). Measured on a console (2026-12-21,
+Kerwan's city at 1440 by 1080 in a 1920 by 1080 mode): the RSX ended a
+frame some 13 ms after the layer had handed over its last command, so
+about one flip in five was not shown at its vertical blank and the
+frame after it waited up to a whole blank for it (`present`), while
+both of the processor's threads had their frame done in 15 ms. The
+RSX's time is the pixels it fills (the measurements below), and 720
+lines are 44% of 1080's.
+
 ## Tiled surfaces
 
 What the RSX draws into is a tiled region of its memory: rows of one of

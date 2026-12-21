@@ -314,11 +314,24 @@ bool open(std::string& error) {
         error = "the console's video mode could not be read";
         return false;
     }
+    // A console set to 1080 lines shows the game at 720 where the display takes them, as most
+    // of the PS3's own games do: the RSX fills a level's picture of 1440 by 1080 in some 17 ms
+    // (Kerwan's city, each pixel drawn several times), which is no 60 pictures a second
+    // whatever the processor does, and one of 960 by 720 in well under half of that.
+    u8 mode = state.displayMode.resolution;
+    videoResolution lower;
+    if (resolution.height > 720
+        && videoGetResolutionAvailability(VIDEO_PRIMARY, VIDEO_RESOLUTION_720, VIDEO_ASPECT_AUTO, 0)
+               == 1
+        && videoGetResolution(VIDEO_RESOLUTION_720, &lower) == 0) {
+        mode = VIDEO_RESOLUTION_720;
+        resolution = lower;
+    }
     g.width = resolution.width;
     g.height = resolution.height;
     videoConfiguration video;
     std::memset(&video, 0, sizeof video);
-    video.resolution = state.displayMode.resolution;
+    video.resolution = mode;
     video.format = VIDEO_BUFFER_FORMAT_XRGB;
     video.aspect = VIDEO_ASPECT_AUTO;
     // The screen's buffers are tiled regions too (rsxgl_internal.h, allocate_surface).
