@@ -377,8 +377,12 @@ std::vector<std::uint8_t> direct_packets(
                                            ? 16
                                            : static_cast<std::uint32_t>((lo >> 60) & 0xF);
             if (flg == 0) {
-                for (std::uint32_t i = 0; i < nloop * nreg && p + 16 <= size; ++i, p += 16) {
-                    if (((hi >> (4 * (i % nreg))) & 0xF) != 0xE) {
+                // `r`: the register of the loop this is, counted (a division a register on the
+                // PS3 otherwise).
+                const std::uint32_t registers = nloop * nreg;
+                for (std::uint32_t i = 0, r = 0; i < registers && p + 16 <= size;
+                     ++i, p += 16, r = r + 1 == nreg ? 0 : r + 1) {
+                    if (((hi >> (4 * r)) & 0xF) != 0xE) {
                         continue;
                     }
                     const auto value = byte_order::read_little_endian<std::uint64_t>(d + p);
