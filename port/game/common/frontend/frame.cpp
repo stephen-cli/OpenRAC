@@ -303,9 +303,28 @@ std::vector<std::uint8_t> direct_packets(
     // The images sent through the DIRECT data (BITBLTBUF, TRXREG, then IMAGE data), latest per
     // destination block: a strip takes the ones at its TEX0's blocks.
     std::uint64_t reg_bitbltbuf = 0, reg_trxreg = 0;
-    std::unordered_map<std::uint32_t, renderer::ImageUpload> images;
-    renderer::ImageUpload* filling = nullptr;
+    // An image's bytes stay where they lie in `vif` (its pieces, a run of `pieces`) until a
+    // strip takes it: the HUD's pages, some 84 KB a tick in play, are sent every frame and no
+    // strip reads them.
+    struct Sent {
+        renderer::ImageUpload image;
+        std::size_t first_piece = 0, piece_count = 0;
+        std::size_t bytes = 0;
+    };
+
+    std::vector<Sent> images;
+    std::vector<std::pair<const std::uint8_t*, std::size_t>> pieces;
+    constexpr std::size_t kNoImage = SIZE_MAX;
+    std::size_t filling = kNoImage;
     std::size_t filling_bytes = 0;
+    // `bytes` at `from` more of the image being filled.
+    const auto fill = [&](const std::uint8_t* from, std::size_t bytes) {
+        Sent& sent = images[filling];
+        const std::size_t take = std::min(bytes, filling_bytes - sent.bytes);
+        pieces.emplace_back(from, take);
+        ++sent.piece_count;
+        sent.bytes += take;
+    };
     const auto start_image = [&]() {
         renderer::ImageUpload image;
         image.dbp = static_cast<std::uint32_t>((reg_bitbltbuf >> 32) & 0x3FFF);
@@ -320,9 +339,15 @@ std::vector<std::uint8_t> direct_packets(
                                    : image.dpsm == 0x14                       ? 4
                                                                               : 32;
         filling_bytes = static_cast<std::size_t>(image.width) * image.height * bits / 8;
-        renderer::ImageUpload& slot = images[image.dbp];
-        slot = std::move(image);
-        filling = &slot;
+        // The latest of a block stands for it.
+        filling = 0;
+        while (filling < images.size() && images[filling].image.dbp != image.dbp) {
+            ++filling;
+        }
+        if (filling == images.size()) {
+            images.emplace_back();
+        }
+        images[filling] = Sent{std::move(image), pieces.size(), 0, 0};
     };
     // Each context's FRAME width in pixels, as the list sets it (the picture's until it does).
     std::array<std::uint32_t, 2> frame_width{512, 512};
@@ -336,9 +361,8 @@ std::vector<std::uint8_t> direct_packets(
         std::size_t p = 0;
         if (image_left > 0) {
             const std::size_t bytes = std::min(image_left, size);
-            if (filling != nullptr && filling->data.size() < filling_bytes) {
-                const std::size_t take = std::min(bytes, filling_bytes - filling->data.size());
-                filling->data.insert(filling->data.end(), d, d + take);
+            if (filling != kNoImage && images[filling].bytes < filling_bytes) {
+                fill(d, bytes);
             }
             image_left -= bytes;
             p = bytes;
@@ -483,11 +507,10 @@ std::vector<std::uint8_t> direct_packets(
                 // Image data runs on into the next DIRECT only for a transfer the game opened (as
                 // the direct renderer reads it): without one this is not GIF data, and the next
                 // DIRECT is read from its first tag.
-                const bool open = filling != nullptr && filling->data.size() < filling_bytes;
+                const bool open = filling != kNoImage && images[filling].bytes < filling_bytes;
                 image_left = open ? static_cast<std::size_t>(nloop) * 16 - bytes : 0;
                 if (open) {
-                    const std::size_t take = std::min(bytes, filling_bytes - filling->data.size());
-                    filling->data.insert(filling->data.end(), d + p, d + p + take);
+                    fill(d + p, bytes);
                 }
                 p += bytes;
             }
@@ -662,12 +685,24 @@ std::vector<std::uint8_t> direct_packets(
                     const std::uint32_t tbp = static_cast<std::uint32_t>(gs.tex0 & 0x3FFF);
                     const std::uint32_t cbp = static_cast<std::uint32_t>((gs.tex0 >> 37) & 0x3FFF);
                     for (const std::uint32_t block : {cbp, tbp}) {
-                        auto found = images.find(block);
-                        if (found != images.end() && found->second.data.size() > 0) {
+                        const auto found =
+                            std::find_if(images.begin(), images.end(), [&](const Sent& sent) {
+                                return sent.image.dbp == block;
+                            });
+                        if (found != images.end() && found->bytes > 0) {
                             if (strip.uploads < 0) {
                                 strip.uploads = static_cast<int>(uploads->size());
                             }
-                            uploads->push_back(found->second);
+                            if (found->image.data.empty()) {
+                                found->image.data.reserve(found->bytes);
+                                for (std::size_t i = 0; i < found->piece_count; ++i) {
+                                    const auto& [from, bytes] = pieces[found->first_piece + i];
+                                    found->image.data.insert(
+                                        found->image.data.end(), from, from + bytes
+                                    );
+                                }
+                            }
+                            uploads->push_back(found->image);
                             strip.upload_count++;
                         }
                     }
