@@ -2,14 +2,17 @@
 // Copyright (c) 2026 the OpenRAC contributors
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <stdexcept>
 
 #include "assets/geometry/shrub_lighting.h"
 #include "common/log.h"
+#include "common/prefetch.h"
 #include "common/stats.h"
 #include "renderer/gl/gl.h"
 #include "renderer/settings/render_opt.h"
@@ -700,24 +703,80 @@ void LevelScene::choose_scenery(
         // The shrubs ShrubProc draws whole this tick, when it was replayed: the others fade or are
         // billboards (add_shrub_effects), or are not drawn.
         const bool replayed = layer == Layer::Shrubs && shrub_draws_usable();
-        for (std::size_t i = 0; replayed && i < scenery.source.size(); ++i) {
-            const std::uint8_t drawn = m_shrub_draws[i].mesh == 0x80 ? 1 : 0;
-            changed = changed || scenery.drawn[i] != drawn;
-            scenery.drawn[i] = drawn;
-        }
-        for (std::size_t i = 0; !replayed && i < scenery.source.size(); ++i) {
-            const Vec3& centre = scenery.centres[i];
-            const Vec3 to{centre[0] - eye[0], centre[1] - eye[1], centre[2] - eye[2]};
-            const bool was = !first && scenery.drawn[i] != 0;
-            // Squared, so that the test needs no root: limit and limit + margin, both positive.
-            const float limit = scenery.distances[i] * scale * reach;
-            const float reach_to = was ? limit + kLeaveMargin : limit;
-            const float away = to[0] * to[0] + to[1] * to[1] + to[2] * to[2];
-            const bool shown =
-                limit > 0.0f && (was ? away <= reach_to * reach_to : away < reach_to * reach_to);
-            const std::uint8_t drawn = shown ? 1 : 0;
-            changed = changed || scenery.drawn[i] != drawn;
-            scenery.drawn[i] = drawn;
+        const std::size_t count = scenery.source.size();
+        constexpr std::size_t kAhead = 16;
+        if (replayed) {
+            scenery.due.clear();
+            const ShrubDraw* const draws = m_shrub_draws.data();
+            for (std::size_t i = 0; i < count; ++i) {
+                // A draw is some 70 bytes, of which one is read: asked for ahead
+                // (common/prefetch.h).
+                if (i + kAhead < count) {
+                    prefetch(&draws[i + kAhead]);
+                }
+                const std::uint8_t drawn = draws[i].mesh == 0x80 ? 1 : 0;
+                changed = changed || scenery.drawn[i] != drawn;
+                scenery.drawn[i] = drawn;
+            }
+        } else {
+            // A level's thousands of ties were each tested every frame, 0.4 ms of a frame on the
+            // PS3 for Kerwan's 5,100. An answer can only be another once the eye has gone as far
+            // as the instance was from its limit when it was tested: each keeps how far the eye
+            // has to have travelled in all by then (Scenery::due), and is tested again only
+            // then. The eye's path is no shorter than the change of any distance from it.
+            const float gone_x = eye[0] - scenery.eye[0];
+            const float gone_y = eye[1] - scenery.eye[1];
+            const float gone_z = eye[2] - scenery.eye[2];
+            scenery.travelled += std::sqrt(gone_x * gone_x + gone_y * gone_y + gone_z * gone_z);
+            // All of them: the first time, with another scale or reach, and before the sum of
+            // the path grows past what a float holds finely (or is no number).
+            constexpr double kFarthest = 30000.0;
+            const bool all = first || scenery.due.size() != count || scenery.scale != scale
+                             || scenery.reach != reach || !(scenery.travelled < kFarthest);
+            if (all) {
+                scenery.travelled = 0.0;
+                scenery.due.assign(count, 0);
+            }
+            scenery.eye = eye;
+            scenery.scale = scale;
+            scenery.reach = reach;
+            const auto travelled = static_cast<float>(scenery.travelled);
+            const std::uint32_t now = std::bit_cast<std::uint32_t>(travelled);
+            const std::uint32_t* const due = scenery.due.data();
+            for (std::size_t i = 0; i < count; ++i) {
+                if ((i & 31) == 0 && i + 64 < count) {
+                    prefetch(&due[i + 64]);
+                }
+                if (due[i] > now) {
+                    continue;
+                }
+                const Vec3& centre = scenery.centres[i];
+                const Vec3 to{centre[0] - eye[0], centre[1] - eye[1], centre[2] - eye[2]};
+                const bool was = !first && scenery.drawn[i] != 0;
+                // Squared, so that the test needs no root: limit and limit + margin, both
+                // positive.
+                const float limit = scenery.distances[i] * scale * reach;
+                const float reach_to = was ? limit + kLeaveMargin : limit;
+                const float away = to[0] * to[0] + to[1] * to[1] + to[2] * to[2];
+                const bool shown = limit > 0.0f
+                                   && (was ? away <= reach_to * reach_to : away < reach_to * reach_to);
+                const std::uint8_t drawn = shown ? 1 : 0;
+                changed = changed || scenery.drawn[i] != drawn;
+                scenery.drawn[i] = drawn;
+                // How far the eye may go before the next test's answer can be another: to the
+                // limit it will be tested against (with the margin once it is shown), less what
+                // the floats' rounding could come to, many times over. An instance without a
+                // limit is never shown.
+                float until = std::numeric_limits<float>::max();
+                if (limit > 0.0f) {
+                    const float distance = std::sqrt(away);
+                    const float against = shown ? limit + kLeaveMargin : limit;
+                    const float slack =
+                        std::fabs(distance - against) - (1.0e-3f * (distance + against) + 0.05f);
+                    until = slack > 0.0f ? travelled + slack : travelled;
+                }
+                scenery.due[i] = std::bit_cast<std::uint32_t>(until);
+            }
         }
         if (!changed) {
             continue;

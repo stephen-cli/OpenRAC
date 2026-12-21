@@ -638,6 +638,15 @@ private:
         std::vector<float> distances;
         std::vector<renderer::Vec3> centres;
         std::vector<std::uint8_t> drawn;
+        // When each instance's distance is to be tested again: how far the eye has to have gone
+        // in all (`travelled`) before its answer can be another, as a float's bits (none is
+        // negative, so the bits compare as the floats do). The eye, the scale and the reach
+        // they were worked out for; `due` is empty until a test of them all.
+        std::vector<std::uint32_t> due;
+        double travelled = 0.0;
+        renderer::Vec3 eye{};
+        float scale = 0.0f;
+        float reach = 0.0f;
     };
 
     static constexpr std::array<Layer, 2> kSceneryLayers{Layer::Ties, Layer::Shrubs};
