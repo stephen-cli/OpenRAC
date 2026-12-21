@@ -93,8 +93,17 @@ s32 next_piece(gcmContextData* context, u32 count) {
     for (;;) {
         // The RSX reads ahead of the piece where it has not yet come around the buffer's end;
         // at the piece's own begin it is done with all there is, unless the piece went around.
-        u32* const read = g_pieces.host + static_cast<u32>(queue->get) / 4;
-        const bool ahead = around ? read >= begin : read > begin;
+        // The RSX in words the buffer called (outside it) is in the buffer no further back
+        // than where it was last seen there.
+        static u32* seen = nullptr;
+        u32* read = g_pieces.host + static_cast<u32>(queue->get) / 4;
+        const bool called = read < g_pieces.first || read > g_pieces.last;
+        if (!called) {
+            seen = read;
+        } else {
+            read = seen != nullptr ? seen : g_pieces.first;
+        }
+        const bool ahead = around || called ? read >= begin : read > begin;
         end = ahead ? read - kClearOfRsx : g_pieces.last;
         if (end - begin >= wanted) {
             break;
