@@ -644,6 +644,9 @@ void LevelScene::set_instances(Layer layer, const std::vector<Instance>& source)
     if (layer != Layer::Mobys) {
         ++m_static_generation;
     }
+    if (layer == Layer::Shrubs) {
+        m_shrub_places_stale = true;
+    }
 
     // The same mobys in the same order as the last time (between two ticks, or a tick that changed
     // no membership): their poses are written into the groups they are in (moby-pose-in-place).
@@ -691,6 +694,9 @@ void LevelScene::choose_scenery(
         }
         // Unlimited again after a distance: the instances as loaded, once.
         if (!(scale > 0.0f)) {
+            if (layer == Layer::Shrubs && m_shrubs_hidden_in_place) {
+                show_shrubs();
+            }
             if (!scenery.drawn.empty()) {
                 scenery.drawn.clear();
                 set_instances(layer, resident_scenery(k));
@@ -705,6 +711,34 @@ void LevelScene::choose_scenery(
         const bool replayed = layer == Layer::Shrubs && shrub_draws_usable();
         const std::size_t count = scenery.source.size();
         constexpr std::size_t kAhead = 16;
+        if (replayed && backend_culls(layer)) {
+            // Every shrub in its group, the ones not drawn whole hidden there (hide_shrub).
+            scenery.due.clear();
+            if (!m_shrubs_hidden_in_place || first) {
+                std::fill(scenery.drawn.begin(), scenery.drawn.end(), std::uint8_t{1});
+                m_shrubs_hidden_in_place = true;
+                set_instances(layer, resident_scenery(k));
+                rebuilt = true;
+            }
+            if (m_shrub_places_stale) {
+                place_shrubs();
+            }
+            const ShrubDraw* const draws = m_shrub_draws.data();
+            const std::uint8_t* const hidden = m_shrub_hidden.data();
+            for (std::size_t i = 0; i < count; ++i) {
+                if (i + kAhead < count) {
+                    prefetch(&draws[i + kAhead]);
+                }
+                const std::uint8_t hide = draws[i].mesh == 0x80 ? 0 : 1;
+                if (hidden[i] != hide) {
+                    hide_shrub(i, hide != 0);
+                }
+            }
+            continue;
+        }
+        if (layer == Layer::Shrubs && m_shrubs_hidden_in_place) {
+            show_shrubs();
+        }
         if (replayed) {
             scenery.due.clear();
             const ShrubDraw* const draws = m_shrub_draws.data();
@@ -788,6 +822,83 @@ void LevelScene::choose_scenery(
     if (stats::enabled()) {
         stats::gauge("scenery regroups", rebuilt ? 1 : 0);
     }
+}
+
+void LevelScene::place_shrubs() {
+    const Scenery& scenery = m_scenery[1];
+    const MovedScenery& moved = m_moved[1];
+    auto& groups = m_groups[static_cast<std::size_t>(Layer::Shrubs)];
+    // A group kept as it was has the flags it had: none stands, the caller hides again.
+    std::map<std::uint32_t, std::uint32_t> group_of_key;
+    for (std::size_t g = 0; g < groups.size(); ++g) {
+        for (renderer::GpuCullBounds& bounds : groups[g].gpu_bounds) {
+            bounds.flags &= ~renderer::GpuCullBounds::kHidden;
+        }
+        Instance of;
+        of.model = groups[g].model;
+        of.floats_on_water = groups[g].floats_on_water;
+        of.gameplay_essential = groups[g].gameplay_essential;
+        of.blend = groups[g].blend;
+        of.hero_shadow_caster = groups[g].hero_shadow_caster;
+        group_of_key.emplace(group_key(of), static_cast<std::uint32_t>(g));
+    }
+    m_backend_tests[static_cast<std::size_t>(Layer::Shrubs)].stale = true;
+    m_shrub_places.assign(scenery.source.size(), {});
+    m_shrub_hidden.assign(scenery.source.size(), 0);
+    // The instances as resident_scenery lists them, each in its group at the place build_groups
+    // gave it: the next of its key.
+    std::vector<std::uint32_t> filled(groups.size(), 0);
+    for (std::size_t i = 0; i < scenery.source.size(); ++i) {
+        if ((!scenery.drawn.empty() && scenery.drawn[i] == 0)
+            || (i < moved.state.size() && moved.state[i] != 0)) {
+            continue;
+        }
+        const auto group = group_of_key.find(group_key(scenery.source[i]));
+        if (group == group_of_key.end()) {
+            continue;
+        }
+        const std::uint32_t slot = filled[group->second]++;
+        if (slot < groups[group->second].gpu_bounds.size()) {
+            m_shrub_places[i] = {group->second, slot};
+        }
+    }
+    m_shrub_places_stale = false;
+}
+
+void LevelScene::hide_shrub(std::size_t i, bool hidden) {
+    m_shrub_hidden[i] = hidden ? 1 : 0;
+    const ShrubPlace place = m_shrub_places[i];
+    auto& groups = m_groups[static_cast<std::size_t>(Layer::Shrubs)];
+    if (place.group >= groups.size() || place.slot >= groups[place.group].gpu_bounds.size()) {
+        return;
+    }
+    Group& group = groups[place.group];
+    std::uint32_t& flags = group.gpu_bounds[place.slot].flags;
+    flags = hidden ? flags | renderer::GpuCullBounds::kHidden
+                   : flags & ~renderer::GpuCullBounds::kHidden;
+    // What was worked out of the group's instances for a camera is of the ones shown before.
+    group.camera_valid = false;
+    group.pvs_valid = false;
+    // The backend's test has its own row of the bounds, until the groups are built again.
+    BackendTest& test = m_backend_tests[static_cast<std::size_t>(Layer::Shrubs)];
+    if (!test.stale && place.group < test.first.size()
+        && test.first[place.group] + place.slot < test.bounds.size()) {
+        test.bounds[test.first[place.group] + place.slot].flags = flags;
+        test.tested = false;
+    }
+}
+
+void LevelScene::show_shrubs() {
+    for (Group& group : m_groups[static_cast<std::size_t>(Layer::Shrubs)]) {
+        for (renderer::GpuCullBounds& bounds : group.gpu_bounds) {
+            bounds.flags &= ~renderer::GpuCullBounds::kHidden;
+        }
+        group.camera_valid = false;
+        group.pvs_valid = false;
+    }
+    m_backend_tests[static_cast<std::size_t>(Layer::Shrubs)].stale = true;
+    std::fill(m_shrub_hidden.begin(), m_shrub_hidden.end(), std::uint8_t{0});
+    m_shrubs_hidden_in_place = false;
 }
 
 std::vector<Instance> LevelScene::resident_scenery(std::size_t k) const {

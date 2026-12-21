@@ -1103,7 +1103,11 @@ void LevelScene::draw_layer(
     }
     const bool gpu = gpu_driven();
     // Inspection and the profiling reference show the renderer's own tests.
-    const bool by_backend = backend_culls(layer) && !inspection && !camera_culling_off;
+    // Shrubs hidden in their groups (hide_shrub) are hidden by the backend's test alone: it is
+    // asked for them with the camera's culling off too, with no planes then.
+    const bool hides = layer == Layer::Shrubs && m_shrubs_hidden_in_place;
+    const bool by_backend =
+        backend_culls(layer) && !inspection && (!camera_culling_off || hides);
     BackendTest& backend_test = m_backend_tests[static_cast<std::size_t>(layer)];
     const bool cache_visibility =
         gpu && (state.depth_prepass || state.reuse_prepass_depth)
@@ -1228,6 +1232,12 @@ void LevelScene::draw_layer(
                 m_camera_survivors.clear();
                 for (std::size_t n = 0; n < group.cpu_instances.size(); ++n) {
                     const auto& bounds = group.caster_bounds[n];
+                    // A shrub hidden in its group (hide_shrub), where the renderer's own test
+                    // is shown (inspection).
+                    if (hides && n < group.gpu_bounds.size()
+                        && (group.gpu_bounds[n].flags & renderer::GpuCullBounds::kHidden) != 0) {
+                        continue;
+                    }
                     const bool ui =
                         group.overlay_instances && group.cpu_instances[n].moby_light[3] > 1.5f;
                     if (use_pvs && !ui && !Pvs::visible(pvs_mask, group.occlusion[n])) {

@@ -31,7 +31,7 @@ enum {
 };
 
 /* An instance's box in the world, its word of the baked visibility and its flags (the
- * renderer's GpuCullBounds: 1, the box holds; 2, of the 2D layer). */
+ * renderer's GpuCullBounds: 1, the box holds; 2, of the 2D layer; 4, hidden from every view). */
 struct SpuCullBounds {
     float low[3];
     float high[3];
@@ -58,6 +58,9 @@ struct SpuTest {
 /* Whether the view does not see the instance (LevelScene::draw_layer's test of it). */
 static inline int spu_left_out(const struct SpuTest* view, const struct SpuCullBounds* bounds) {
     uint32_t i;
+    if ((bounds->flags & 4) != 0) {
+        return 1;
+    }
     if ((bounds->flags & 2) != 0 && view->bypass_ui != 0) {
         return 0;
     }

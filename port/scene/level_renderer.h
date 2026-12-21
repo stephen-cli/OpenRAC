@@ -695,6 +695,24 @@ private:
     // A layer's instances as the scene draws them: its chosen ones (choose_scenery) or all of
     // them, without the ones the game moved or removed.
     std::vector<Instance> resident_scenery(std::size_t k) const;
+    // Where the backend tests each instance (backend_culls) and ShrubProc's choice is replayed,
+    // every shrub stays in its group and one the game does not draw whole this tick is hidden by
+    // a flag of its bounds (renderer::GpuCullBounds::kHidden), which the test reads: grouped by
+    // the choice, the layer was grouped again whenever a shrub passed into or out of its fade,
+    // three frames in four on Kerwan and 0.6 ms each on the PS3, and its draws' records with it.
+    // Each shrub's place in the layer's groups as they are built (none: not in them), whether it
+    // is hidden now, and whether the places are of the groups as they are.
+    struct ShrubPlace {
+        std::uint32_t group = UINT32_MAX;
+        std::uint32_t slot = 0;
+    };
+    std::vector<ShrubPlace> m_shrub_places;
+    std::vector<std::uint8_t> m_shrub_hidden;
+    bool m_shrubs_hidden_in_place = false;
+    bool m_shrub_places_stale = true;
+    void place_shrubs();
+    void hide_shrub(std::size_t i, bool hidden);
+    void show_shrubs();
     // set_shrub_draws: the tick's choice; per shrub as loaded its billboard's model (-1 none) and
     // its average lit colour (0x80 = 1.0), the billboard's.
     std::vector<ShrubDraw> m_shrub_draws;

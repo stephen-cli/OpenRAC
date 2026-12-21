@@ -14,7 +14,10 @@ namespace openrac::renderer {
 struct GpuCullBounds {
     std::array<float, 3> low{}, high{};
     std::uint32_t occlusion = 0x7f80;
-    std::uint32_t flags = 0;  // 1: valid box, 2: UI (bypass world visibility)
+    // 1: valid box, 2: UI (bypass world visibility), 4: hidden (no view sees it; kHidden).
+    std::uint32_t flags = 0;
+
+    static constexpr std::uint32_t kHidden = 4;
 };
 
 static_assert(sizeof(GpuCullBounds) == 32);
