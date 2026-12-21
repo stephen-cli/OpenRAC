@@ -33,6 +33,15 @@ inline bool backend_culls(Layer layer) {
     return gl::glCullInstancesOPENRAC != nullptr && (layer == Layer::Ties || layer == Layer::Shrubs);
 }
 
+// Whether the backend makes the test of which of a layer's instances the camera sees
+// (glTestInstancesOPENRAC): those layers, whose draws it also keeps, and the live mobys, which
+// are drawn an instance at a time by the test's bytes. Their lists of the instances seen, made
+// here and sent as buffers of their own, were 0.6 ms of every frame on the PS3 (Kerwan).
+inline bool backend_tests(Layer layer) {
+    return backend_culls(layer)
+           || (gl::glCullInstancesOPENRAC != nullptr && layer == Layer::Mobys);
+}
+
 // The joint palette texture: RGBA32F, four texels (columns) per matrix, this many texels a row.
 inline constexpr int kPaletteWidth = 1024;
 inline constexpr gl::GLenum kRgba32f = 0x8814;

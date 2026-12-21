@@ -1107,7 +1107,7 @@ void LevelScene::draw_layer(
     // asked for them with the camera's culling off too, with no planes then.
     const bool hides = layer == Layer::Shrubs && m_shrubs_hidden_in_place;
     const bool by_backend =
-        backend_culls(layer) && !inspection && (!camera_culling_off || hides);
+        backend_tests(layer) && !inspection && (!camera_culling_off || hides);
     BackendTest& backend_test = m_backend_tests[static_cast<std::size_t>(layer)];
     const bool cache_visibility =
         gpu && (state.depth_prepass || state.reuse_prepass_depth)
@@ -1143,13 +1143,19 @@ void LevelScene::draw_layer(
     // first is drawn.
     // Where the backend takes a pass whole (glReplayPassOPENRAC), the tests' bytes are its own
     // to read: they are joined and counted here only for a pass it does not take.
-    const bool by_pass = by_backend && !camera_culling_off && glReplayPassOPENRAC != nullptr
+    const bool by_pass = by_backend && backend_culls(layer) && !camera_culling_off
+                         && glReplayPassOPENRAC != nullptr
                          && glPassMissingOPENRAC != nullptr && !state.depth_prepass
                          && !state.reuse_prepass_depth && !colour_batch
                          && 3 * groups.size() <= kDrawRecordsALayer;
     if (!reuse_camera && by_backend) {
         test_by_backend(Layer::Ties, gpu_view);
         test_by_backend(Layer::Shrubs, gpu_view);
+        // The mobys' with them, ahead of the static layers' passes in the backend's queue: asked
+        // for at the mobys' own turn, their bytes would be waited for behind those passes.
+        if (backend_tests(Layer::Mobys) && !camera_culling_off) {
+            test_by_backend(Layer::Mobys, gpu_view);
+        }
         if (!by_pass) {
             glJoinInstanceTestsOPENRAC();
         }
@@ -1708,7 +1714,10 @@ void LevelScene::draw_layer(
             // Inspection includes blended and chrome geometry in the selected frustum filter.
             // A static layer's translucent texels are of the instances its opaque passes draw:
             // the camera's list serves them too (Kerwan: 130 ties of the 680 the PVS leaves).
-            const bool culled = !camera_culling_off && (inspection || !mobys || !metal);
+            // The backend's bytes serve the mobys' metal pass too: what they leave out is not in
+            // the picture.
+            const bool culled =
+                !camera_culling_off && (inspection || !mobys || !metal || tested);
             const int instances = culled ? g.camera_count : g.pvs_count;
             if (!instances && !unseen_recorded) {
                 continue;
@@ -1726,7 +1735,8 @@ void LevelScene::draw_layer(
             // without one that holds is drawn below into its record, with every uniform of a
             // material set whatever the group before left set.
             std::uint32_t record = 0;
-            if (tested && culled && glReplayDrawsOPENRAC != nullptr && !state.depth_prepass
+            if (tested && culled && backend_culls(layer) && glReplayDrawsOPENRAC != nullptr
+                && !state.depth_prepass
                 && !state.reuse_prepass_depth && !colour_batch
                 && 3 * groups.size() <= kDrawRecordsALayer) {
                 // What a material's texture and colour are chosen by, besides the group's model:

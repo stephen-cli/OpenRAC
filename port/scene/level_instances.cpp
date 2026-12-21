@@ -320,7 +320,7 @@ void LevelScene::test_by_backend(Layer layer, const renderer::GpuCullView& view)
             test.counts.push_back(g.count);
             test.bounds.insert(test.bounds.end(), g.gpu_bounds.begin(), g.gpu_bounds.end());
         }
-        if (glPassTableOPENRAC != nullptr) {
+        if (glPassTableOPENRAC != nullptr && backend_culls(layer)) {
             glPassTableOPENRAC(
                 static_cast<GLuint>(layer),
                 test.usable ? static_cast<GLsizei>(test.first.size()) : 0,
@@ -493,7 +493,7 @@ void LevelScene::build_groups(Layer layer, const std::vector<Instance>& instance
         g.pvs_valid = false;
         g.occlusion = m_grouping[i].occlusion;
         g.gpu_bounds.clear();
-        const bool native_gpu_bounds = gl::is_vulkan() || backend_culls(layer);
+        const bool native_gpu_bounds = gl::is_vulkan() || backend_tests(layer);
         if (native_gpu_bounds) {
             g.gpu_bounds.reserve(g.cpu_instances.size());
         }
@@ -1347,7 +1347,7 @@ bool LevelScene::rewrite_mobys(const std::vector<Instance>& instances) {
         }
     }
 
-    const bool native_gpu_bounds = gl::is_vulkan();
+    const bool native_gpu_bounds = gl::is_vulkan() || backend_tests(Layer::Mobys);
 
     // Each moby's attributes into its place; its bounds again only when its pose or sphere moved.
     // A group none of whose mobys' attributes changed (crates, a level's standing machines) has
@@ -1384,11 +1384,13 @@ bool LevelScene::rewrite_mobys(const std::vector<Instance>& instances) {
         }
 
         // The GPU's form also carries the PVS word, which may change with the same pose.
-        if (native_gpu_bounds) {
+        if (native_gpu_bounds && slot < g.gpu_bounds.size()) {
             g.gpu_bounds[slot] = gpu_cull_bounds(g.caster_bounds[slot], data, g.occlusion[slot]);
         }
     }
 
+    // The backend's test is of the bounds as they are now.
+    m_backend_tests[static_cast<std::size_t>(Layer::Mobys)].stale = true;
     // Each changed group's instances sent, and what build_groups derives from them made again.
     for (std::size_t index = 0; index < groups.size(); ++index) {
         Group& g = groups[index];
