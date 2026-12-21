@@ -79,6 +79,9 @@ struct Buffer {
     u32 size = 0;
     u32 drawn = 0;    // State::frame when a draw last read it
     u32 written = 0;  // counts its writes: what the layer worked out of its bytes holds until one
+    // A pass's table reads it (rsxgl_draw.cpp, "Passes written by the SPU"): a write of it is
+    // never in place, and ends every record (records_ended).
+    bool in_pass = false;
     // Its bytes in the program's memory too, once a draw has read it for values an instance,
     // and written with it from then on: the RSX's memory is slow for the processor to read.
     std::vector<unsigned char> kept;
@@ -119,6 +122,7 @@ struct VertexArray {
     // Counts the calls that left an attribute or `elements` other than it was: what the layer
     // keeps of the vertex array (a record's words, rsxgl_draw.cpp) holds until one.
     u32 changed = 0;
+    bool in_pass = false;  // as Buffer's
 };
 
 // What a framebuffer's attachment is: a texture's name or a renderbuffer's (both are Images).
@@ -351,11 +355,13 @@ struct State {
     // Counted for the log (present): glDrawArrays carried out, those left out for want of an RSX
     // program, and copies between framebuffers.
     u32 draws = 0;
-    u32 draws_asked = 0;     // GL's draws: one has an instance or many
-    u32 draws_in_place = 0;  // instances whose commands were written whole (rsxgl_draw.cpp)
-    u32 draws_by_spu = 0;    // of those, the ones the SPU was given (rsxgl_spu.h)
-    u32 draws_again = 0;     // and of those, the ones the layer then wrote itself
-    u32 draws_replayed = 0;  // GL's draws made again from a record (rsxgl_draw.cpp, "Draws kept")
+    u32 draws_asked = 0;      // GL's draws: one has an instance or many
+    u32 draws_in_place = 0;   // instances whose commands were written whole (rsxgl_draw.cpp)
+    u32 draws_by_spu = 0;     // of those, the ones the SPU was given (rsxgl_spu.h)
+    u32 draws_again = 0;      // and of those, the ones the layer then wrote itself
+    u32 draws_replayed = 0;   // GL's draws made again from a record (rsxgl_draw.cpp, "Draws kept")
+    u32 passes_by_spu = 0;    // passes of a layer handed to the SPU whole
+    u32 draws_in_passes = 0;  // and the instances it wrote for them
     u32 draws_left_out = 0;
     u32 left_out_logged = 0;  // a bit for each reason a draw was left out that the log has had
     u32 copies = 0;
@@ -367,6 +373,7 @@ struct State {
     u64 ticks_commands = 0;
     u64 ticks_waits = 0;
     u64 ticks_flip = 0;
+    u64 ticks_spu = 0;  // of the instances' constants: waiting for the SPU's queue (join_instances)
 
     // What the RSX was last told, so that a draw tells it only what changed.
     bool target_stale = true;  // the surface, and with it the viewport and scissor
@@ -385,6 +392,13 @@ extern State g;
 void wait_idle();
 // Hands the RSX the commands before `word` of the command buffer's piece.
 void hand_over_to(u32* word);
+// The IO-mapped words past the command buffer, which the buffer may call into: the first, how
+// many bytes, and the address of the RSX's offset 0.
+void side_words(u32*& first, u32& bytes, u32& io_base);
+// rsxgl_draw.cpp: a frame's commands are all handed over and the SPU's queue is done (present).
+void passes_frame_ended();
+// What a pass's table read was changed: every record ends.
+void records_ended();
 
 // Waits until the SPU has written the instances it was given (rsxgl_spu.h), and writes the ones
 // it could not. Before all of the command buffer is handed to the RSX, and before anything a

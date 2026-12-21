@@ -47,6 +47,10 @@ void wait_a_little(const char* what, u32& waited) {
 // and the program writes the next frame's meanwhile. In a buffer the frame does not fit, the
 // program waits with it (measured on Kerwan: 512 KB cost four pictures a second).
 constexpr u32 kCommandBufferSize = 0x300000;
+// Main memory the RSX may read (rsxInit's, megabytes whole): the command buffer, then the words
+// the buffer calls into (side_words), which the SPU writes a layer's passes in. Buffers and
+// textures are in the RSX's own memory. It comes out of the 213 MB a program has.
+constexpr u32 kHostSize = 5 * 1024 * 1024;
 
 // Where the RSX reads a word of the command buffer.
 u32 offset_of(const u32* word) {
@@ -159,6 +163,18 @@ void report_words(const char* what, u32 offset) {
 
 }  // namespace
 
+void side_words(u32*& first, u32& bytes, u32& io_base) {
+    first = nullptr;
+    bytes = 0;
+    io_base = 0;
+    // Only where the command buffer is the layer's own pieces from offset 0.
+    if (g_pieces.host != nullptr && g_pieces.callback.func != 0) {
+        first = g_pieces.host + kCommandBufferSize / 4;
+        bytes = kHostSize - kCommandBufferSize;
+        io_base = static_cast<u32>(reinterpret_cast<std::uintptr_t>(g_pieces.host));
+    }
+}
+
 void hand_over_to(u32* word) {
     __asm__ volatile("sync");
     gcmGetControlRegister()->put = offset_of(word);
@@ -213,9 +229,6 @@ void flush() {
 
 namespace {
 
-// Main memory the RSX may read (rsxInit's, megabytes whole): the command buffer alone, as buffers
-// and textures are in the RSX's own memory. It comes out of the 213 MB a program has.
-constexpr u32 kHostSize = 4 * 1024 * 1024;
 constexpr u32 kHostAlignment = 1024 * 1024;
 
 const GLubyte* get_string(GLenum name) {
@@ -451,6 +464,7 @@ void present() {
     gcmSetFlip(g.context, static_cast<u8>(g.drawn));
     hand_over_to(g.context->current);
     g.flip_queued = true;
+    passes_frame_ended();
     g.drawn = (g.drawn + 1) % kBuffers;
     g.target_stale = true;
     // What the layer did, every two seconds of frames: a black picture with draws left out is a
@@ -470,7 +484,8 @@ void present() {
             "those again) of {} asked for, {} of them from a record, {} left out, {} copies; ms a "
             "frame: {:.1f} a draw's "
             "state, {:.1f} the instances' constants, {:.1f} the draw commands, {:.1f} waiting for "
-            "the RSX, {:.1f} for the flip; {:.1f} the SPU at its jobs",
+            "the RSX, {:.1f} for the flip; {:.1f} the SPU at its jobs, {:.1f} waited for; {} "
+            "passes by the SPU of {} instances",
             kFramesALine,
             g.draws,
             g.draws_in_place,
@@ -485,11 +500,16 @@ void present() {
             ms_a_frame(g.ticks_commands),
             ms_a_frame(g.ticks_waits),
             ms_a_frame(g.ticks_flip),
-            ms_a_frame(spu_took)
+            ms_a_frame(spu_took),
+            ms_a_frame(g.ticks_spu),
+            g.passes_by_spu,
+            g.draws_in_passes
         );
         g.draws = g.draws_asked = g.draws_in_place = g.draws_left_out = g.copies = 0;
         g.draws_by_spu = g.draws_again = g.draws_replayed = 0;
+        g.passes_by_spu = g.draws_in_passes = 0;
         g.ticks_state = g.ticks_constants = g.ticks_commands = g.ticks_waits = g.ticks_flip = 0;
+        g.ticks_spu = 0;
     }
     ++g.frame;
     // What GL gave up during a frame the RSX has drawn, nothing queued reads.

@@ -349,10 +349,74 @@ An SPU writes the commands of ties' and shrubs' instances
 layer): the layer leaves their room in the piece, queues the draw as a
 job and goes on. The RSX is handed the commands before the first job not
 yet done; the layer waits for the queue (`join_instances`) before a
-frame's end and before it changes what a job reads, twice a frame on
-Kerwan. The SPU's sums are singles cut short where the vector unit
+frame's end and before it changes what a job reads. The SPU's sums are singles cut short where the vector unit
 rounds: its constants differ from the layer's in their last bits, so
 every draw of an instance goes the same way.
+
+## A pass by the SPU
+
+A pass of the ties or of the shrubs (their solid materials, their
+cutouts, the cutouts' translucent texels) is one job of the SPU's
+(`rsxgl_draw.cpp`, "Passes written by the SPU"; `spu/instances.c`,
+`pass`; `OPENRAC_RSX_PASSES=0` leaves the pass to the layer, a replay
+for each group and a job for each draw). The renderer names a layer's
+groups once (`glPassTableOPENRAC`) and hands a pass over with the bytes
+of a visibility test it has asked for and not waited for
+(`glReplayPassOPENRAC`). The layer keeps, for each pass, every group's
+words as the SPU reads them: what unbinds the attributes the group does
+not bind, the record's binds, and for each draw the record's state, its
+texture and the draw's own words. The SPU reads the test's bytes, and
+for each group with an instance seen writes those words and the
+instances seen, one after the other, into a ring of words outside the
+command buffer; the layer left a line of four words of nothing in the
+buffer, into which the SPU writes the call of the pass's words, and the
+RSX is handed that line when the job is done. The layer counts no bytes
+and leaves no room.
+
+What holds a table together:
+
+- **Records.** A pass is handed over when every group of the table has a
+  record that holds; until then the renderer draws it group by group, and
+  has up to 16 groups without a record drawn into theirs each frame, seen
+  or not (`glPassMissingOPENRAC`). A record of no draw (a group without a
+  primitive of the pass) holds for good.
+- **Validity.** A buffer or a vertex array a table reads ends every
+  record when it changes (`records_ended`), and such a buffer is never
+  written in place: nothing is looked at group by group when a pass is
+  handed over.
+- **Textures.** A draw's texture is where it is now: its words in the
+  table are written again when the texture has other memory, as the
+  game's animated textures have every frame.
+- **Colours.** An instance whose light stream is not in its bucket is
+  written without colours and noted in a list; the layer makes the
+  stream and binds it in the ring's words before the RSX is handed the
+  call.
+- **The ring.** 2 MB of the memory the RSX reads commands from, after
+  the command buffer (`side_words`), less its last 64 KB. A frame's
+  passes follow the last frame's; the ring's room is what the frames the
+  RSX has not drawn to their end have not taken. The words go around the
+  ring's end by a jump, inside the called words.
+
+Found on a console and not under RPCS3 (2026-12-22):
+
+- Nothing clears the SPU program's memory before it starts: a variable
+  that has to begin at zero is set in `main`.
+- The RSX reads its commands ahead. With a pass's small draws in the
+  last hundreds of bytes of the memory it may read, the console froze
+  whole, without a word in the log; other frames of the same passes
+  were drawn. The ring ends short of that memory's end.
+- The RSX's place among its commands (`gcmControlRegister::get`) is
+  outside the command buffer while it runs called words: the buffer's
+  pieces are laid out from the last place seen inside (`next_piece`).
+- A call and its return, a jump out of the buffer and back, and a jump
+  inside called words are all carried out, 300 calls a frame and across
+  flips.
+
+Measured on a console (2026-12-22, Kerwan's benchmark at 960 by 720,
+its first 7,400 frames): the render thread's job 8.7 ms a frame with
+the passes and 9.7 without; in a recording of 40 s the ties 0.43 ms a
+frame against 1.79, the shrubs 0.26 against 0.41. The SPU works 1.3 to
+2.4 ms of a frame.
 
 ## Against the desktop's picture
 

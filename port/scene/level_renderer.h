@@ -739,6 +739,10 @@ private:
     struct BackendTest {
         std::vector<renderer::GpuCullBounds> bounds;
         std::vector<std::uint32_t> first;  // each group's first of them
+        // Each group's vertex array and instances, for the backend's table of the layer
+        // (glPassTableOPENRAC).
+        std::vector<std::uint32_t> arrays;
+        std::vector<std::int32_t> counts;
         std::vector<std::uint8_t> room;    // the bytes' memory
         std::uint8_t* seen = nullptr;      // the bytes, at a multiple of 128
         bool stale = true;                 // the groups were built again

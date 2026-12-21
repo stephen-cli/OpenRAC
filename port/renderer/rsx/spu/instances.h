@@ -9,7 +9,13 @@
  *
  * A test job (SpuTest) is which instances of a list a view sees, a byte each. A draw's job that
  * names such bytes writes the instances seen alone, one after the other: the layer left room for
- * as many as it counted in the bytes. */
+ * as many as it counted in the bytes.
+ *
+ * A pass job (SpuPass) is every draw of a layer's groups in one pass: for each group with an
+ * instance seen, the words the layer recorded of its draws and the instances seen, written one
+ * after the other into the ring (SpuRing), words outside the command buffer that the buffer
+ * calls: the SPU writes the call into the line the layer left for it. The layer counts no bytes
+ * and leaves no room. */
 
 #ifndef OPENRAC_RSX_SPU_INSTANCES_H
 #define OPENRAC_RSX_SPU_INSTANCES_H
@@ -18,7 +24,7 @@
 
 enum {
     kSpuJobs = 1024,         /* the queue's jobs, a ring */
-    kSpuDrawLinesHeld = 12,  /* lines of four words of a draw's own commands held in its job */
+    kSpuDrawLinesHeld = 11,  /* lines of four words of a draw's own commands held in its job */
     kSpuMostDrawLines = 256, /* and the most of a draw, held elsewhere */
     kSpuLinesBeforeDraw = 12,
     kSpuStreamBuckets = 2048, /* of four streams each */
@@ -27,7 +33,13 @@ enum {
     kSpuMostSeen = 2048, /* the most instances of a job with a test's bytes */
     /* The first word of an instance a job with `seen` wrote without the colours it could not
      * find: a command of nothing with one word, which is the instance's number in the job. */
-    kSpuMissedNote = 0x00040100
+    kSpuMissedNote = 0x00040100,
+    kSpuMostGroupBytes = 8192, /* of a group's words in a pass (SpuGroup::words) */
+    kSpuMostMisses = 4096,     /* SpuMiss a pass job has room for */
+    kSpuMostPassSeen = 16384,  /* the most instances of a pass's groups together */
+    kSpuJump = 0x20000000,     /* the RSX's jump to an offset, its call (offset | 2), its return */
+    kSpuCall = 2,
+    kSpuReturn = 0x00020000
 };
 
 /* An instance's box in the world, its word of the baked visibility and its flags (the
@@ -128,8 +140,62 @@ struct SpuJob {
     uint32_t seen;        /* the first instance's byte of a test: the ones seen are written,
                            * at most kSpuMostSeen looked at; 0: every instance is */
     uint32_t test;        /* not 0: the job is this SpuTest and nothing else */
+    uint32_t pass;        /* not 0: the job is this SpuPass */
+    uint32_t pass_padding[3];
     uint32_t missed;      /* the SPU's: not zero when an instance's stream was not in its bucket */
     uint32_t result_padding[3];
+};
+
+/* The words a pass job writes into, at a multiple of 16: a ring of IO-mapped memory outside
+ * the command buffer. The SPU reads it when a pass job begins and writes it when the job ends;
+ * the layer writes it only while the queue is done. */
+struct SpuRing {
+    uint32_t base;   /* the ring's first byte and one past its last, multiples of 16 */
+    uint32_t end;
+    uint32_t cursor; /* where the next pass begins */
+    uint32_t room;   /* bytes that may be written from the cursor on, around the ring's end */
+};
+
+/* A group of a pass, 32 bytes. Its words (none: the group has no draw in the pass) are lines of
+ * four: {lines of the vertex array's binds, draws, 0, 0}, the binds, then for each draw
+ * {lines of its state, lines of its own words, the first vertex it names, the last}, a line whose
+ * first word is not 0 where its instances have colours, the state, its own words. */
+struct SpuGroup {
+    uint32_t words;
+    uint32_t bytes;      /* of them, at most kSpuMostGroupBytes */
+    uint32_t model;      /* the first instance's matrix, tint and first texel (SpuJob's) */
+    uint32_t tint;
+    uint32_t lights;
+    uint32_t stride;
+    uint32_t count;      /* instances, at most kSpuMostSeen */
+    uint32_t first_seen; /* the first instance's byte among the pass's */
+};
+
+/* An instance a pass job wrote without the colours it could not find: where its lines are, and
+ * which it is. */
+struct SpuMiss {
+    uint32_t at;
+    uint32_t group;
+    uint32_t draw;
+    uint32_t instance;
+};
+
+/* A pass, at a multiple of 128, 64 bytes. Its job's weights, binding, blocks, streams, `as_of`,
+ * `opaque` and `seen` (the pass's first byte) are the job's own; the last line is the SPU's. */
+struct SpuPass {
+    uint32_t groups;
+    uint32_t table;     /* `groups` SpuGroup, at a multiple of 16 */
+    uint32_t call_line; /* the command buffer's line of four words of nothing for the call */
+    uint32_t ring;      /* the SpuRing */
+    uint32_t misses;    /* room for most_misses SpuMiss, at a multiple of 16 */
+    uint32_t most_misses;
+    uint32_t io_base;   /* the address of the RSX's offset 0 */
+    uint32_t instances; /* of all its groups: their bytes of the test, kSpuMostPassSeen at most */
+    uint32_t padding[4];
+    uint32_t drawn;     /* the SPU's: instances written, */
+    uint32_t missed;    /* SpuMiss written (more than most_misses: the rest are not there), */
+    uint32_t overflow;  /* not 0: the ring had no room for all of the pass, */
+    uint32_t began;     /* and where the pass's words begin; 0 when it wrote none */
 };
 
 /* The queue, at a multiple of 128. The SPU reads it in a loop and does the jobs from the count it

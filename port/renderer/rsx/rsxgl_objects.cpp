@@ -997,7 +997,12 @@ void bind_buffer(GLenum target, GLuint buffer) {
         g.array_buffer = buffer;
     } else if (target == GL_ELEMENT_ARRAY_BUFFER && g.vertex_array != 0) {
         VertexArray& array = g.vertex_arrays[g.vertex_array];
-        array.changed += array.elements != buffer ? 1 : 0;
+        if (array.elements != buffer) {
+            ++array.changed;
+            if (array.in_pass) {
+                records_ended();
+            }
+        }
         array.elements = buffer;
     }
 }
@@ -1047,7 +1052,11 @@ void buffer_data(GLenum target, GLsizeiptr size, const void* data, GLenum) {
     }
     into.lent = nullptr;
     const auto bytes = static_cast<u32>(size);
-    if (into.memory.address == nullptr || into.size != bytes || !frame_done(into.drawn)) {
+    if (into.in_pass) {
+        records_ended();
+    }
+    if (into.memory.address == nullptr || into.size != bytes || !frame_done(into.drawn)
+        || into.in_pass) {
         new_store(into, bytes, false);
     }
     ++into.written;
@@ -1076,7 +1085,10 @@ void buffer_sub_data(GLenum target, GLintptr offset, GLsizeiptr size, const void
         join_instances();
     }
     into.lent = nullptr;
-    if (!frame_done(into.drawn)) {
+    if (into.in_pass) {
+        records_ended();
+    }
+    if (!frame_done(into.drawn) || into.in_pass) {
         new_store(into, into.size, true);
         if (into.memory.address == nullptr) {
             return;
@@ -1097,6 +1109,9 @@ void delete_buffers(GLsizei count, const GLuint* names) {
     for (GLsizei i = 0; i < count; ++i) {
         const auto found = g.buffers.find(names[i]);
         if (found != g.buffers.end()) {
+            if (found->second.in_pass) {
+                records_ended();
+            }
             retire(found->second.memory);
             g.buffers.erase(found);
         }
@@ -1113,7 +1128,12 @@ void bind_vertex_array(GLuint vertex_array) {
 void enable_attribute(GLuint index) {
     if (index < kAttributes && g.vertex_array != 0) {
         VertexArray& array = g.vertex_arrays[g.vertex_array];
-        array.changed += array.attributes[index].enabled ? 0 : 1;
+        if (!array.attributes[index].enabled) {
+            ++array.changed;
+            if (array.in_pass) {
+                records_ended();
+            }
+        }
         array.attributes[index].enabled = true;
     }
 }
@@ -1131,7 +1151,12 @@ void attribute_pointer(
                            && attribute.normalized == (normalized != GL_FALSE)
                            && attribute.stride == stride && attribute.pointer == place
                            && attribute.buffer == g.array_buffer;
-    array.changed += as_it_was ? 0 : 1;
+    if (!as_it_was) {
+        ++array.changed;
+        if (array.in_pass) {
+            records_ended();
+        }
+    }
     attribute.size = size;
     attribute.type = type;
     attribute.normalized = normalized != GL_FALSE;
@@ -1150,13 +1175,22 @@ void attribute_integer_pointer(
 void attribute_divisor(GLuint index, GLuint divisor) {
     if (index < kAttributes && g.vertex_array != 0) {
         VertexArray& array = g.vertex_arrays[g.vertex_array];
-        array.changed += array.attributes[index].divisor != divisor ? 1 : 0;
+        if (array.attributes[index].divisor != divisor) {
+            ++array.changed;
+            if (array.in_pass) {
+                records_ended();
+            }
+        }
         array.attributes[index].divisor = divisor;
     }
 }
 
 void delete_vertex_arrays(GLsizei count, const GLuint* names) {
     for (GLsizei i = 0; i < count; ++i) {
+        const auto found = g.vertex_arrays.find(names[i]);
+        if (found != g.vertex_arrays.end() && found->second.in_pass) {
+            records_ended();
+        }
         g.vertex_arrays.erase(names[i]);
         if (g.vertex_array == names[i]) {
             g.vertex_array = 0;

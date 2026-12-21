@@ -1141,12 +1141,39 @@ void LevelScene::draw_layer(
     std::uint64_t pvs_rejected = 0, pvs_primitives_rejected = 0;
     // Both layers' tests are asked for at the first: the backend makes the second while the
     // first is drawn.
+    // Where the backend takes a pass whole (glReplayPassOPENRAC), the tests' bytes are its own
+    // to read: they are joined and counted here only for a pass it does not take.
+    const bool by_pass = by_backend && !camera_culling_off && glReplayPassOPENRAC != nullptr
+                         && glPassMissingOPENRAC != nullptr && !state.depth_prepass
+                         && !state.reuse_prepass_depth && !colour_batch
+                         && 3 * groups.size() <= kDrawRecordsALayer;
     if (!reuse_camera && by_backend) {
         test_by_backend(Layer::Ties, gpu_view);
         test_by_backend(Layer::Shrubs, gpu_view);
-        glJoinInstanceTestsOPENRAC();
+        if (!by_pass) {
+            glJoinInstanceTestsOPENRAC();
+        }
     }
     const bool tested = by_backend && backend_test.usable && backend_test.tested;
+    // Whether the groups' counts of instances seen are the bytes' (else every instance's).
+    bool counted = !(by_pass && tested);
+    const auto count_seen = [&] {
+        if (counted) {
+            return;
+        }
+        counted = true;
+        glJoinInstanceTestsOPENRAC();
+        camera_counts = {};
+        for (std::size_t i = 0; i < groups.size(); ++i) {
+            Group& group = groups[i];
+            const std::uint8_t* const seen = backend_test.seen + backend_test.first[i];
+            group.camera_count =
+                visible[i] ? static_cast<int>(std::count(seen, seen + group.count, 1)) : 0;
+            camera_counts.candidates += group.count;
+            camera_counts.submitted += group.camera_count;
+            camera_counts.rejected += group.count - group.camera_count;
+        }
+    };
     if (!reuse_camera) {
         for (std::size_t i = 0; i < groups.size(); ++i) {
             visible[i] = !groups[i].bounded
@@ -1177,7 +1204,9 @@ void LevelScene::draw_layer(
                 const std::uint8_t* const seen = backend_test.seen + backend_test.first[i];
                 group.pvs_count = group.count;
                 group.camera_count =
-                    visible[i] ? static_cast<int>(std::count(seen, seen + group.count, 1)) : 0;
+                    !visible[i] ? 0
+                    : counted   ? static_cast<int>(std::count(seen, seen + group.count, 1))
+                                : group.count;
                 camera_counts.candidates += group.count;
                 camera_counts.submitted += group.camera_count;
                 camera_counts.rejected += group.count - group.camera_count;
@@ -1629,9 +1658,41 @@ void LevelScene::draw_layer(
         glUniform2f(
             program->uniform("gameplay_rim_parameters"), m_gameplay_rim[0], m_gameplay_rim[1]
         );
+        // The pass whole, where the backend takes it. Where it does not, for want of records:
+        // some of the groups without one are drawn into theirs now, seen or not (their bytes
+        // leave out what is not), so that the pass is the backend's a few frames on.
+        std::array<GLuint, 16> unrecorded{};
+        GLsizei unrecorded_count = 0;
+        if (by_pass && tested) {
+            const GLuint first_record =
+                first_draw_record(layer)
+                + static_cast<GLuint>(static_cast<std::size_t>(pass) * groups.size());
+            if (glReplayPassOPENRAC(
+                    static_cast<GLuint>(layer),
+                    static_cast<GLuint>(pass),
+                    first_record,
+                    backend_test.seen
+                )) {
+                continue;
+            }
+            unrecorded_count = glPassMissingOPENRAC(
+                static_cast<GLuint>(layer),
+                static_cast<GLuint>(pass),
+                first_record,
+                unrecorded.data(),
+                static_cast<GLsizei>(unrecorded.size())
+            );
+            count_seen();
+        }
         for (std::size_t gi = 0; gi < groups.size(); ++gi) {
             Group& g = groups[gi];
-            if (!visible[gi] || (!metal && (g.blend != 0) != effects)) {
+            const bool unseen_recorded =
+                std::find(
+                    unrecorded.begin(), unrecorded.begin() + unrecorded_count,
+                    static_cast<GLuint>(gi)
+                )
+                != unrecorded.begin() + unrecorded_count;
+            if ((!visible[gi] && !unseen_recorded) || (!metal && (g.blend != 0) != effects)) {
                 continue;
             }
             if (opaque_fragment && pass == kMobyGlow && !g.cpu_instances.empty()
@@ -1649,7 +1710,7 @@ void LevelScene::draw_layer(
             // the camera's list serves them too (Kerwan: 130 ties of the 680 the PVS leaves).
             const bool culled = !camera_culling_off && (inspection || !mobys || !metal);
             const int instances = culled ? g.camera_count : g.pvs_count;
-            if (!instances) {
+            if (!instances && !unseen_recorded) {
                 continue;
             }
             if (rigid_prepass) {

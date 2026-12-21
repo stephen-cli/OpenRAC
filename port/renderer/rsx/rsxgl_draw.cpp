@@ -11,12 +11,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <malloc.h>
 #include <map>
 #include <memory>
 #include <vector>
 
+#include "common/env.h"
 #include "common/log.h"
 #include "renderer/gl/gpu_draw.h"
 #include "renderer/rsx/rsxgl_internal.h"
@@ -2120,6 +2123,9 @@ struct Kept {
 
 constexpr GLuint kMostKept = 1u << 16;
 std::vector<std::unique_ptr<Kept>> g_kept;
+// Counts the records made, ended and forgotten: what was made of several of them (a pass's
+// table) is made again after one.
+u32 g_records_changed = 1;
 
 Kept* g_recording = nullptr;
 KeptDraw* g_kept_draw = nullptr;  // the recorded draw begin_draw kept, until it has its indices
@@ -2153,6 +2159,7 @@ bool kept_kind(const Program& program) {
 // Opens `record` for the draws that follow, of the bound program and vertex array; 0 closes the
 // one open. A record closed with a draw it could not hold is no record.
 void record_draws(GLuint record) {
+    ++g_records_changed;
     if (g_recording != nullptr) {
         Kept& done = *g_recording;
         const bool placed =
@@ -2194,6 +2201,7 @@ void record_draws(GLuint record) {
 }
 
 void drop_draw_records(GLuint first, GLuint count) {
+    ++g_records_changed;
     g_recording = nullptr;
     g_kept_draw = nullptr;
     for (GLuint record = first; record - first < count; ++record) {
@@ -2713,6 +2721,116 @@ void write_instances(
     }
 }
 
+// ---- Passes written by the SPU (glPassTableOPENRAC, glReplayPassOPENRAC) ----
+//
+// A pass of a layer's ties or shrubs was a replay for each of its groups: the record found and
+// held to be true, its words copied, room left for the instances a test's bytes count, a job for
+// each draw. Here the pass is one job. The layer keeps, for a pass of a table of groups, every
+// group's words as the SPU reads them (SpuGroup): the record's own with the vertex array's
+// binds and each draw's texture; the SPU makes the test's bytes into draws by itself and writes
+// them in words outside the command buffer (the ring), which the buffer calls. The layer writes
+// a line of nothing where the call goes, and goes on.
+//
+// A table holds while the records it was made of do: what a record's words came from ends every
+// record when it changes (records_ended: a buffer or a vertex array a table reads), so that no
+// group is looked at when the pass is handed over. A texture is where it is now: its words are
+// written again when it has other memory (the game's animated textures, every frame).
+
+// Memory at a multiple of 128 bytes and whole 128s, as the SPU's transfers take it.
+template <typename Of>
+struct Aligned {
+    Of* data = nullptr;
+    std::size_t count = 0;
+
+    Aligned() = default;
+    Aligned(const Aligned&) = delete;
+    Aligned& operator=(const Aligned&) = delete;
+
+    ~Aligned() { std::free(data); }
+
+    bool resize(std::size_t wanted) {
+        std::free(data);
+        count = 0;
+        const std::size_t bytes = (std::max<std::size_t>(wanted, 1) * sizeof(Of) + 127) & ~127u;
+        data = static_cast<Of*>(memalign(128, bytes));
+        if (data == nullptr) {
+            return false;
+        }
+        std::memset(data, 0, bytes);
+        count = wanted;
+        return true;
+    }
+};
+
+constexpr u32 kPassTables = 8;
+constexpr u32 kPassesATable = 3;
+constexpr u32 kMostPassJobs = 8;  // of a frame, between two joins
+constexpr u32 kPassMisses = 1024;
+
+struct PassTable {
+    struct Source {
+        GLuint array = 0;
+        u32 count = 0;
+        u32 first_seen = 0;
+    };
+
+    std::vector<Source> groups;
+    u32 instances = 0;
+    u32 named = 0;  // counts glPassTableOPENRAC
+
+    // A draw of a group: its texture, as its words have it, and the light slots of its vertices.
+    struct Draw {
+        u32 texture_at = 0;  // its texture's words among the pass's
+        u32 texture_words = 0;
+        GLuint texture = 0;
+        bool textured = false;
+        Sampler sampled;
+        u32 offset = 0;
+        u32 width = 0;
+        u32 height = 0;
+        u32 pitch = 0;
+        u32 levels = 0;
+        const SlotsDrawn* slots = nullptr;
+    };
+
+    struct Group {
+        u32 first_draw = 0;
+        const float* lights = nullptr;  // its instances' first texels, where they have colours
+        u32 stride = 0;
+    };
+
+    struct OfPass {
+        bool built = false;
+        // What it was made of, or could not be made of.
+        u32 epoch = 0;
+        u32 records = 0;
+        u32 named = 0;
+        GLuint first_record = 0;
+        GLuint program = 0;
+        std::array<GLfloat, 4> pass[std::size(kKeptPassSlots)] = {};
+        Aligned<SpuGroup> table;
+        Aligned<u32> words;
+        std::vector<Draw> draws;
+        std::vector<Group> of_group;
+        bool coloured = false;  // a draw of it has instances with colours
+        const Image* colours = nullptr;
+        GLuint slots_buffer = 0;
+        // The job that read it last, where one has: its words are written again (a texture
+        // with other memory) once that job is done, and without a wait when it is.
+        bool handed = false;
+        u32 job = 0;
+    };
+
+    OfPass passes[kPassesATable];
+};
+
+PassTable g_pass_tables[kPassTables];
+alignas(128) SpuPass g_spu_passes[kMostPassJobs];
+alignas(128) SpuMiss g_pass_misses[kMostPassJobs][kPassMisses];
+u32 g_pass_jobs = 0;
+alignas(128) SpuRing g_ring;
+u32 g_ring_room_given = 0;  // the ring's room when the frame began
+
 // ---- Instances written by the SPU (rsxgl_spu.h) ----
 
 // A draw's instances the SPU has a job for: what the layer needs to write them itself, should
@@ -2726,6 +2844,9 @@ struct Queued {
     u32 job = 0;
     Culling culling;
     GLsizei kept = 0;  // how many of them are written: with a test's bytes, the ones seen
+    // Or a pass's job: `out` is the line its call goes in, and nothing above but `job` is its.
+    SpuPass* pass = nullptr;
+    PassTable::OfPass* of_pass = nullptr;
 };
 
 Queued g_queued[kSpuJobs - 1 - kMostTests];
@@ -2812,12 +2933,14 @@ bool queue_instances(
     job.streams = address(spu::streams());
     job.seen = g_culling.seen != nullptr ? address(g_culling.seen + first) : 0;
     job.test = 0;
+    job.pass = 0;
     job.as_of = g_streams_as_of;
     job.range[0] = coloured ? each.slots->range[0] : 0;
     job.range[1] = coloured ? each.slots->range[1] : 0;
     job.opaque = kOpaque;
     job.missed = 0;
-    g_queued[g_queued_count++] = {each, from, count, out, words, spu::queued(), g_culling, kept};
+    g_queued[g_queued_count++] =
+        {each, from, count, out, words, spu::queued(), g_culling, kept, nullptr, nullptr};
     spu::queue();
     g.draws_by_spu += static_cast<u32>(kept);
     return true;
@@ -2854,7 +2977,386 @@ void bind_missed(const Queued& queued) {
     }
 }
 
+// The value an instance of `array` has for `attribute` (instance_values of it).
+const float* values_of(GLuint array, u32 attribute, u32& stride) {
+    const GLuint bound = g.vertex_array;
+    g.vertex_array = array;
+    const float* const values = instance_values(attribute, stride);
+    g.vertex_array = bound;
+    return values;
+}
+
+void to_a_line(std::vector<u32>& words) {
+    while (words.size() % 4 != 0) {
+        words.push_back(0);
+    }
+}
+
+// A texture's words on unit 0, into the capture: how many.
+u32 texture_words(Image& texture, const Sampler& sampled) {
+    g_capture.begin();
+    load_texture(0, texture, &sampled);
+    return g_capture.end();
+}
+
+// Why a pass stays the layer's own, said once in the log for each reason.
+bool no_pass(const char* why) {
+    static const char* said[16] = {};
+    for (const char*& one : said) {
+        if (one == why) {
+            break;
+        }
+        if (one == nullptr) {
+            one = why;
+            log::verbose("rsxgl: a pass is not the SPU's: {}", why);
+            break;
+        }
+    }
+    return false;
+}
+
+// Makes `p` of the records from `first_record` on, a group of `t` each. False when a group has
+// no record that holds, or one the SPU's pass cannot take.
+bool build_pass(PassTable& t, PassTable::OfPass& p, GLuint first_record) {
+    // A job may be reading what is there.
+    join_instances();
+    p.built = false;
+    p.epoch = g_kept_epoch;
+    p.records = g_records_changed;
+    p.named = t.named;
+    p.first_record = first_record;
+    p.program = g.program;
+    p.draws.clear();
+    p.of_group.assign(t.groups.size(), {});
+    p.coloured = false;
+    p.colours = nullptr;
+    p.slots_buffer = 0;
+    if (t.groups.empty() || t.instances > kSpuMostPassSeen || !p.table.resize(t.groups.size())) {
+        return no_pass("no groups, more instances than a pass has bytes for, or no memory");
+    }
+    const auto light = g.images.find(g.texture[mesh::kLightUnit]);
+    const Image* const colours = light != g.images.end() ? &light->second : nullptr;
+    static std::vector<u32> words;
+    static Words own;
+    words.clear();
+    bool pass_kept = false;
+    for (std::size_t gi = 0; gi < t.groups.size(); ++gi) {
+        const PassTable::Source& source = t.groups[gi];
+        SpuGroup& out = p.table.data[gi];
+        const std::size_t record = std::size_t{first_record} + gi;
+        if (record >= g_kept.size() || g_kept[record] == nullptr) {
+            return false;
+        }
+        const Kept& kept = *g_kept[record];
+        // A record of no draw holds whatever has changed since: nothing is in it. The renderer
+        // never has one made again (its group has no primitive of the pass).
+        if (kept.complete && kept.draws.empty()) {
+            continue;
+        }
+        if (!kept.complete || kept.epoch != g_kept_epoch || kept.program != g.program
+            || kept.vertex_array != source.array) {
+            return false;
+        }
+        if (!pass_kept) {
+            std::memcpy(p.pass, kept.pass, sizeof p.pass);
+            pass_kept = true;
+        } else if (std::memcmp(p.pass, kept.pass, sizeof p.pass) != 0) {
+            return no_pass("the groups' records are of different passes");
+        }
+        const auto array = g.vertex_arrays.find(source.array);
+        if (array == g.vertex_arrays.end() || array->second.changed != kept.array_changed) {
+            return no_pass("a vertex array changed since its record");
+        }
+        for (const Kept::Read& read : kept.buffers) {
+            const auto buffer = g.buffers.find(read.name);
+            if (buffer == g.buffers.end() || buffer->second.memory.offset != read.offset
+                || buffer->second.size != read.size || buffer->second.written != read.written) {
+                return no_pass("a buffer changed since its record");
+            }
+        }
+        // The instances' values, as queue_instances takes them.
+        u32 stride = 0, tint_stride = 0, lights_stride = 0;
+        const float* const model = values_of(source.array, mesh::kModel, stride);
+        const float* const tint = values_of(source.array, mesh::kTint, tint_stride);
+        const float* const lights = values_of(source.array, mesh::kLights, lights_stride);
+        if (model == nullptr || tint == nullptr || stride == 0 || tint_stride != stride
+            || source.count == 0 || source.count > kSpuMostSeen) {
+            return no_pass(
+                "a group's instances are not values the SPU reads (or more than its most)"
+            );
+        }
+        const bool lights_fit = lights != nullptr && lights_stride == stride;
+        const u32 model_at = address(model);
+        const u32 tint_at = address(tint);
+        const u32 lights_at = lights_fit ? address(lights) : model_at;
+        if (std::max({model_at + 64, tint_at + 16, lights_at + 4})
+                - std::min({model_at, tint_at, lights_at})
+            > stride) {
+            return no_pass("a group's values of an instance are not within one stride");
+        }
+        const std::size_t group_at = words.size();
+        words.insert(words.end(), {0u, 0u, 0u, 0u});
+        // The attributes the record does not bind are unbound, whatever the RSX has bound.
+        g_capture.begin();
+        for (u32 i = 0; i < kAttributes; ++i) {
+            if ((kept.bound & 1u << i) == 0) {
+                rsxBindVertexArrayAttrib(
+                    g.context,
+                    static_cast<u8>(i),
+                    0,
+                    0,
+                    0,
+                    0,
+                    GCM_VERTEX_DATA_TYPE_F32,
+                    GCM_LOCATION_RSX
+                );
+            }
+        }
+        const u32 unbinds = g_capture.end();
+        words.insert(words.end(), g_capture.words, g_capture.words + unbinds);
+        words.insert(words.end(), kept.binds.begin(), kept.binds.end());
+        to_a_line(words);
+        words[group_at] = static_cast<u32>((words.size() - group_at - 4) / 4);
+        words[group_at + 1] = static_cast<u32>(kept.draws.size());
+        p.of_group[gi] = {static_cast<u32>(p.draws.size()), lights_fit ? lights : nullptr, stride};
+        for (const KeptDraw& draw : kept.draws) {
+            const bool slotted =
+                draw.slots != nullptr && draw.slots->slots != 0 && colours != nullptr;
+            // Colours the SPU cannot be answered for: the group's draws stay the layer's.
+            if (draw.count > kMostIndicesInPlace || (slotted && lights != nullptr && !lights_fit)) {
+                return no_pass("a draw of too many indices, or colours beside the instances' values"
+                );
+            }
+            const bool coloured = slotted && lights_fit;
+            if (coloured) {
+                if (p.slots_buffer != 0 && p.slots_buffer != draw.slots->buffer) {
+                    return no_pass("light slots in more than one buffer");
+                }
+                p.slots_buffer = draw.slots->buffer;
+                p.coloured = true;
+                p.colours = colours;
+            }
+            const std::size_t head = words.size();
+            words.insert(
+                words.end(),
+                {0u,
+                 0u,
+                 coloured ? draw.slots->range[0] : 0u,
+                 coloured ? draw.slots->range[1] : 0u,
+                 coloured ? 1u : 0u,
+                 0u,
+                 0u,
+                 0u}
+            );
+            words.insert(
+                words.end(),
+                kept.words.begin() + draw.words_at,
+                kept.words.begin() + draw.words_at + draw.words
+            );
+            Image* const there = image(draw.texture);
+            if ((there != nullptr) != draw.textured) {
+                return no_pass("a texture came or went");
+            }
+            Image& texture = there != nullptr ? *there : g_white;
+            PassTable::Draw of;
+            of.texture_at = static_cast<u32>(words.size());
+            of.texture_words = texture_words(texture, draw.sampled);
+            of.texture = draw.texture;
+            of.textured = draw.textured;
+            of.sampled = draw.sampled;
+            of.offset = texture.memory.offset;
+            of.width = texture.width;
+            of.height = texture.height;
+            of.pitch = texture.pitch;
+            of.levels = texture.levels;
+            of.slots = draw.slots;
+            words.insert(words.end(), g_capture.words, g_capture.words + of.texture_words);
+            to_a_line(words);
+            words[head] = static_cast<u32>((words.size() - head - 8) / 4);
+            own.context.current = own.context.begin;
+            rsxDrawIndexArray(
+                &own.context,
+                primitive(draw.mode),
+                draw.indices_at,
+                static_cast<u32>(draw.count),
+                draw.width == 4 ? GCM_INDEX_TYPE_32B : GCM_INDEX_TYPE_16B,
+                GCM_LOCATION_RSX
+            );
+            const std::size_t own_at = words.size();
+            words.insert(words.end(), own.words, own.words + own.count());
+            to_a_line(words);
+            words[head + 1] = static_cast<u32>((words.size() - own_at) / 4);
+            if (words[head + 1] > kSpuMostDrawLines) {
+                return no_pass("a draw of too many words");
+            }
+            p.draws.push_back(of);
+        }
+        const std::size_t bytes = (words.size() - group_at) * 4;
+        if (bytes > kSpuMostGroupBytes) {
+            return no_pass("a group of too many words");
+        }
+        out.words = static_cast<u32>(group_at);  // an address once the words are where they stay
+        out.bytes = static_cast<u32>(bytes);
+        out.model = model_at;
+        out.tint = tint_at;
+        out.lights = lights_fit ? lights_at : 0;
+        out.stride = stride;
+        out.count = source.count;
+        out.first_seen = source.first_seen;
+    }
+    if (!p.words.resize(words.size())) {
+        return no_pass("no memory for the words");
+    }
+    std::memcpy(p.words.data, words.data(), words.size() * 4);
+    for (std::size_t gi = 0; gi < t.groups.size(); ++gi) {
+        SpuGroup& out = p.table.data[gi];
+        if (out.bytes == 0) {
+            continue;
+        }
+        out.words = address(p.words.data + out.words);
+        // What the words came from ends every record when it changes.
+        const auto array = g.vertex_arrays.find(t.groups[gi].array);
+        array->second.in_pass = true;
+        buffers_read(array->second, [](GLuint name) {
+            const auto buffer = g.buffers.find(name);
+            if (buffer != g.buffers.end()) {
+                buffer->second.in_pass = true;
+            }
+        });
+    }
+    p.built = true;
+    return true;
+}
+
+// Each draw's texture where it is now: its words written again where it has other memory.
+// False when a texture came or went: the record is no longer true.
+bool refresh_textures(PassTable::OfPass& p) {
+    for (PassTable::Draw& draw : p.draws) {
+        Image* const there = image(draw.texture);
+        if ((there != nullptr) != draw.textured) {
+            return false;
+        }
+        Image& texture = there != nullptr ? *there : g_white;
+        if (texture.memory.offset != draw.offset || texture.width != draw.width
+            || texture.height != draw.height || texture.pitch != draw.pitch
+            || texture.levels != draw.levels) {
+            // The pass's last job may be reading the words: seldom, since a pass is handed
+            // over once a frame and the frame's end waits for the queue.
+            if (p.handed && static_cast<std::int32_t>(spu::done() - p.job) <= 0) {
+                join_instances();
+            }
+            if (texture_words(texture, draw.sampled) != draw.texture_words) {
+                return false;
+            }
+            std::memcpy(
+                p.words.data + draw.texture_at, g_capture.words, std::size_t{draw.texture_words} * 4
+            );
+            draw.offset = texture.memory.offset;
+            draw.width = texture.width;
+            draw.height = texture.height;
+            draw.pitch = texture.pitch;
+            draw.levels = texture.levels;
+        }
+        texture.used = g.sync;
+    }
+    return true;
+}
+
+// A pass's job is done: its counts, and the colours of the instances the SPU wrote without
+// (their streams were not in their buckets), which the layer finds and binds in the ring's
+// words. The RSX is handed the pass's call after this.
+void finish_pass(const Queued& queued, bool answered) {
+    const SpuPass& pass = *queued.pass;
+    static bool said = false;
+    if (!answered) {
+        if (!said) {
+            said = true;
+            log::error("rsxgl: the SPU did not write a pass; its draws are left out");
+        }
+        return;
+    }
+    g.draws += pass.drawn;
+    g.draws_in_place += pass.drawn;
+    g.draws_by_spu += pass.drawn;
+    g.draws_in_passes += pass.drawn;
+    if ((pass.overflow != 0 || pass.missed > kPassMisses) && !said) {
+        said = true;
+        log::error(
+            "rsxgl: a pass of the SPU's had no room ({} for its words, {} instances without "
+            "their colours): draws are left out or unlit",
+            pass.overflow,
+            pass.missed
+        );
+    }
+    const PassTable::OfPass& p = *queued.of_pass;
+    if (pass.missed == 0 || p.colours == nullptr) {
+        return;
+    }
+    const InstanceWords& fixed = instance_words();
+    const SpuMiss* const misses = g_pass_misses[&pass - g_spu_passes];
+    const u32 count = std::min<u32>(pass.missed, kPassMisses);
+    for (u32 i = 0; i < count; ++i) {
+        const SpuMiss& miss = misses[i];
+        if (miss.group >= p.of_group.size()) {
+            continue;
+        }
+        const PassTable::Group& group = p.of_group[miss.group];
+        const std::size_t which = std::size_t{group.first_draw} + miss.draw;
+        if (group.lights == nullptr || which >= p.draws.size() || p.draws[which].slots == nullptr) {
+            continue;
+        }
+        float first = -1.0f;
+        std::memcpy(
+            &first,
+            reinterpret_cast<const unsigned char*>(group.lights)
+                + std::size_t{group.stride} * miss.instance,
+            sizeof first
+        );
+        u32 colours_at = 0;
+        if (!(first >= 0.0f)
+            || !light_stream(
+                *p.colours, static_cast<u32>(first + 0.5f), *p.draws[which].slots, colours_at
+            )) {
+            continue;
+        }
+        u32* const out = reinterpret_cast<u32*>(static_cast<std::uintptr_t>(miss.at));
+        std::copy(fixed.bind, fixed.bind + 4, out);
+        out[fixed.bind_offset] = colours_at;
+        reinterpret_cast<float*>(out + 44)[3] = 1.0f;
+        ++g.draws_again;
+    }
+}
+
 }  // namespace
+
+void records_ended() {
+    ++g_kept_epoch;
+}
+
+// The ring's room for the frame to come: all of it but what the frames the RSX has not drawn
+// to their end were written in. The SPU's queue is done, and the ring is the layer's to write.
+void passes_frame_ended() {
+    if (g_ring.base == 0) {
+        return;
+    }
+
+    struct Written {
+        u32 frame = 0;
+        u32 bytes = 0;
+    };
+
+    static Written frames[8];
+    const u32 size = g_ring.end - g_ring.base;
+    frames[g.frame % std::size(frames)] = {g.frame, g_ring_room_given - g_ring.room};
+    u32 held = 0;
+    for (const Written& written : frames) {
+        if (written.bytes != 0 && !frame_done(written.frame)) {
+            held += written.bytes;
+        }
+    }
+    g_ring.room = held < size ? size - held : 0;
+    g_ring_room_given = g_ring.room;
+}
 
 void hand_over_written() {
     // What the system's own pieces were: the RSX draws while the frame is written.
@@ -2872,7 +3374,9 @@ void hand_over_written() {
     const u32 done = spu::done();
     while (g_queued_seen < g_queued_count
            && static_cast<std::int32_t>(done - g_queued[g_queued_seen].job) > 0
-           && spu::job(g_queued[g_queued_seen].job).missed == 0) {
+           && (g_queued[g_queued_seen].pass != nullptr
+                   ? g_queued[g_queued_seen].pass->missed == 0
+                   : spu::job(g_queued[g_queued_seen].job).missed == 0)) {
         ++g_queued_seen;
     }
     if (g_queued_seen < g_queued_count) {
@@ -2890,6 +3394,7 @@ void join_instances() {
     g_joining = true;
     const u64 began = __builtin_ppc_get_timebase();
     const bool answered = spu::wait();
+    g.ticks_spu += __builtin_ppc_get_timebase() - began;
     // The tests first: the draws written here read their bytes.
     for (u32 i = 0; !answered && i < g_tests_held; ++i) {
         test_here(g_tests[i]);
@@ -2898,6 +3403,10 @@ void join_instances() {
     for (u32 i = 0; i < g_queued_count; ++i) {
         const Queued& queued = g_queued[i];
         const SpuJob& job = spu::job(queued.job);
+        if (queued.pass != nullptr) {
+            finish_pass(queued, answered);
+            continue;
+        }
         if (!answered) {
             write_instances(
                 queued.each,
@@ -2918,6 +3427,7 @@ void join_instances() {
     }
     g_queued_count = 0;
     g_queued_seen = 0;
+    g_pass_jobs = 0;
     g_draw_words_held = 0;
     g_joining = false;
     g.ticks_constants += __builtin_ppc_get_timebase() - began;
@@ -3294,6 +3804,208 @@ void draw_elements(GLenum mode, GLsizei count, GLenum type, const void* indices)
     draw_elements_instanced(mode, count, type, indices, 1);
 }
 
+// The groups of a table, as the renderer names them.
+void pass_table(
+    GLuint table,
+    GLsizei groups,
+    const GLuint* arrays,
+    const GLsizei* counts,
+    const GLuint* first_seen
+) {
+    if (table >= kPassTables) {
+        return;
+    }
+    join_instances();
+    PassTable& t = g_pass_tables[table];
+    t.groups.clear();
+    t.instances = 0;
+    ++t.named;
+    for (GLsizei i = 0; i < groups; ++i) {
+        const u32 count = counts[i] > 0 ? static_cast<u32>(counts[i]) : 0;
+        t.groups.push_back({arrays[i], count, first_seen[i]});
+        t.instances = std::max(t.instances, first_seen[i] + count);
+    }
+}
+
+// Whether the group's record in a pass is there and of this epoch.
+bool pass_record_there(GLuint record) {
+    return record < g_kept.size() && g_kept[record] != nullptr && g_kept[record]->complete
+           && (g_kept[record]->draws.empty() || g_kept[record]->epoch == g_kept_epoch);
+}
+
+GLsizei pass_missing(GLuint table, GLuint, GLuint first_record, GLuint* groups, GLsizei most) {
+    if (table >= kPassTables || groups == nullptr) {
+        return 0;
+    }
+    const PassTable& t = g_pass_tables[table];
+    GLsizei missing = 0;
+    for (std::size_t gi = 0; gi < t.groups.size() && missing < most; ++gi) {
+        if (!pass_record_there(first_record + static_cast<GLuint>(gi))) {
+            groups[missing++] = static_cast<GLuint>(gi);
+        }
+    }
+    return missing;
+}
+
+// The ring's words, taken once. False without them.
+bool ring_there() {
+    if (g_ring.base != 0) {
+        return true;
+    }
+    u32* first = nullptr;
+    u32 bytes = 0, io_base = 0;
+    side_words(first, bytes, io_base);
+    if (first == nullptr || bytes < 0x10000 || (address(first) & 15) != 0) {
+        return false;
+    }
+    // The ring ends short of the memory the RSX may read: it reads its commands ahead, and a
+    // console froze whole with a pass's words in the last 9 KB before the end.
+    constexpr u32 kShortOfEnd = 0x10000;
+    g_ring.base = address(first);
+    g_ring.end = g_ring.base + (bytes & ~15u) - kShortOfEnd;
+    g_ring.cursor = g_ring.base;
+    g_ring.room = g_ring.end - g_ring.base;
+    g_ring_room_given = g_ring.room;
+    return true;
+}
+
+// A table's pass whole, as one job of the SPU's. False when it cannot be: the renderer draws the
+// pass group by group, into the records this is waiting for.
+GLboolean replay_pass(GLuint table, GLuint pass, GLuint first_record, const unsigned char* seen) {
+    static const bool off = !env::flag(env::Var::RsxPasses);
+    if (off || table >= kPassTables || pass >= kPassesATable || seen == nullptr || !spu::running()
+        || g_joining || g_recording != nullptr || (address(seen) & 127) != 0) {
+        return GL_FALSE;
+    }
+    const auto program = g.programs.find(g.program);
+    if (program == g.programs.end() || !kept_kind(program->second)) {
+        return GL_FALSE;
+    }
+    PassTable& t = g_pass_tables[table];
+    PassTable::OfPass& p = t.passes[pass];
+    const bool current = p.epoch == g_kept_epoch && p.records == g_records_changed
+                         && p.named == t.named && p.first_record == first_record
+                         && p.program == g.program;
+    if (current ? !p.built : !build_pass(t, p, first_record)) {
+        return GL_FALSE;
+    }
+    for (std::size_t i = 0; i < std::size(kKeptPassSlots); ++i) {
+        if (std::memcmp(&program->second.uniforms[kKeptPassSlots[i]], &p.pass[i], sizeof p.pass[i])
+            != 0) {
+            no_pass("the pass's uniforms are not its records'");
+            return GL_FALSE;
+        }
+    }
+    // The instances' colours are answered from streams of this light texture and these vertices
+    // (Instances::follow_streams): until the layer's own draws have made them so, the pass is
+    // theirs.
+    if (p.coloured) {
+        const auto light = g.images.find(g.texture[mesh::kLightUnit]);
+        const auto buffer = g.buffers.find(p.slots_buffer);
+        if (light == g.images.end() || &light->second != p.colours || buffer == g.buffers.end()
+            || g_light_streams.texture != p.colours || g_light_streams.buffer != p.slots_buffer
+            || g_light_streams.buffer_written != buffer->second.written) {
+            no_pass("the light streams are of another texture or other vertices");
+            return GL_FALSE;
+        }
+    }
+    InstanceWords& fixed = instance_words();
+    const u32 base = g_mesh.vertex->const_start;
+    if (!ring_there() || !fixed.usable || (fixed.block_base != base && !fixed.blocks(base))) {
+        return GL_FALSE;
+    }
+    Target target;
+    if (!apply_target(target)) {
+        return GL_FALSE;
+    }
+    if (!refresh_textures(p)) {
+        p.built = false;
+        no_pass("a texture came or went since the pass was made");
+        return GL_FALSE;
+    }
+    if (g_queued_count == std::size(g_queued) || g_pass_jobs == kMostPassJobs) {
+        join_instances();
+    }
+    hand_over_written();
+    tell_vertices();
+    apply_state(target);
+    use_vertex(ProgramKind::Mesh, g_mesh);
+    // The call's line: four words of nothing at a multiple of 16 bytes, which the SPU writes.
+    const auto place = [] {
+        return static_cast<u32*>(g.context->current);
+    };
+    const auto off_a_line = [&] {
+        return (address(place()) & 15) / 4;
+    };
+    const auto room = [&] {
+        return static_cast<u32>(static_cast<u32*>(g.context->end) - place());
+    };
+    if (off_a_line() != 0) {
+        rsxSetNopCommand(g.context, 4 - off_a_line());
+    }
+    if (off_a_line() != 0 || room() < 4) {
+        rsxSetNopCommand(g.context, 4);
+        if (off_a_line() != 0) {
+            rsxSetNopCommand(g.context, 4 - off_a_line());
+        }
+        if (off_a_line() != 0 || room() < 4) {
+            return GL_FALSE;
+        }
+    }
+    // The piece may have been another's turn to join.
+    if (g_queued_count == std::size(g_queued) || g_pass_jobs == kMostPassJobs) {
+        join_instances();
+    }
+    u32* const line = place();
+    line[0] = line[1] = line[2] = line[3] = 0;
+    g.context->current = line + 4;
+    u32* first_side = nullptr;
+    u32 side_bytes = 0, io_base = 0;
+    side_words(first_side, side_bytes, io_base);
+    SpuPass& of = g_spu_passes[g_pass_jobs];
+    std::memset(&of, 0, sizeof of);
+    of.groups = static_cast<u32>(t.groups.size());
+    of.table = address(p.table.data);
+    of.call_line = address(line);
+    of.ring = address(&g_ring);
+    of.misses = address(g_pass_misses[g_pass_jobs]);
+    of.most_misses = kPassMisses;
+    of.io_base = io_base;
+    of.instances = t.instances;
+    ++g_pass_jobs;
+    MeshWeights weights;
+    weights.set(program->second);
+    SpuJob& job = spu::next();
+    std::memset(&job, 0, sizeof job);
+    std::memcpy(job.weights, weights.of, sizeof job.weights);
+    std::copy(fixed.bind, fixed.bind + 4, job.bind);
+    job.first_block[2] = fixed.first_block[0];
+    job.first_block[3] = fixed.first_block[1];
+    job.second_block[2] = fixed.second_block[0];
+    job.second_block[3] = fixed.second_block[1];
+    job.bind_offset = fixed.bind_offset;
+    job.streams = address(spu::streams());
+    job.as_of = g_streams_as_of;
+    job.opaque = kOpaque;
+    job.seen = address(seen);
+    job.pass = address(&of);
+    Queued& queued = g_queued[g_queued_count++];
+    queued = Queued{};
+    queued.out = line;
+    queued.job = spu::queued();
+    queued.pass = &of;
+    queued.of_pass = &p;
+    p.handed = true;
+    p.job = queued.job;
+    spu::queue();
+    // What the RSX has after the pass's words is the last group's: nothing is taken as set.
+    g.attributes_bound = (1u << kAttributes) - 1;
+    g_fragment_set = nullptr;
+    ++g.passes_by_spu;
+    mark_used(target);
+    return GL_TRUE;
+}
+
 // ---- Copies ----
 
 // A rectangle of a texture drawn over a rectangle of the draw framebuffer, both in GL's
@@ -3653,6 +4365,9 @@ const Entry kDrawFunctions[] = {
     OPENRAC_RSXGL_ENTRY(glRecordDrawsOPENRAC, record_draws),
     OPENRAC_RSXGL_ENTRY(glReplayDrawsOPENRAC, replay_draws),
     OPENRAC_RSXGL_ENTRY(glDropDrawRecordsOPENRAC, drop_draw_records),
+    OPENRAC_RSXGL_ENTRY(glPassTableOPENRAC, pass_table),
+    OPENRAC_RSXGL_ENTRY(glReplayPassOPENRAC, replay_pass),
+    OPENRAC_RSXGL_ENTRY(glPassMissingOPENRAC, pass_missing),
     OPENRAC_RSXGL_ENTRY(glBlitFramebuffer, blit_framebuffer),
     OPENRAC_RSXGL_ENTRY(glCopyTexSubImage2D, copy_tex_sub_image),
     OPENRAC_RSXGL_ENTRY(glReadPixels, read_pixels),

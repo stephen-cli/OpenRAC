@@ -310,11 +310,24 @@ void LevelScene::test_by_backend(Layer layer, const renderer::GpuCullView& view)
     if (test.stale) {
         test.bounds.clear();
         test.first.clear();
+        test.arrays.clear();
+        test.counts.clear();
         test.usable = true;
         for (const Group& g : m_groups[static_cast<std::size_t>(layer)]) {
             test.usable = test.usable && g.gpu_bounds.size() == static_cast<std::size_t>(g.count);
             test.first.push_back(static_cast<std::uint32_t>(test.bounds.size()));
+            test.arrays.push_back(g.vao);
+            test.counts.push_back(g.count);
             test.bounds.insert(test.bounds.end(), g.gpu_bounds.begin(), g.gpu_bounds.end());
+        }
+        if (glPassTableOPENRAC != nullptr) {
+            glPassTableOPENRAC(
+                static_cast<GLuint>(layer),
+                test.usable ? static_cast<GLsizei>(test.first.size()) : 0,
+                test.arrays.data(),
+                test.counts.data(),
+                test.first.data()
+            );
         }
         // The bytes from a multiple of 128, with room to the next multiple of 16 after them.
         test.room.assign(test.bounds.size() + 127 + 16, 0);
