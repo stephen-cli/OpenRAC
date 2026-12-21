@@ -211,6 +211,10 @@ void TexturePool::clear_placements() {
 // ---- Source uploads ----
 
 bool TexturePool::repeat_upload(const ImageUpload& upload) {
+    return repeat_upload(upload, upload.data);
+}
+
+bool TexturePool::repeat_upload(const ImageUpload& upload, std::span<const std::uint8_t> data) {
     auto found = m_uploads.find(upload.dbp);
     if (found == m_uploads.end()) {
         return false;
@@ -218,7 +222,9 @@ bool TexturePool::repeat_upload(const ImageUpload& upload) {
     Stored& stored = found->second;
     const ImageUpload& old = stored.upload;
     if (old.dbw != upload.dbw || old.dpsm != upload.dpsm || old.x != upload.x || old.y != upload.y
-        || old.width != upload.width || old.height != upload.height || old.data != upload.data) {
+        || old.width != upload.width || old.height != upload.height
+        || old.data.size() != data.size()
+        || std::memcmp(old.data.data(), data.data(), data.size()) != 0) {
         return false;
     }
     // Even unchanged transfers are ordering events. A later overlapping upload must not hide this

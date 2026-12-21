@@ -92,6 +92,7 @@ GifInterpreter::GifInterpreter(TexturePool& textures, DirectConfig config)
 
 void GifInterpreter::clear() {
     m_gif_pending.clear();
+    m_image_left = 0;
     m_targets.clear();
     m_vertices.clear();
     m_draws.clear();
@@ -149,6 +150,13 @@ bool GifInterpreter::gif(std::span<const std::uint8_t> input) {
         return true;
     };
     std::size_t at = 0;
+    // The rest of an image whose tag came in an earlier packet.
+    if (m_image_left > 0) {
+        const std::size_t take = std::min(m_image_left, packet.size());
+        image_data(packet.first(take));
+        m_image_left -= take;
+        at = take;
+    }
     while (at + 16 <= packet.size()) {
         const gs::GifTag tag = gs::GifTag::decode(read64(packet, at), read64(packet, at + 8));
         const std::size_t tag_at = at;
@@ -251,7 +259,15 @@ bool GifInterpreter::gif(std::span<const std::uint8_t> input) {
                 if (at + size > packet.size()) {
                     // Image data runs on into the next DIRECT only for a transfer the game opened
                     // (TRXDIR); without one this is not GIF data either.
-                    return m_upload_bytes == 0 ? cut(tag_at) : carry(tag_at);
+                    if (m_upload_bytes == 0) {
+                        return cut(tag_at);
+                    }
+                    // What is here goes to the transfer now and the rest as it comes: kept and
+                    // joined to the next DIRECT, an image whose tag ends one DIRECT and whose
+                    // bytes are the next (the HUD's pages, sent every frame) was copied once more.
+                    image_data(packet.subspan(at));
+                    m_image_left = size - (packet.size() - at);
+                    return true;
                 }
                 image_data(packet.subspan(at, size));
                 at += size;
@@ -586,6 +602,20 @@ void GifInterpreter::write_register(std::uint8_t address, std::uint64_t value) {
 void GifInterpreter::image_data(std::span<const std::uint8_t> data) {
     if (m_upload_bytes == 0) {
         log::debug("GIF IMAGE data without a transfer ({} bytes)", data.size());
+        return;
+    }
+    // The image whole, the same bytes the pool holds from this transfer before (the HUD's pages,
+    // some 84 KB of them every frame in play): told from where they lie, without the copy and the
+    // memory a kept upload takes. What the completed upload does below, in its order.
+    const bool into_frame =
+        m_upload.dpsm == gs::kPsmct32 && m_upload.dbp >= g_draw_buffer_block
+        && m_upload.dbp < g_draw_buffer_block + kDrawBufferWidth * (g_draw_buffer_lines / 32) * 32;
+    if (m_upload.data.empty() && data.size() >= m_upload_bytes && !into_frame && !g_dump_draws
+        && m_textures.repeat_upload(m_upload, data.first(m_upload_bytes))) {
+        overwritten(m_upload.dbp, m_upload.dbw, m_upload.dpsm, m_upload.y, m_upload.height);
+        m_upload = ImageUpload{};
+        m_upload_bytes = 0;
+        m_state_dirty = true;
         return;
     }
     const std::size_t take = std::min(data.size(), m_upload_bytes - m_upload.data.size());

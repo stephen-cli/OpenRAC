@@ -103,6 +103,11 @@ public:
     // Returns true when the existing storage was reused.
     bool upload_cached(const ImageUpload& upload);
 
+    // Whether the transfer `upload` describes, with `data` for its bytes (its own are not read),
+    // is the one already stored at its base pointer, byte for byte: then only its order is
+    // renewed (and a texture placed there forgotten), as upload() would do of it.
+    bool repeat_upload(const ImageUpload& upload, std::span<const std::uint8_t> data);
+
     // A texture converted ahead of time. `scale` says how its alpha runs;
     // `mipmaps` gives its GL texture a mipmap chain and trilinear filtering
     // (3D geometry), otherwise it has one level, filtered as each draw says (nearest until then;
