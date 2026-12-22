@@ -50,9 +50,8 @@ cd port && cmake --preset release && cmake --build --preset release && ctest --p
 
 ## CI build caches
 
-The checks run on pull requests and on pushes to `develop` and `master`. A
-newer run cancels an older one on a pull request or `develop`; release
-checks on `master` always finish.
+The checks run on merge queue batches (`queue/develop`) and on pushes to
+`release/dev` and `master`, not on pull requests ([.crow/README.md](../.crow/README.md)).
 
 - Each native build has three caches: compiler objects (ccache), CMake
   preparation (dependency sources and configure results) and hostgen's
@@ -67,9 +66,15 @@ checks on `master` always finish.
   C++ (edits there still rebuild objects) but keeps configuration tables,
   hand C, library signatures and host wrappers.
 - Compiler identity is the executable's contents, not its install time.
-- Only successful branch builds save caches, after the whole job passes.
-  Pull requests restore caches but never save their own, so they cannot
-  evict the shared ones. Older keys stay as a fallback until new ones exist.
+- Every run reads `develop`'s caches, so they are saved there. A merge
+  queue (to `develop` or `master`) keeps its new caches as artifacts, and
+  `cache_handoff` saves them on `develop`, on a runner of the same system.
+  Pull requests and tags save nothing.
+- A new ccache copy is saved only when the run compiled enough new objects.
+  Each cache that changes every run keeps one copy: the hand-off deletes
+  the older ones, to stay inside the repository's 10 GB.
+- The installers keep Cargo's cache under a key of their own, so a queue
+  can hand it on too (rust-cache makes its key itself).
 - Launcher jobs also cache Yarn archives and still run
   `yarn install --immutable`.
 

@@ -6,6 +6,133 @@ Core Vulkan optimisations work in either mode. Interiors can still be too dark.
 Enhanced scenes also share [atmosphere and fog transport](../docs/atmosphere.md).
 See the [probe baking tools](../tools/baker/README.md) for pipeline details.
 
+It is not the code that draws the probes (`viewer/probe_lighting.h`, in [the enhanced
+README](../README.md)) or the baker program ([tools/baker/](../tools/baker/README.md)).
+
+## Interface
+
+- `bake.h`: The lighting baker's interface: the scene it bakes (triangles, textures, materials), its
+  settings, and the calls that bake probes and environment captures.
+- `bake_alignment.h`: Offline probe alignment within fixed coverage bounds, before individual
+  relocation.
+- `bake_integration.h`: Portable offline integration kernel; no Embree or platform-specific vector
+  types.
+- `bake_lz4.h`: LZ4 compression of baked lighting assets, and the reader that loads an asset whether
+  it is compressed or not, with size limits on both.
+- `bake_material.h`: Alpha-only material queries shared by traversal and emitter sampling.
+- `bake_math.h`: Shared arithmetic for offline scene, material and transport code.
+- `bake_output_queue.h`: Bounded asynchronous output work with caller-owned, submission-ordered
+  diagnostics.
+- `bake_scene.h`: Embree acceleration shared by the offline level bake.
+- `bake_transport.h`: Deterministic two-sided transport and occupancy for offline probes.
+- `bake_workers.h`: Persistent offline workers shared by GI grids and environment capture stages.
+- `embree_device.h`: The configuration every Embree device of the offline baker is made with.
+- `environment.h`: GPU-ready reflection faces, GGX levels and their spatial influence boxes.
+- `environment_bake.h`: Static reflection capture after the final diffuse GI assets have been
+  verified.
+- `environment_filter.h`: Seam-aware GGX reflection filtering and the matching split-sum BRDF
+  integral.
+- `environment_floor_map.h`: The floor map of the environment bake: the supported floor samples
+  where reflection captures may stand, grouped into connected spaces.
+- `environment_gi.h`: The GI that reflection captures sample: a spatial lookup over the decoded GI
+  volumes, with coarse bins that limit which regions the CPU scores.
+- `environment_neighbourhood.h`: Floor distances between reflection captures and their receivers,
+  with collision-checked shortcuts through open space, and the receiver assignment built on them.
+- `environment_placement.h`: Places the reflection captures of a level on its supported floor.
+- `environment_placement_internal.h`: The environment placement's shared helpers: receiver heights,
+  line-of-sight and clearance tests, and the box a capture covers.
+- `environment_probe_merge.h`: Reflection capture merge policy and its borrowed placement inputs.
+- `environment_probe_merge_internal.h`: Reflection capture replacement state, shared only by the
+  offline placement implementation.
+- `environment_water_internal.h`: Joins the reflection receivers generated over water to the floor
+  graph they can be reached from.
+- `gpu_transport.h`: Probe transport on a Vulkan ray-query device, with the CPU baker's paths and
+  random sequences.
+- `interior_inference_internal.h`: Private collision queries shared by floor sampling and
+  enclosed-air propagation.
+- `interior_lights.h`: Bounded offline lighting sources inferred from labelled interior floor
+  samples.
+- `interiors.h`: Interior inference for the lighting bake: the collision triangles, the level's
+  transitions and light sources, and the indoor cells and regions found from them.
+- `object_lights.h`: Per-object additive lights, shared by the authoring viewer and gameplay.
+- `parallel_each.h`: Deterministic parallel loops for planning stages that write one slot per index.
+- `probe_astc.h`: Owned ASTC HDR encoder reused across independent tiles and images on one worker.
+- `probe_astc_constraints.h`: Worker-owned interpolation constraints for paired ASTC probe borders.
+- `probe_atlas.h`: Writes the header of a probe atlas asset, the layout the GPU reads probe planes
+  in.
+- `probe_bc6.h`: Offline BC6H tiles with a shared endpoint palette for octahedral border pairs.
+- `probe_compression_tile.h`: Shared bordered-tile addressing for both offline HDR encoders.
+- `probe_density.h`: Offline simplification against full-density directional lighting and
+  visibility.
+- `probe_depth.h`: Local mean/spread decoding shared by CPU asset checks and legacy ASTC upload
+  fallback.
+- `probe_depth_encode.h`: Offline local mean/spread packing; native RG16 UNORM channels are the
+  default.
+- `probe_field_sampling.h`: Bounded receiver batches shared by adaptive reference sampling and
+  candidate-field comparison.
+- `probe_fit.h`: Searches for the rotation of a probe grid that best fits a set of points.
+- `probe_regions.h`: Probe regions: the selector that picks the dense probe grids near the camera
+  each frame, and sampling that blends the grids a receiver falls in.
+- `probe_texture.h`: GPU texture formats shared by probe files, CPU verification and GPU uploads.
+- `probe_texture_encode.h`: Offline HDR encoding; encoded planes remain directly uploadable by the
+  game.
+- `probes.h`: Light probes: the grid frame, one probe's stored light, the probe volume asset, and
+  the CPU sampler that the GPU shaders match.
+- `room_backbone.h`: The backbone of a room layout: one hub per open area joined by its entrance
+  routes, and the repair of gaps in its floor.
+- `room_distance_field.h`: The horizontal distance from a point to the nearest wall, and the field
+  of those distances over a room's floor.
+- `room_layout.h`: Bounded playable space and an unsigned-distance-field medial graph.
+- `spatial_link_tiles.h`: Storage for the spatial watershed's link records, kept on disk so large
+  levels fit in memory.
+- `spatial_placement.h`: The spatial placement of a level's lighting volumes: the watershed field,
+  the GI and reflection volume plans fitted to it, and the reflection captures placed in it.
+- `spatial_volume_fit.h`: Fits GI and reflection volumes to the basins of the spatial watershed,
+  within the format's volume and probe budgets.
+- `spatial_watershed.h`: The watershed of a level's open space: cells, links, basins and the portals
+  between basins, used to place lighting volumes.
+- `surface_coverage.h`: Two-sided collision coverage expansion used before dense-region
+  partitioning.
+- `surface_coverage_internal.h`: Private two-sided coverage queries; the immutable BVHs outlive
+  every seed flood in one request.
+
+## Depends on
+
+`common`; `scene` and `enhanced/renderer` for the object lights (`object_lights.h`); and the
+Vulkan backend's command recording for the GPU bake (`gpu_transport.cpp`). Its CMake libraries:
+`openrac_lighting` (the probe and reflection files, read by the game), and, built with
+`OPENRAC_PROBE_BAKER`, `openrac_probe_bake` and `openrac_interior_inference` (the bake).
+Third-party: Embree 4 and threads for the bake, LZ4 for the files, Arm's astc-encoder and
+Compressonator's BC6H encoder for compression, and Vulkan with glslang for the GPU bake
+(`OPENRAC_GPU_BAKE`).
+
+## State and threads
+
+The file readers keep no state: the caller owns what they return, and the game calls them on the
+probe lighting's read thread. The bake runs on the persistent worker pool of `bake_workers.h`,
+owned by the baker; each bake stage borrows its scene and settings for the call.
+
+## Errors
+
+The file readers and most bake stages throw `std::runtime_error` with the reason. The worker pool
+and output queue return `Result`. The baker catches the error and logs it with the level.
+
+## Configuration
+
+Each level's `probe-bake.json` ([Level settings](#level-settings)), the baker's options
+([Bake a level](#bake-a-level)), and the `OPENRAC_PROBE_*` and `OPENRAC_GPU_BAKE` variables in
+[docs/port/DEBUGGING.md](../../../docs/port/DEBUGGING.md).
+
+## Tests
+
+The `probe_*`, `environment_*`, `room_*`, `spatial_*` and `interior_*` tests in
+[tests/](../tests/), and the Python checks in [Checks and references](#checks-and-references).
+
+## Further reading
+
+[Probe GI](../docs/RAC1_PROBE_GI.md) and
+[interior inference](../../../docs/port/RAC1_INTERIOR_INFERENCE.md).
+
 ## Build
 
 `OPENRAC_ENHANCED_RENDERING` builds in by default; the `enhanced` preset uses release settings
@@ -139,6 +266,12 @@ classes in [`profiles/rac2/moby-seeds.json`](profiles/rac2/moby-seeds.json). Its
 (`profiles/rac2-ntsc/emission-materials.json`) and fur profile (`profiles/rac2/fur.json`) are its
 own; it has no water profile, and its liquids (lava) have no bake input. Its flights (levels 95 to 98) have no collision and bake
 one coarse grid over the scene.
+
+In Dobbo Orbit, the baker uses the exported gameplay data to identify the ties and shrubs
+owned by destructible buildings. It omits those pieces from baked GI and reflections so
+the ground receives bounce light after a building is destroyed. Older Dobbo Orbit bakes
+need to be regenerated. Re-export the level first if its gameplay file is missing.
+
 Export copies `profiles/<game>-<version>/level_NN/probe-bake.json`; launcher bundles include these
 profiles. Baker/runtime read the exported copy without a checkout. Missing profiles use defaults.
 Re-export and rebake after tracked settings change. Profiles contain no extracted meshes/bakes.
@@ -160,7 +293,7 @@ Re-export and rebake after tracked settings change. Profiles contain no extracte
 `sunlight_scale` multiplies primary sun RGB in runtime lighting and baked
 bounces; each channel accepts 0 to 4. Equal channels change strength without
 changing colour. `terrain_vertex_albedo` keeps authored terrain lighting as a
-material tint. Both settings require a rebake.
+material tint for the bake and for terrain paths that use the tint. Both settings require a rebake.
 
 `"strategy": "scene"` selects one coarse GI volume around all baked geometry and initial moby
 receivers, padded by one cell. It uses `sparse_spacing` and the normal lighting, emission,
@@ -229,6 +362,30 @@ level's dense spacing independently of authored volumes.
 The optional top-level `look_regions` list scales Enhanced diffuse lighting within world-space
 boxes. Each box takes `bounds`, a `feather` in world units and a `diffuse_gain`. A gain of
 zero can fade a shaft into darkness. Material emission is evaluated separately.
+
+Enhanced direct lighting uses one main light across the level. A level's
+`directional-lighting.json` enables its shared fill with `{"version": 1, "fill_light": true}`.
+A missing file or `false` disables the fill by default. This runtime setting can be changed in
+an existing export without rebaking.
+In Enhanced Developer Settings, **Fill light** can use the level default or override it for the
+session. **Custom shadow cascade allocation** lets the main light use one to four cascades and
+the fill use zero to three, up to four in total. Set `"shadow_cascades": {"main": 4, "fill": 0}`
+in `directional-lighting.json` to give a level its own allocation. With both lights on and no
+authored allocation, the default is two main cascades and one fill cascade. Zero fill cascades
+leaves the fill unshadowed. On ship levels, the local fill shadow needs a spare slot. Set
+`"ship_shadows": false` for a fill-lit level that uses the regular character shadow path.
+The renderer initializes both lights from the level's first authored set.
+Optional `main` and `fill` objects set level defaults for `colour` (linear RGB, 0 through 1),
+`intensity` (0 through 64) and `direction` (world-space ray travel). Use **Copy directional lights
+JSON** in Enhanced Developer Settings to export the current values.
+The developer intensity sliders multiply the level defaults. With a colour override active, the
+slider scales the override colour directly.
+Each light also accepts `shadow_distance` in world units from 16 through 1024. Without a level
+value, the main light uses 256 units and the fill uses 128. Both distances can be overridden in
+Enhanced Developer Settings and are included in the copied JSON when set.
+The optional `directional_light_gains` object sets their `primary` and `fill` gains and enables
+the authored backlight response. Its static receivers use directional lights and probe GI.
+In-game colour overrides replace the corresponding profiled colour.
 
 Use Classic captures as visual references only. Fix Enhanced lighting through probe placement,
 baked light sources and, where appropriate, emissive materials. Do not blend Classic diffuse
@@ -364,6 +521,10 @@ The native baker reads `source` from the local export. It must match the mask si
 encoded RGB channels from black to full colour. Optional `gain` scales those channels
 before they are clamped. The output is opaque.
 
+In `source` mode, `cyan_range` can replace `mask`. Give two increasing thresholds
+in the range 0–255. The score is the lesser of the green and blue channels minus
+the red channel. The weight rises smoothly between the thresholds.
+
 Use `materials/<layer>/textures/<output>` as the level-relative `emission.texture`.
 The baker installs the generated image and its material layer before checking the
 bake cache. The game and the baker use that same image with their respective
@@ -456,6 +617,13 @@ resident-byte report includes that cost. Capacity changes require a new bake.
 Level loading hashes the source scene once for the sparse/dense asset set. Each
 asset still validates its version, level, bake settings and scene fingerprint.
 
+On R&C2 spherical worlds, the automatic baker reads the gravity centre from the
+retained gameplay data and samples the outer terrain shell for dense GI and
+automatic reflections. Enclosed areas beneath the shell need separate placement.
+Older exports that lack `bake-inputs/gameplay.bin` need to be re-exported for
+radial placement. The launcher upgrades unchanged legacy bake profiles for
+Dobbo Orbit, Damosel Orbit, and Jamming Array during lighting preparation.
+
 ## Controls
 
 Set `OPENRAC_PROBE_GI` to the sparse bake before launching. With valid probes,
@@ -525,6 +693,18 @@ reference, shadowed sun, visible emission and the skybox. Bake-only emission gai
 transport, not visible surfaces.
 Water and authored chrome/glass packets use these captures in enhanced mode.
 
+The Bake Debugger's **Author reflection volumes** section writes
+`environment_probes.authored_volumes` in `probe-bake.json`. For a local volume, enter
+world-axis-aligned `minimum` and `maximum` coordinates. The box defines the influence and the
+parallax proxy. A level can also include one entry with `"bounds": "level"` to enclose the render
+geometry and baked GI grids. Both volume types accept an optional `origin` and default their
+capture to the centre. A local capture must be inside its box.
+
+An authored list replaces floor-based placement. Set it to an empty list to use automatic
+placement. Older `global_probe` settings remain readable and appear as a whole-level entry in
+the editor. Preparing lighting refreshes shipped volumes while they match their installed
+defaults. Save or download the profile, then rebake to create the new captures.
+
 Captures sit near floor-space centres, normally 3 units above their actual supporting floor.
 Low ceilings can lower them to 2.55 units. The shared playable-floor analysis keeps walls,
 separate storeys, authored lighting boundaries and above/below swimming-water domains separate.
@@ -537,8 +717,9 @@ storeys and water media exempt pairs. Other merges require 85% shared receiver a
 GI signatures: Rec.709 luminance within 2:1 plus 0.02, and Oklab distance at most 0.06 at a common
 18% luminance. These are placement heuristics, not comparisons of finished cubemaps.
 Every accepted merge preserves coverage within the placement tolerances. Automatic placement drops
-unsafe captures and leaves uncovered areas to local GI. Setting `environment_probes.enabled` to
-`true` explicitly requires complete coverage and fails the bake if conflicts remain.
+unsafe captures and leaves uncovered areas to local GI. For automatic placement, explicitly
+setting `environment_probes.enabled` to `true` requires complete coverage and fails the bake
+if conflicts remain.
 
 `maximum_probes` defaults to 512 as a safety limit. Captures use 128x128 source faces and 128 GGX
 samples. `environment.orpe` version 6 stores a GPU-ready compressed HDR atlas, oriented influence and
@@ -595,20 +776,18 @@ Stylised exceptions are explicit, never inferred from texture colour. Controls d
 
 ## Retail anchoring
 
-Going Commando's probe lighting is anchored on the game's own lighting (`probe_retail_anchor`, set
-when the verified bake is a `rac2-*` one; Ratchet & Clank keeps its tuned look). Its skies are two
-to three times dimmer than Ratchet & Clank's and its terrain vertex colours carry the original
-lighting, sunlight included, so the unanchored path left Endako's shade far darker than the
-original and sunlit Barlow sand brighter, from taking the sun twice.
+Going Commando and Up Your Arsenal share the original moby ambient floor. Going Commando's
+enhanced terrain uses directional lights and probes. Its original vertex lighting and dynamic
+point lights are used in the original rendering mode.
 
 - A live moby's original ambient colour (+0x3C, 0x80 = 1.0) is the floor of its diffuse GI: the
   ambient multiplies gamma-encoded texels, so its linear equivalent (its 2.2 power) is compared with
   `indirect / pi` and only the missing luminance is added, in the ambient's hue. Brighter GI (sky,
   bounces, emitters, lava) stays as baked.
-- Terrain with `terrain_vertex_albedo` takes the enhanced lighting as a ratio to the same point in
-  unshadowed sunlight with unoccluded GI: sunlit ground keeps its original brightness, and shade,
-  GI and occlusion work from there. Cast shade keeps about a third of the sun (`0.1 + 0.9 x 0.28`)
-  instead of a tenth, as the original lighting had no cast shadows.
+- Up Your Arsenal terrain with `terrain_vertex_albedo` uses the ratio of shaded lighting to
+  unshadowed sunlight and unoccluded GI at the same point. Sunlit ground keeps its original
+  brightness. Cast shade keeps about a third of the sun (`0.1 + 0.9 x 0.28`) instead of a tenth,
+  as the original lighting had no cast shadows.
 
 Both apply to the combined view only; the diagnostic views (`OPENRAC_PROBE_VIEW`) are unchanged.
 

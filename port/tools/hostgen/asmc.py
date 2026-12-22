@@ -43,11 +43,15 @@ docs/port/HARDWARE_SEMANTICS.md.
 mode "console" writes the same C for the console's own compiler instead, calls and
 globals by retail address: the form rac1-decomp's tools/fcheck.py checks against
 retail (tests/asmc_console.h).
+
+Not run on its own: hostgen.py runs it as its assembly stage, and asmdev.py for a part built from
+the player's disc.
 """
 
 from __future__ import annotations
 
 import functools
+import json
 import os
 import sys
 import re
@@ -64,6 +68,7 @@ from program import Function, Program, Signature, call_copy as program_call_copy
 
 ARG_REGS = list(range(4, 12))     # $a0-$a3, $t0-$t3 (the EE's eight integer argument registers)
 FARG_REGS = list(range(12, 20))   # $f12-$f19
+ZERO64 = "((openrac_u64)0)"       # $zero as C reads it: 64 bits wide, as every register is
 STACK_ARGS = 4                    # doublewords at 0($sp) up that a call through an address hands on (indirect)
 INT_TYPES = set(ctype.INT_NAMES) | {"gaddr"}
 WIDE = {"long long", "unsigned long long", "long", "unsigned long", "long long int", "long int",
@@ -113,6 +118,7 @@ class AsmUnsupported(Exception):
 
 @dataclass
 class Result:
+    """One function's translation: its C, or the reason there is none."""
     name: str
     text: str | None = None          # the C, when translated
     reason: str = ""                 # why not, when not
@@ -121,10 +127,12 @@ class Result:
 
 
 def S32(x: str) -> str:
+    """X as a signed 32-bit EE value, in C."""
     return f"OPENRAC_EE_S32({x})"
 
 
 def hx(v: int) -> str:
+    """V as a C unsigned hexadecimal literal of eight digits."""
     return f"0x{v & 0xFFFFFFFF:08X}u"
 
 
@@ -133,6 +141,7 @@ def _comps(dest: int) -> list[int]:
 
 
 def is_control(i: asm.Insn) -> bool:
+    """Whether an instruction is a branch or jump."""
     return i.op in asm.BRANCHES
 
 
@@ -162,6 +171,7 @@ def ps2_float_named(program: Program, symbol: str) -> bool:
 
 
 class Translator:
+    """Translates one function's assembly to C (the class settings come from hostgen.json "asm")."""
     forward_unprototyped = False  # asm.forward_unprototyped in hostgen.json
     # asm.in_place in hostgen.json: hand-written routines called in their own register convention,
     # whose code a translation runs in place whatever C they have (rac1's collision cell lookup).
@@ -211,6 +221,10 @@ class Translator:
     # asm.result_flow in hostgen.json: a function declared nowhere that sets $f0 and uses $v0 only
     # as a scratch register returns a float (_v0_reaches_return), not an int.
     result_flow = False
+    # asm.relay_results in hostgen.json: a function declared nowhere that writes neither $v0 nor $f0
+    # and makes one call, straight on, hands back what that call leaves there: a float where its
+    # callee returns one (_relayed_float), not an int.
+    relay_results = False
     # asm.live_arguments in hostgen.json: a translated function takes the argument registers it
     # reads on any path from its entry before writing them (_live_arguments), not only those read
     # before its first call; a prototype that leaves some out gets them added, as _entry_reads's.
@@ -322,7 +336,10 @@ class Translator:
             # cost every vector operation a few more for nothing.
             self.vu_flags = any((i := self.at(a)) is not None and i.op == "cfc2" and i.rd in (16, 17)
                                 for a in self.reach)
-            self.spr = self._spr_registers() if self.spr_copies else {}
+            # The scratchpad's DMA registers only the translation reads (_spr_access): worked out when
+            # it first asks (spr), not for the signature rounds and checks that follow the flows of
+            # every function with C.
+            self.spr = None
             self._check_inputs()
         except (AsmUnsupported, Unsupported) as e:
             if flows is not None:
@@ -330,8 +347,20 @@ class Translator:
             raise
         if flows is not None:
             flows[(self.home, self.entry_addr)] = (self.inline_calls, self.returns, self.reach, self.delay_only,
-                                                   self.jtables, self.vu_flags, self.spr)
+                                                   self.jtables, self.vu_flags, self._spr)
 
+    @property
+    def spr(self) -> dict:
+        """_spr_registers of the function _load followed, worked out once it is asked for."""
+        if self._spr is None:
+            self._spr = self._spr_registers() if self.spr_copies else {}
+        return self._spr
+
+    @spr.setter
+    def spr(self, value: dict | None) -> None:
+        self._spr = value
+
+    _spr: dict | None = None
     _inline_cache: dict = {}
 
     def _inline_target(self, target: int) -> bool:
@@ -874,7 +903,7 @@ class Translator:
             # The decompilation's prototype, with the argument registers its code reads first that
             # the prototype leaves out (a declaration written for one caller): callers pass them,
             # as the EE's did (hostgen's call matching, passing a caller's own through).
-            ints, floats, _, _ = self._entry_reads()
+            ints, floats, sets_v0, sets_f0 = self._entry_reads()
             if self.live_arguments:
                 live_i, live_f = self._live_arguments()
                 ints, floats = max(ints, live_i), max(floats, live_f)
@@ -883,9 +912,13 @@ class Translator:
             have_i = sum(1 for p in sig.params if canon(p, self.program.typedefs) != "float")
             have_f = len(sig.params) - have_i
             extra = [ctype.Base("int")] * max(0, ints - have_i) + [ctype.Base("float")] * max(0, floats - have_f)
-            if not extra:
+            # A signature an earlier round of prepare_all gave (prototyped since): a relay whose
+            # callee has been found to return a float since then returns one too.
+            relayed = (self.relay_results and f.symbol not in self.verified_signatures
+                       and canon(sig.ret, self.program.typedefs) != "float" and self._relays_float(f, sets_v0, sets_f0))
+            if not extra and not relayed:
                 return sig
-            return Signature(sig.ret, tuple(sig.params) + tuple(extra), False, True)
+            return Signature(ctype.Base("float") if relayed else sig.ret, tuple(sig.params) + tuple(extra), False, True)
         # Declared nowhere with parameters: what it reads of the argument registers first.
         ints, floats, sets_v0, sets_f0 = self._entry_reads()
         if self.live_arguments:
@@ -904,7 +937,40 @@ class Translator:
             sets_v0 = self._v0_reaches_return()
         if not f.declared and not sets_v0 and sets_f0:
             ret = ctype.Base("float")
+        if self._relays_float(f, sets_v0, sets_f0):
+            ret = ctype.Base("float")
         return Signature(ret, tuple(params), False, True)
+
+    def _relays_float(self, f: Function, sets_v0: bool, sets_f0: bool) -> bool:
+        """asm.relay_results, for a function declared nowhere that writes neither $v0 nor $f0."""
+        return (self.relay_results and not f.declared and not sets_v0 and not sets_f0
+                and self._relayed_float())
+
+    def _relayed_float(self) -> bool:
+        """asm.relay_results: whether the function's one call, on its one path (no branch, no call
+        through a register, a jr $ra its only jump), is to a function that returns a float, which
+        the function leaves in $f0 for its caller. The catalogue folds such relays across the levels
+        whatever they call (variant_callees.py): Up Your Arsenal's multiplayer maps' copies of
+        func_L01_0047E548 call their own copy of func_L39_00584568, a float; typed int, the float
+        was dropped. prepare_all's rounds give a callee that is a relay itself its result first."""
+        callee = None
+        for a in sorted(self.reach):
+            ins = self.at(a)
+            if ins is None:
+                return False
+            if ins.op == "jal":
+                if callee is not None:
+                    return False
+                sym = self._callee(ins.target, None)
+                callee = self.program.functions.get(sym) if sym else None
+                if callee is None:
+                    return False
+            elif ins.op == "jr":
+                if ins.rs != 31:
+                    return False
+            elif is_control(ins):
+                return False
+        return callee is not None and canon(callee.sig.ret, self.program.typedefs) == "float"
 
     def _v0_reaches_return(self) -> bool:
         """asm.result_flow: whether some value the code writes to $v0 may reach a jr $ra unread (its
@@ -985,9 +1051,16 @@ class Translator:
             return True
         # The slot's address taken (`addiu rX, $sp, k` with the slot in the 16 bytes from k): the
         # argument is read through it, as libgcc's dp-bit routines hand their doubles, saved to the
-        # frame, to unpack_d by address (func_00128F90's dpmul).
-        return any(i is not None and i.op in ("addiu", "daddiu") and i.rs == 29 and i.rt != 29
-                   and i.imm <= save.imm < i.imm + 16 for i in map(self.at, self.reach))
+        # frame, to unpack_d by address (func_00128F90's dpmul). A move from $sp (`addu`, `daddu`
+        # or `or rX, $sp, $zero`) takes the address of the slots at 0 so: Up Your Arsenal's profile
+        # editor (level 39's 0x006B7DB0) saves its event, $a1, at 0($sp) and hands its handler
+        # $sp as the event's address, and the hero's rotate (0x006331D0) its three angles so.
+        return any(i is not None and (
+                   (i.op in ("addiu", "daddiu") and i.rs == 29 and i.rt != 29
+                    and i.imm <= save.imm < i.imm + 16)
+                   or (i.op in ("addu", "daddu", "or") and {i.rs, i.rt} == {29, 0}
+                       and i.rd not in (0, 29) and 0 <= save.imm < 16))
+                   for i in map(self.at, self.reach))
 
     def _entry_reads(self, frame_saves: bool = False):
         """The argument registers read before they are written, along the code from the entry up
@@ -1042,11 +1115,14 @@ class Translator:
 
     @staticmethod
     def R(n: int) -> str:
-        return "0" if n == 0 else f"r{n}"
+        """Register n's low 64 bits. $zero is a 64-bit 0 like every other register: a bare 0 is an int, and a shift
+        by 32 or more of it (dsll32, qmtc2's upper lanes) is undefined in C."""
+        return ZERO64 if n == 0 else f"r{n}"
 
     @staticmethod
     def H(n: int) -> str:
-        return "0" if n == 0 else f"h{n}"
+        """Register n's high 64 bits (the upper half of a 128-bit register); $zero's are 0 too."""
+        return ZERO64 if n == 0 else f"h{n}"
 
     def W(self, n: int, value: str) -> list[str]:
         return [] if n == 0 else [f"r{n} = {value};"]
@@ -1106,6 +1182,14 @@ class Translator:
                 + lines
                 + [f"r{ins.rd} = {S32(f'(openrac_u32){self.wide['rowoff']}(slot4_, row32_)')}; }}"]
             )
+        site = self._wide_site(ins.addr, "rowptr")
+        if site is not None and self.wide.get("rowptr"):
+            # a slot's first entry of a [row][slot] table (the table's base + slot * 4), from which
+            # the code walks the rows: a slot past 8 goes to the port's table, which keeps the rows'
+            # step.
+            reg = site["register"]
+            fn = self.wide["rowptr"]
+            return lines + ([] if reg == 0 else [f"r{reg} = {S32(f'(openrac_u32){fn}((openrac_u32)r{reg})')};"])
         return lines
 
     def _wide_map(self, site: dict) -> list[str]:
@@ -1370,10 +1454,13 @@ class Translator:
             callee = f"GFN({fn_type}, {hook})"
         elif (call_copy := program_call_copy(self.program, self.unit.fn.code, sym, target)) is not None:
             # A jal that differs between this function's places (call_copies.tsv): the running copy's.
-            # Through the registers: the copy's own function may take more than the name's.
+            # Through the registers: the copy's own function may take more than the name's. A float
+            # the name returns lands in $f0 whatever the code after shows (_reads_f0_after): Up Your
+            # Arsenal's func_L01_00516220 returns its callee's float, and func_L01_003F4E70 stores
+            # it in the next jal's delay slot, where that walk has stopped.
             self.unit.fn.uses_self = True
-            return self.indirect(call_copy_expr(call_copy), target if at is None else at,
-                                 wide_result=self.wide_call_results and ret in WIDE)
+            return self.indirect(call_copy_expr(call_copy), target if at is None else at, ret == "float",
+                                 self.wide_call_results and ret in WIDE)
         elif (wrapped := self._folded_wrapper_call(target, sym)) is not None:
             # A wrapper the catalogue folded across the levels although its copies call different
             # functions (hostgen.json "folded_wrappers"), as the caller or as the callee: what the
@@ -2347,15 +2434,21 @@ class Translator:
         frame = 64 + sum(-i.imm for i in map(self.at, self.reach) if i.op in ("addiu", "daddiu") and i.rs == 29
                          and i.rt == 29 and i.imm < 0)
         decl.append(f"    OPENRAC_ASM_FRAME({frame});")
-        if self.wide and re.search(r"\b" + re.escape(self.wide["address"]) + r"\(", text):
+        # The body's words, and those a "(" follows: what `\bNAME\b` and `\bNAME\(` found, read
+        # once rather than searched for each name.
+        words = set(re.findall(r"\w+", text))
+        called = set(re.findall(r"(\w+)\(", text))
+        if self.wide and self.wide["address"] in called:
             decl.append(f"    extern openrac_u32 {self.wide['address']}(openrac_u32, int);")
-        if self.wide and self.wide.get("scratch") and re.search(r"\b" + re.escape(self.wide["scratch"]) + r"\(", text):
+        if self.wide and self.wide.get("scratch") and self.wide["scratch"] in called:
             decl.append(f"    extern openrac_u32 {self.wide['scratch']}(openrac_u32, openrac_u32);")
-        if self.wide and self.wide.get("rowoff") and re.search(r"\b" + re.escape(self.wide["rowoff"]) + r"\(", text):
+        if self.wide and self.wide.get("rowoff") and self.wide["rowoff"] in called:
             decl.append(f"    extern openrac_u32 {self.wide['rowoff']}(openrac_u32, openrac_u32);")
-        if self.wide and re.search(r"\b" + re.escape(self.wide["bound"]) + r"\(", text):
+        if self.wide and self.wide.get("rowptr") and self.wide["rowptr"] in called:
+            decl.append(f"    extern openrac_u32 {self.wide['rowptr']}(openrac_u32);")
+        if self.wide and self.wide["bound"] in called:
             decl.append(f"    extern int {self.wide['bound']}(int);")
-        if self.wide and re.search(r"\b" + re.escape(self.wide["span"]) + r"\(", text):
+        if self.wide and self.wide["span"] in called:
             decl.append(f"    extern int {self.wide['span']}(int);")
         decl.append("    openrac_u64 " + ", ".join(f"r{n} = 0" for n in gprs) + ";")
         if highs:
@@ -2369,11 +2462,11 @@ class Translator:
         extras += [("openrac_u32", f"spr{ch}_{field}") for ch in (8, 9) for field in self.SPR_FIELDS.values()]
         for t, name in extras:
             bare = name.split("[")[0]
-            if re.search(r"\b" + re.escape(bare) + r"\b", text):
+            if bare in words:
                 init = " = 0" if t not in ("openrac_ee_q",) and "[" not in name else ""
                 decl.append(f"    {t} {name}{init};")
         setup = ["    r29 = OPENRAC_ASM_SP();"]
-        if self.gp is not None and re.search(r"\br28\b", text):
+        if self.gp is not None and "r28" in words:
             setup.append(f"    r28 = {S32(hx(self.gp))};")
         setup.append("    OPENRAC_VU0_IN();")
         if self.wide_register_calls:
@@ -2548,11 +2641,18 @@ class Stage:
     params_from_code: list = field(default_factory=list)  # asm.params_from_code's additions
 
 
+def load_wide(a: dict, config_dir: Path) -> None:
+    """asm.wide named as a JSON file beside the configuration (Up Your Arsenal's multiplayer game:
+    "wide": "wide.json"), replaced by its table, for hostgen's load_config and asmdev.py alike."""
+    if isinstance(a.get("wide"), str):
+        a["wide"] = json.loads((config_dir / a["wide"]).read_text())
+
+
 def parse_wide(table: dict | None) -> dict | None:
     """asm.wide's table (Translator.wide), as hostgen's load_config read it from its file:
     {"address": fn, "bound": fn, "tables": [names], "sites": {program: {address: what}}}, where a
     program is "core" (the executable) or a level's number and what is "ea TABLE", "value TABLE
-    rN", "arg TABLE rN", "rowoff rSLOT rROW", "scratch rSLOT", "bound" or "span" (several at one instruction joined by "; "). The table's
+    rN", "arg TABLE rN", "rowoff rSLOT rROW", "rowptr rN", "scratch rSLOT", "bound" or "span" (several at one instruction joined by "; "). The table's
     id is its place in "tables"."""
     if not table:
         return None
@@ -2568,7 +2668,7 @@ def parse_wide(table: dict | None) -> dict | None:
                     site["table"] = ids[words[1]]
                 if site["kind"] in ("value", "arg"):
                     site["register"] = int(words[2].lstrip("r"))
-                elif site["kind"] == "scratch":
+                elif site["kind"] in ("scratch", "rowptr"):
                     site["register"] = int(words[1].lstrip("r"))
                 elif site["kind"] == "rowoff":
                     site["slot"] = int(words[1].lstrip("r"))
@@ -2577,10 +2677,12 @@ def parse_wide(table: dict | None) -> dict | None:
                     raise ValueError(f"asm.wide: {program} {address}: {what!r} is no site")
                 sites.setdefault((home, int(address, 16)), []).append(site)
     return {"address": table["address"], "bound": table["bound"], "span": table.get("span", ""),
-            "rowoff": table.get("rowoff", ""), "scratch": table.get("scratch", ""), "sites": sites}
+            "rowoff": table.get("rowoff", ""), "rowptr": table.get("rowptr", ""), "scratch": table.get("scratch", ""),
+            "sites": sites}
 
 
 def asm_config(cfg: dict) -> dict | None:
+    """hostgen.json's "asm" when it is enabled, else None."""
     a = cfg.get("asm")
     if not a or not a.get("enabled", False):
         return None
@@ -2615,7 +2717,9 @@ def retail_source(a: dict, program: Program, base: Path) -> "retail.Retail | Non
         if r.get("levels") is not None:
             keep = {int(n) for n in r["levels"]}
             found.levels = {n: parts for n, parts in found.levels.items() if n in keep}
-    if r.get("required"):
+    # With the port's interface (asmext.py) a build without the disc is the one the launcher
+    # carries: the part built from the player's disc fills what it calls through slots.
+    if r.get("required") and not (found is None and a.get("interface_path") and Path(a["interface_path"]).is_file()):
         retail_required(r, image if image is not None else exe, found, program)
     return found
 
@@ -2626,7 +2730,9 @@ def retail_required(r: dict, named: Path | None, found: "retail.Retail | None", 
     not build without it, as a stale derived table no longer builds into silent stubs (rac2's
     #418): with no disc, or another game's, nearly every function the game runs would be a stub
     that does nothing, and the program would stop at its first frame. A build with no disc on
-    purpose (CI) sets OPENRAC_HOSTGEN_NO_DISC=1 and gets the stubs."""
+    purpose (CI) sets OPENRAC_HOSTGEN_NO_DISC=1 and gets the stubs. A program with an interface
+    ("asm" "interface", asmext.py) needs no disc: it is built for its part, which the player's
+    computer builds from theirs (tools/asm_part.py)."""
     if os.environ.get("OPENRAC_HOSTGEN_NO_DISC") == "1":
         return
     entry = getattr(program, "entry_address", None)
@@ -2644,6 +2750,8 @@ def retail_required(r: dict, named: Path | None, found: "retail.Retail | None", 
 
 
 def file_names(cfg: dict) -> list[str]:
+    """The C files the translations go to: asm_0.c and on, and asm_shadows.c when the game has
+    shadows."""
     a = asm_config(cfg)
     if not a:
         return []
@@ -2730,11 +2838,12 @@ def apply_signatures(program: Program, a: dict, discovered: bool, host_text: str
         f.sig = Signature.of(ctype.parse(text))
 
 
-def run(program: Program, cfg: dict, source: Path, host_text: str = "") -> tuple[Stage, dict[str, Result]]:
+def run(program: Program, cfg: dict, source: Path, host_text: str = "", jobs: int = 1) -> tuple[Stage, dict[str, Result]]:
     """Reads the assembly (when it is there), and translates every stub it has assembly for.
     The functions translated are given C (Function.unit "<asm>") and the signature their
     translation is written with, before the units are translated, so calls to them are matched
-    to it. Returns the stage's report and the translations by name."""
+    to it. Returns the stage's report and the translations by name. JOBS: the processes the
+    retail program's pairs are read in (retail.RetailCode.read_pairs)."""
     stage = Stage()
     a = asm_config(cfg)
     if a is None:
@@ -2756,6 +2865,7 @@ def run(program: Program, cfg: dict, source: Path, host_text: str = "") -> tuple
     tr.vu_flush = bool(a.get("vu_flush"))
     tr.signature_check = bool(a.get("signature_check"))
     tr.result_flow = bool(a.get("result_flow"))
+    tr.relay_results = bool(a.get("relay_results"))
     tr.live_arguments = bool(a.get("live_arguments"))
     tr.cop0_count = bool(a.get("cop0_count"))
     tr.wide_call_results = bool(a.get("wide_call_results"))
@@ -2802,6 +2912,7 @@ def run(program: Program, cfg: dict, source: Path, host_text: str = "") -> tuple
         from_retail = retail.RetailCode(source_of, retail.starts_of(program), source_of.low)
         from_retail.follow_far = bool(a.get("follow_saved_registers"))
         from_retail.pair_moves = bool(a.get("pair_through_moves"))
+        from_retail.read_pairs(jobs)
         index.code = retail.CombinedCode(index.code, from_retail)
         index.called |= source_of.called()
         stage.retail = source_of.label
@@ -2861,7 +2972,14 @@ def run(program: Program, cfg: dict, source: Path, host_text: str = "") -> tuple
             if not changed:
                 break
         return grown
+    # Each round of prepare_all followed every stub's flow again (_load), and what its code reads
+    # (_live_arguments), though only signatures change in them: a flow reads none, and what the code
+    # reads is kept with the signatures of the callees it depends on. Both are kept from round to
+    # round, as the signature check below keeps them, until the functions take their places: the
+    # rounds were most of a second executable's translation.
+    tr._flows, tr._lives = {}, {}
     prepare_all()
+    tr._flows = tr._lives = None
     for sym in found:
         program.functions[sym].unit = "<asm>"
     program.index_places()
@@ -3031,6 +3149,7 @@ PS2_LEAD = ["#include <string.h>", "#include \"openrac/ps2float.h\"",
 
 def write_files(out: Path, cfg: dict, results: dict[str, Result], game: str,
                 stage: Stage | None = None) -> list[str]:
+    """Write the translations into the asm files under OUT and return their names."""
     names = file_names(cfg)
     if not names:
         return []
@@ -3046,6 +3165,8 @@ def write_files(out: Path, cfg: dict, results: dict[str, Result], game: str,
             chunks[k % spread].append(asmext.trampoline(program.functions[sym], wrapped=sym in program.wrap))
         for chunk in chunks:
             chunk[:0] = lead
+        # The slots by name, and the function the part fills them through.
+        chunks[0].append(asmext.slots_text(stage.external))
     head = file_head(game)
     ps2_lead = PS2_LEAD
     if shadows:

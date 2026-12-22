@@ -83,7 +83,7 @@ static inline unsigned rac1_moby_vtbl_address(int level) {
 
 /* Where UpdateWorldObjectAnimation keeps the model record's word at +8 in the transfer state
  * D_0018CC20 (scene_actors.c). */
-#define RAC1_TRANSFER_PAD08 0x46
+#define RAC1_TRANSFER_PAD08 0x48
 /* The level sky routine (sky.c): not carried to this disc yet (its frame draw's level copies are not checked here). */
 #define RAC1_OMIT_func_001E9E70 1
 /* Native letterbox bars (letterbox.c): their caller state is proved on PAL v2.00's level 6 only. */
@@ -105,6 +105,8 @@ static inline unsigned rac1_moby_vtbl_address(int level) {
 /* Imported moby classes (rac1/host/foreign_class.c): register_moby_class and
  * resident_class_id_by_slot in this release (release_names.json, the release's check). */
 #define RAC1_FOREIGN_CLASSES 1
+#define RAC1_ADDR_0x0015F780u 0x0015F680u
+#define RAC1_ADDR_0x001997D0u 0x00199650u
 #define RAC1_ADDR_0x00203E78u 0x00203110u
 #define RAC1_ADDR_0x001B3C80u 0x001B3880u
 
@@ -263,6 +265,10 @@ static inline unsigned rac1_moby_vtbl_address(int level) {
 #define RAC1_ADDR_0x001D9A70u 0x001D9660u
 #define RAC1_ADDR_0x001DE0C0u 0x001DDCC0u
 #define RAC1_ADDR_0x001DF3D0u 0x001DEFD0u
+/* The large font's texture for an added planet's flight caption (flight_pictures.c):
+ * level_texture_payload_address and effect_texture_definitions. */
+#define RAC1_ADDR_0x0015F560u 0x0015F460u
+#define RAC1_ADDR_0x0018D540u 0x0018D3C0u
 #define RAC1_ADDR_0x001DF770u 0x001DF370u
 #define RAC1_ADDR_0x001DFB10u 0x001DF710u
 #define RAC1_ADDR_0x001E8F00u 0x001E8A80u

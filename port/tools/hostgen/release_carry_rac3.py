@@ -12,7 +12,7 @@ does for Going Commando's releases, from what rac3-decomp proves:
   NTSC-U name; `match` (the same code), `differs` (NTSC-U's own code in that place), `none`;
 - release/release_names.json (release_rac3.py): every global's NTSC-U address;
 - release/release.json (by hand): the release's facts and the pairs and addresses checked by hand,
-  each with its evidence.
+  each with its evidence, and its own result_allow rows ("caller callee": why).
 
 It writes, in port/game/rac3-ntsc:
 
@@ -23,6 +23,9 @@ It writes, in port/game/rac3-ntsc:
   (tools/hostgen/release_host.py writes the shared C with them, cmake/Games.cmake);
 - host/rac3_addresses.h: each RAC3_ADDR(0x...u) the shared host C and profile write, at NTSC-U's
   address (the global of that address renamed, else release.json's `addresses`);
+- tables/call_copies.tsv and data_copies.tsv: the calls and globals a folded level function takes
+  from its running copy, from NTSC-U's own level programs (call_copies_rac3.py --version us;
+  skipped without them);
 - release/release_carry.json: what rests on less than the same code: the host functions and wraps
   whose NTSC-U twin is other code (`differs`), the rows left out, the addresses not found, and the
   literal addresses the shared host C writes outside RAC3_ADDR() whose global NTSC-U has elsewhere.
@@ -51,8 +54,8 @@ HOST_DEF = re.compile(r"^((?:unsigned |signed )?(?:void|int|float|gaddr|unsigned
                       r"uint32_t|int32_t)) (func_L\d\d_[0-9A-F]{8})\(([^)]*)\)\s*\{", re.M)
 MP_TOKEN = re.compile(r"\bmp_func_(?:L\d\d_)?[0-9A-F]{8}(?:__\w+)?\b")
 MADDR = re.compile(r"\bRAC3_MADDR\(\s*0x([0-9A-Fa-f]{1,8})u?\s*\)")
-ALIAS = re.compile(r"(func_[0-9A-F]{8})(_[0-9A-F]{8})")
-ALIAS_TOKEN = re.compile(r"\bfunc_[0-9A-F]{8}_[0-9A-F]{8}(?![0-9A-Za-z_])")
+ALIAS = re.compile(r"(func_(?:L\d\d_)?[0-9A-F]{8})(_[0-9A-F]{8})")
+ALIAS_TOKEN = re.compile(r"\bfunc_(?:L\d\d_)?[0-9A-F]{8}_[0-9A-F]{8}(?![0-9A-Za-z_])")
 RESIDENT_END = 0x001D5680  # below: the engine core, at the same addresses on both discs
 CORE_TEXT_END = 0x0013D420  # the engine core's code ends here (core.text 0x116F80-0x13D420)
 LITERAL = re.compile(r"\b0x(00[1-3][0-9A-Fa-f]{5})u?\b")  # an address of the executable's memory
@@ -60,6 +63,7 @@ SHARED_SUFFIXES = ("game",)  # a wrap's own body: the same program as the plain 
 
 
 def strip_comments(text: str) -> str:
+    """C text with its comments taken out, its line count kept."""
     text = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
     return re.sub(r"//[^\n]*", "", text)
 
@@ -293,9 +297,14 @@ def absent(name: str, names: Names) -> bool:
         # (I5BOOTN.ELF: PAL's func_00193590 and func_1488A8, which level 39's shared C calls), loaded over the boot
         # program's data. NTSC-U's port does not translate that executable.
         return True
+    alias = ALIAS.fullmatch(name)
+    if alias and alias.group(1).startswith("func_L"):
+        # A level function's per-caller spelling (func_L39_006ABFA8_006AE3D8): NTSC-U's function
+        # with PAL's caller place kept, as hostgen names it from the PAL C NTSC-U's levels build
+        # from. NTSC-U has it when its catalogue has the function.
+        return alias.group(1) not in names.us_level_names
     if re.fullmatch(r"func_L\d\d_[0-9A-F]{8}_\w+", name) and not name.endswith(("__game", "__frontbin")):
-        # A level copy's own spelling of PAL's (func_L39_006AE8F8_006AE3D8, after the place it is
-        # called from): no function of NTSC-U's catalogue.
+        # Any other level spelling with a tail: no function of NTSC-U's catalogue.
         return name not in names.us_level_names
     m = NAME.fullmatch(name)
     return bool(m) and m.group(1) == "func" and (
@@ -322,6 +331,7 @@ def leave_out_absent(value, names: Names, report: dict, where: str = ""):
 
 
 def one_name(text: str) -> bool:
+    """Whether TEXT is one name or alias and nothing else."""
     return bool(NAME.fullmatch(text) or ALIAS.fullmatch(text))
 
 
@@ -337,6 +347,8 @@ def rename_json(value, names: Names):
 
 
 def merge(base: dict, over: dict) -> dict:
+    """BASE with OVER applied: None removes a key, dicts merge unless "replace", notes are left
+    out."""
     out = dict(base)
     for k, v in over.items():
         if k.startswith("about") or k.endswith("_why"):
@@ -355,16 +367,36 @@ def merge(base: dict, over: dict) -> dict:
     return out
 
 
+def write_copy_tables(source: Path) -> None:
+    """call_copies_rac3.py's tables for NTSC-U (call_copies, data_copies), from NTSC-U's own level
+    programs (baserom/us/levels, rac3-decomp's `tools/levels.py --version us dump`), as
+    release_carry.py's run_copycalls writes each Going Commando release's from its own disc. Never
+    carried from PAL's: a place's jals and globals are read from the code that runs there."""
+    import call_copies_rac3
+    if not any((source / "baserom/us/levels").glob("*.elf")):
+        print("rac3-ntsc: no NTSC-U level programs in baserom/us/levels: "
+              "tables/call_copies.tsv and data_copies.tsv left as they are", file=sys.stderr)
+        return
+    split = RELEASE / "tables/split_places.tsv"
+    call_copies_rac3.write(source, RELEASE / "tables/call_copies.tsv", split, "us")
+    call_copies_rac3.write_data(source, RELEASE / "tables/data_copies.tsv", RELEASE / "hostgen.json", split, "us")
+
+
 def host_files() -> list[Path]:
+    """The primary's host C files and profile.cpp."""
     return sorted([*(PRIMARY / "host").glob("*.c"), *(PRIMARY / "host").glob("*.h"), PRIMARY / "profile.cpp"])
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Carry rac3-pal's tables to rac3-ntsc (or with --check, compare them) and return the exit
+    code."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--source", type=Path, default=PORT.parent / "games/rac3/decomp",
                     help="rac3-decomp (default: games/rac3/decomp)")
     ap.add_argument("--check", action="store_true",
                     help="write nothing: fail when a table differs from what it would be written as")
+    ap.add_argument("--no-copycalls", action="store_true",
+                    help="leave the copy tables (call_copies_rac3.py's) as they are")
     args = ap.parse_args(argv)
     source = args.source.resolve()
     stale: list[str] = []
@@ -408,6 +440,9 @@ def main(argv: list[str] | None = None) -> int:
     own_rows = {k: out[k] for k in ("asm", "from_assembly") if k in out}
     own_rows = leave_out_absent(own_rows, names, report["hostgen_left_out"])
     out.update(own_rows)
+    # An interface (asmext.py) is the PAL disc's program, written with that disc: NTSC-U has none,
+    # and a build without its disc that names one stops.
+    out.get("asm", {}).pop("interface", None)
     # NTSC-U's own functions of the executable and frontbin, which no PAL function is the twin of
     # (the Options page's PROGRESSIVE SCAN and LANGUAGE actions, 0x003B6430 and 0x003B64D8, which
     # its items table points at): roots, translated from the disc's instructions. An inventory row
@@ -431,18 +466,37 @@ def main(argv: list[str] | None = None) -> int:
     host_rows = {names.function(c[0])[0] for c in (line.split("\t") for line in
                  (PRIMARY / "libraries.tsv").read_text(encoding="utf-8").splitlines())
                  if not c[0].startswith("#") and len(c) > 3 and c[3] == "host"}
+    # (Nor one release.json's hostgen "asm" "signatures" removes with null: NTSC-U's C defines it
+    # now, and hostgen takes the prototype from that C.)
+    removed = {k for k, v in hand.get("hostgen", {}).get("asm", {}).get("signatures", {}).items() if v is None}
     for path in host_files():
         if path.suffix != ".c":
             continue
         for m in HOST_DEF.finditer(strip_comments(path.read_text(encoding="utf-8"))):
             ret, name, params = m.group(1), m.group(2), m.group(3)
             new, _status = names.function(name)
-            if absent(new, names) or new in signatures or new in host_rows:
+            if absent(new, names) or new in signatures or new in host_rows or new in removed:
                 continue
             types = [] if params.strip() in ("", "void") else [
                 re.sub(r"\s*\b\w+$", "", p.strip()) or p.strip() for p in params.split(",")]
             signatures[new] = f"{ret} ({', '.join(t.replace('gaddr', 'unsigned int') for t in types) or 'void'})"
     put("hostgen.json", json.dumps(out, indent=2) + "\n")
+    # tables/level_values.tsv (hostgen.json "data_copies"): PAL's hand rows under NTSC-U's names. The
+    # address is the decomp C's own name for the value, the same in both releases' C.
+    values = PRIMARY / "tables/level_values.tsv"
+    if values.is_file():
+        rows = []
+        for line in values.read_text(encoding="utf-8").splitlines():
+            if not line or line.startswith("#"):
+                rows.append(line)
+                continue
+            name, address = line.split("\t")[:2]
+            new, _status = names.function(name)
+            if absent(new, names):
+                report["hostgen_left_out"].setdefault("level_values", []).append(name)
+                continue
+            rows.append(f"{new}\t{address}")
+        put("tables/level_values.tsv", "\n".join(rows) + "\n")
 
     # checks/result_allow.tsv: PAL's rows (caller, callee, why) in NTSC-U's names.
     if primary.get("result_allow"):
@@ -458,7 +512,28 @@ def main(argv: list[str] | None = None) -> int:
             if any(absent(c, names) for c in new):
                 continue
             allow.append("\t".join([*new, *cols[2:]]))
+        # release.json's own rows (caller, callee: why), for NTSC-U's calls PAL has no row for.
+        for pair, why in hand.get("result_allow", {}).items():
+            if not pair.startswith("about"):
+                allow.append("\t".join([*pair.split(" ", 1), why]))
         put(primary["result_allow"], "\n".join(allow) + "\n")
+
+    # checks/stub_allow.tsv: PAL's rows (function, why) in NTSC-U's names; the engine core's stubs
+    # are at the same addresses on both discs. Not when release.json turns the guard off.
+    if primary.get("stub_allow") and out.get("stub_allow"):
+        allow = ["# Written by port/tools/hostgen/release_carry_rac3.py from rac3-pal's table, in NTSC-U's names;",
+                 "# do not edit."]
+        for line in (PRIMARY / primary["stub_allow"]).read_text(encoding="utf-8").splitlines():
+            cols = line.split("\t")
+            if line.startswith("#") or len(cols) < 2:
+                if line.startswith("#"):
+                    allow.append(line)
+                continue
+            new = names.function(cols[0])[0] if one_name(cols[0]) else cols[0]
+            if absent(new, names):
+                continue
+            allow.append("\t".join([new, *cols[1:]]))
+        put(primary["stub_allow"], "\n".join(allow) + "\n")
 
     # libraries.tsv: the rows renamed.
     lines = (PRIMARY / "libraries.tsv").read_text(encoding="utf-8").splitlines()
@@ -636,7 +711,8 @@ def main(argv: list[str] | None = None) -> int:
                 for key in ("level_copies", "inner_extents"):
                     if key in mp_cfg:
                         mp_cfg[key]["levels"] = sorted({*mp_cfg[key]["levels"], us_level})
-                for key in ("roots", "inner_entries"):
+                # ps2_float too: the map's copies of the functions computed with the EE's floats.
+                for key in ("roots", "inner_entries", "ps2_float"):
                     own = [mp.own_map(n, us_level) for n in pal_mp.get(key, [])
                            if n.startswith(f"func_L{pal_level}_")]
                     mp_cfg[key] = [*mp_cfg.get(key, []), *[n for n in own if n]]
@@ -649,6 +725,7 @@ def main(argv: list[str] | None = None) -> int:
         # The 24-player widening (mp/wide.json) is PAL's: its sites are PAL's instructions, and NTSC-U's
         # rooms stay at 8 players, so the carry leaves the sites out rather than name a file it lacks.
         mp_cfg.get("asm", {}).pop("wide", None)
+        mp_cfg.get("asm", {}).pop("interface", None)
         mp_out = {"about": "Written by port/tools/hostgen/release_carry_rac3.py from port/game/rac3-pal/mp/hostgen.json "
                            "and release/mp_pairs.json; do not edit by hand."}
         mp_out.update(merge(mp_cfg, hand.get("mp_hostgen", {})))
@@ -768,6 +845,8 @@ def main(argv: list[str] | None = None) -> int:
           f"{len(report['differs'])} on other code")
     for file, found in report["unwrapped"].items():
         print(f"  {file}: not in RAC3_ADDR(), elsewhere on NTSC-U: {', '.join(dict.fromkeys(found))}")
+    if not args.check and not args.no_copycalls:
+        write_copy_tables(source)
     if stale:
         print(f"rac3-ntsc: {', '.join(stale)} not what release_carry_rac3.py writes from rac3-pal's tables "
               f"and the decompilation: run it (port/game/rac3-ntsc/README.md)", file=sys.stderr)

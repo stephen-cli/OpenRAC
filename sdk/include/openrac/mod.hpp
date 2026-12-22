@@ -571,12 +571,25 @@ inline Mod*& instance() {
 // Logs an exception that a hook or a callback let out, under the mod's id; defined after Mod.
 inline void report(const char* where, const char* what);
 
-// Returns the list of what a load took (one release function per hook point), to be let go of
-// before the library's next load: a load that the port called again on a library it opened again
-// before the system had unloaded it, or a test's. Never destroyed, for the reason of instance().
-inline std::deque<void (*)()>& taken() {
-    static auto* list = new std::deque<void (*)()>();
+// One hook point a load took: the built-in mod that took it (nullptr for a mod in a library of its
+// own) and the function that lets go of it.
+struct Taken {
+    const char* owner;
+    void (*release)();
+};
+
+// Returns the list of what a load took, to be let go of before that mod's next load: a load that
+// the port called again on a library it opened again before the system had unloaded it, or a
+// test's. Never destroyed, for the reason of instance().
+inline std::deque<Taken>& taken() {
+    static auto* list = new std::deque<Taken>();
     return *list;
+}
+
+// Returns the built-in mod whose load runs now (nullptr for a mod in a library of its own).
+inline const char*& loading() {
+    static const char* owner = nullptr;
+    return owner;
 }
 
 // Each hook point's replacement and original, one set per library: the statics of the specialisation
@@ -886,7 +899,7 @@ public:
         }
 
         H::original() = reinterpret_cast<typename H::Fp>(original);
-        detail::taken().push_back(&H::release);
+        detail::taken().push_back({detail::loading(), &H::release});
     }
 
     // Returns what a hook point this mod took goes on to (as the callable's `original`), for
@@ -1253,6 +1266,28 @@ public:
     // 0 at the limit or on a port without it.
     gaddr guest_text(const char* text) const {
         return has_presentation() ? m_api->guest_text(m_handle, text) : 0;
+    }
+
+    // Since 1.43: whether the port has text_table().
+    bool has_text_table() const {
+        return m_api->api_minor >= 43
+               && m_api->size >= offsetof(openrac_api, text_table) + sizeof(void*);
+    }
+
+    // Since 1.43: the game's texts as the mod gives them (openrac_text, in the game's own bytes):
+    // replaces the mod's table, an empty one clears it. False for bad input or a port without it.
+    bool text_table(const openrac_text* texts, int count) const {
+        return has_text_table() && m_api->text_table(m_handle, texts, count) == OPENRAC_OK;
+    }
+
+    // The key of a line the game has no id for (OPENRAC_TEXT_LINE): the 32-bit FNV-1a of its
+    // bytes, as the game has them in the disc's first language.
+    static constexpr std::uint32_t text_line_key(std::string_view line) {
+        std::uint32_t hash = 2166136261u;
+        for (const char c : line) {
+            hash = (hash ^ static_cast<unsigned char>(c)) * 16777619u;
+        }
+        return hash;
     }
 
     // Since 1.22: tints the game's UI sprites `rgb` (0 to 128 a channel; UINT32_MAX: off) and
@@ -2416,6 +2451,36 @@ public:
         return has_notice() && m_api->play_notice(m_handle, text.c_str()) == OPENRAC_HOOK_OK;
     }
 
+    // Since 1.43: whether the port offers cards (play_card()).
+    bool has_card() const {
+        return has_world() && m_api->size >= offsetof(openrac_api, play_card) + sizeof(void*);
+    }
+
+    // Since 1.43: shows the card `key` at the top of the screen, as the port's own messages, or
+    // updates it in place: `title`, a quieter `text` under it, an OPENRAC_CARD_* icon, `seconds` on
+    // screen (0: until changed or taken away) and a bar of `progress` (0 to 1; below 0, the time
+    // left). An empty title takes it away. False for a port without cards.
+    bool play_card(
+        const std::string& key,
+        const std::string& title,
+        const std::string& text = {},
+        std::uint32_t icon = OPENRAC_CARD_INFO,
+        float seconds = 0.0f,
+        float progress = -1.0f
+    ) const {
+        if (!has_card()) {
+            return false;
+        }
+        openrac_card card{};
+        card.size = sizeof card;
+        card.title = title.c_str();
+        card.text = text.c_str();
+        card.icon = icon;
+        card.seconds = seconds;
+        card.progress = progress;
+        return m_api->play_card(m_handle, key.c_str(), &card) == OPENRAC_OK;
+    }
+
     // Since 1.9: whether the port offers items of the pause menu's Options page (ui_pause_item()).
     bool has_pause_items() const {
         return has_ui() && m_api->api_minor >= 9
@@ -3356,18 +3421,10 @@ inline void report(const char* where, const char* what) {
     }
 }
 
-// Runs `load_fn(mod)` for openrac_mod_load: makes the library's Mod and turns an exception out of
-// `load_fn` into the mod's refusal. Returns 0 to load, 1 to refuse.
+// Makes the Mod and runs `load_fn(mod)`, turning an exception out of `load_fn` into the mod's
+// refusal. Returns 0 to load, 1 to refuse.
 template <class Load>
-int load(const openrac_api* api, openrac_mod* handle, Load&& load_fn) {
-    // The port may load a library again before the system has unloaded it: let go of what the
-    // earlier load took first.
-    for (auto release : taken()) {
-        release();
-    }
-
-    taken().clear();
-
+int run_load(const openrac_api* api, openrac_mod* handle, Load&& load_fn) {
     Mod* mod = nullptr;
 
     // A throw out of load_fn refuses the load with its message, as the interface has it.
@@ -3384,6 +3441,44 @@ int load(const openrac_api* api, openrac_mod* handle, Load&& load_fn) {
     }
 
     return 1;
+}
+
+// Runs `load_fn(mod)` for openrac_mod_load, a mod in a library of its own. Returns 0 to load, 1 to
+// refuse.
+template <class Load>
+int load(const openrac_api* api, openrac_mod* handle, Load&& load_fn) {
+    // The port may load a library again before the system has unloaded it: let go of what the
+    // earlier load took first.
+    for (const Taken& t : taken()) {
+        t.release();
+    }
+
+    taken().clear();
+    loading() = nullptr;
+
+    return run_load(api, handle, std::forward<Load>(load_fn));
+}
+
+// Runs `load_fn(mod)` for a mod built into the port's program, `id` its manifest's id. Returns 0 to
+// load, 1 to refuse. Built-in mods share one program, so they share taken() and instance(): this
+// lets go only of what this mod's own earlier load took, never another built-in mod's hooks.
+template <class Load>
+int load_built_in(const openrac_api* api, openrac_mod* handle, const char* id, Load&& load_fn) {
+    auto& list = taken();
+    for (auto it = list.begin(); it != list.end();) {
+        if (it->owner != nullptr && std::string_view(it->owner) == id) {
+            it->release();
+            it = list.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    loading() = id;
+    const int result = run_load(api, handle, std::forward<Load>(load_fn));
+    loading() = nullptr;
+
+    return result;
 }
 
 }  // namespace detail

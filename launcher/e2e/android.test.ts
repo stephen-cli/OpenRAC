@@ -7,6 +7,9 @@ import { type Browser, chromium, type Page } from "playwright-core";
 import { createServer, type ViteDevServer } from "vite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+/** How long a check waits for the page to settle: CI agents run several jobs at once. */
+const settled = { timeout: 10_000 };
+
 let server: ViteDevServer;
 let browser: Browser;
 let page: Page;
@@ -143,13 +146,39 @@ describe("Android launcher", () => {
 
   it("turns the Mods switch beside the disc, as Play's own", async () => {
     await open("built&version=rac1/pal&page=library");
-    const mods = page.locator(".with-mods").getByRole("switch");
+    const mods = page.locator(".with-mods[role=switch]");
 
     await mods.waitFor();
     const before = await mods.isChecked();
 
     await mods.click();
-    await expect(mods.isChecked()).resolves.toBe(!before);
+    // The button follows the saved setting, a moment after the press.
+    await expect.poll(() => mods.isChecked()).toBe(!before);
+  });
+
+  it("turns the Textures switch beside the Mods switch", async () => {
+    await open("built&version=rac1/pal&page=library");
+    const textures = page.locator(".with-textures[role=switch]");
+
+    await textures.waitFor();
+    const before = await textures.isChecked();
+
+    await textures.click();
+    await expect.poll(() => textures.isChecked()).toBe(!before);
+  });
+
+  it("lists a PCSX2 pack as a row with its own switch and remove button", async () => {
+    await open("page=mods&version=rac1/pal&pcsx2pack");
+    const row = page.locator(".pack", { hasText: "PCSX2 pack" });
+
+    await row.waitFor();
+    const toggle = row.getByRole("switch");
+
+    await toggle.click();
+    await expect.poll(() => toggle.isChecked()).toBe(false);
+    page.once("dialog", (d) => void d.accept());
+    await row.getByRole("button", { name: "Remove HD Ratchet" }).click();
+    await row.waitFor({ state: "detached" });
   });
 
   it("opens the game's logs from the menu beside the disc", async () => {
@@ -178,7 +207,7 @@ describe("Android launcher", () => {
     expect(await strip.evaluate((e) => getComputedStyle(e).zIndex)).toBe("1");
   });
 
-  it("shows no empty menu beside Set up", async () => {
+  it("shows no empty menu beside Setup", async () => {
     await open("fresh&version=rac1/pal&page=library");
     await page.locator(".acts .go").waitFor();
     expect(await page.locator(".acts").getByRole("button", { name: "More actions" }).count()).toBe(
@@ -245,17 +274,16 @@ describe("Android launcher", () => {
   it("puts a theme on, with the launcher's gold and the game's light", async () => {
     // Game colours off: the launcher keeps its gold, the game only its light.
     await open("theme=oled&gold&version=rac3/ntsc");
-    // The light eases from one game's to the next (app.css).
-    await page.waitForTimeout(700);
-    const [ink, amber, glow] = await page.evaluate(() => {
-      const s = getComputedStyle(document.documentElement);
+    const colour = (name: string) =>
+      page.evaluate(
+        (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(),
+        name,
+      );
 
-      return ["--ink", "--amber", "--glow"].map((name) => s.getPropertyValue(name).trim());
-    });
-
-    expect(ink).toBe("#000000");
-    expect(amber).toBe("rgb(245, 192, 64)");
-    expect(glow).toBe("rgb(255, 210, 63)");
+    // The light and the gold ease to their new colours (app.css): waits for both to end.
+    await expect.poll(() => colour("--glow"), settled).toBe("rgb(255, 210, 63)");
+    expect(await colour("--ink")).toBe("#000000");
+    await expect.poll(() => colour("--amber"), settled).toBe("rgb(245, 192, 64)");
   });
 });
 
@@ -299,10 +327,10 @@ describe("A controller", () => {
     await page.locator(".slot.on").focus();
     await page.evaluate(() => (document.documentElement.dataset.input = "pad"));
     await press("down");
-    expect(await shownName()).toContain("Going Commando");
-    expect(await focused()).toMatch(/^Ratchet & Clank: Going Commando:/);
+    await expect.poll(shownName, settled).toContain("Going Commando");
+    await expect.poll(focused, settled).toMatch(/^Ratchet & Clank: Going Commando:/);
     await press("up");
-    expect(await shownName()).not.toContain("Going Commando");
+    await expect.poll(shownName, settled).not.toContain("Going Commando");
     // Y opens its page.
     await press("more");
     await page.locator(".hero .back").waitFor();
@@ -313,14 +341,14 @@ describe("A controller", () => {
       .locator(".slot")
       .nth(1)
       .click({ position: { x: 150, y: 40 } });
-    expect(await shownName()).toContain("Going Commando");
+    await expect.poll(shownName, settled).toContain("Going Commando");
   });
 
   it("turns the wheel on the very first press, with nothing focused yet", async () => {
     await open("built&version=rac1/pal&page=library");
     await page.locator(".slot.on").waitFor();
     await press("down");
-    expect(await shownName()).toContain("Going Commando");
+    await expect.poll(shownName, settled).toContain("Going Commando");
   });
 
   it("stays on the last disc when down is pressed past it", async () => {
@@ -370,17 +398,21 @@ describe("A controller", () => {
 
   it("turns the Mods switch by X and opens the game's page by Y", async () => {
     await open("built&version=rac1/pal&page=library");
-    const sw = page.locator(".extra [role=switch]");
+    const sw = page.locator(".extra .with-mods[role=switch]");
 
     await sw.waitFor();
     expect(await sw.isChecked()).toBe(false);
     await press("extra");
     await page.waitForFunction(
-      () => document.querySelector<HTMLInputElement>(".extra [role=switch]")?.checked,
+      () =>
+        document.querySelector(".extra .with-mods[role=switch]")?.getAttribute("aria-checked") ===
+        "true",
     );
     await press("extra");
     await page.waitForFunction(
-      () => !document.querySelector<HTMLInputElement>(".extra [role=switch]")?.checked,
+      () =>
+        document.querySelector(".extra .with-mods[role=switch]")?.getAttribute("aria-checked") ===
+        "false",
     );
     expect(await page.locator(".slot").count()).toBeGreaterThan(0);
     await press("more");
@@ -409,7 +441,7 @@ describe("A controller", () => {
     });
     await press("extra");
     await page.waitForTimeout(200);
-    expect(await page.locator(".extra [role=switch]").isChecked()).toBe(false);
+    expect(await page.locator(".extra .with-mods[role=switch]").isChecked()).toBe(false);
   });
 
   it("keeps the controller in the words beside the disc, and goes left to the disc, never the rail", async () => {
@@ -439,7 +471,7 @@ describe("A controller", () => {
   it("offers to set up a game not playable yet beside its disc", async () => {
     await open("built&version=rac3/ntsc&page=library");
     // Waits for the words of that game: the shelf may first show the game picked before.
-    await page.locator(".info .go", { hasText: "Set up from your disc" }).waitFor();
+    await page.locator(".info .go", { hasText: "Setup from your disc" }).waitFor();
   });
 
   it("keeps Y and X in the open menu beside the disc", async () => {
@@ -468,20 +500,23 @@ describe("A controller", () => {
       await page.waitForTimeout(60);
     }
 
-    await page.waitForTimeout(1200);
-    const writes = await page.evaluate(
-      () =>
-        (
-          window as unknown as {
-            __openracConfigWrites?: { count: number; last: { lastVersion: string } };
-          }
-        ).__openracConfigWrites,
-    );
-    const shown = await shownName();
+    const writes = () =>
+      page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __openracConfigWrites?: { count: number; last: { lastVersion: string } };
+            }
+          ).__openracConfigWrites,
+      );
 
-    expect(writes?.count).toBe(1);
-    expect(writes?.last.lastVersion.split("/")[0]).toBe("rac3");
-    expect(shown).toContain("Up Your Arsenal");
+    await expect
+      .poll(async () => (await writes())?.last.lastVersion.split("/")[0], settled)
+      .toBe("rac3");
+    // Time for a second write, which must not come.
+    await page.waitForTimeout(1200);
+    expect((await writes())?.count).toBe(1);
+    expect(await shownName()).toContain("Up Your Arsenal");
   });
 
   it("never takes the controller into the rail", async () => {

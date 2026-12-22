@@ -78,7 +78,14 @@ pub fn bundled_root(resources: &Path) -> Option<PathBuf> {
 /// compilers and a build. With developer tools on, the folder and Python chosen in Settings stand;
 /// one that is gone gives way to the carried copy.
 pub fn settle(config: &mut crate::config::Config, bundled: Option<&Path>) {
-    let Some(dir) = bundled else { return };
+    if let Some(dir) = bundled {
+        settle_on_copy(config, dir);
+    }
+    replace_missing_python(config);
+}
+
+/// [`settle`] for a launcher that carries a copy (`dir`).
+fn settle_on_copy(config: &mut crate::config::Config, dir: &Path) {
     if !config.developer
         || !config.root.as_deref().is_some_and(is_openrac_root)
         || on_the_copy(config.root.as_deref(), dir)
@@ -90,6 +97,20 @@ pub fn settle(config: &mut crate::config::Config, bundled: Option<&Path>) {
     let on_copy = on_the_copy(config.root.as_deref(), dir);
     if on_copy && (!config.developer || !config.python.as_deref().is_some_and(Path::is_file)) {
         config.python = bundled_python(dir);
+    }
+}
+
+/// A saved Python that is gone gives way to one that works on this machine: Homebrew's upgrade to
+/// Python 3.14 took away `/opt/homebrew/bin/python3` and left only `python3.14`, and every set-up
+/// then stopped at "cannot start /opt/homebrew/bin/python3". With none found the saved one stays,
+/// so the error still names it.
+fn replace_missing_python(config: &mut crate::config::Config) {
+    if !config.python.as_deref().is_some_and(|python| !python.is_file()) {
+        return;
+    }
+    let working = tool_candidates(Tool::Python).into_iter().find(|c| check_tool(Tool::Python, &c.path).ok);
+    if let Some(found) = working {
+        config.python = Some(found.path);
     }
 }
 
@@ -181,6 +202,25 @@ pub fn check_root(path: &Path) -> Check {
     }
 }
 
+/// Whether `path` can be one of the player's folders (the games, install or save folder): a full
+/// path to a folder. `may_be_missing`: one not there yet is fine, it is made when needed.
+pub fn check_folder(path: &Path, may_be_missing: bool) -> Check {
+    let refused = |message: &str| Check { ok: false, version: None, message: message.into() };
+    if !path.is_absolute() {
+        return refused("not a full path");
+    }
+    if path.is_dir() {
+        return Check { ok: true, version: None, message: "a folder".into() };
+    }
+    if path.exists() {
+        return refused("a file, not a folder");
+    }
+    if !may_be_missing {
+        return refused("no such folder");
+    }
+    Check { ok: true, version: None, message: "made when needed".into() }
+}
+
 /// The names each tool goes by on PATH, most specific first.
 fn names(tool: Tool) -> &'static [&'static str] {
     match tool {
@@ -198,13 +238,33 @@ fn usual_places(tool: Tool) -> Vec<PathBuf> {
         // A desktop app started from the Finder or a menu gets a short PATH:
         // on macOS it ends at the system's Python, which is too old for the
         // tools. Homebrew's and a local install's are looked at as well.
+        // Homebrew's newest Python can come without a `python3` link (3.14 has only `python3.14`),
+        // so the versioned names in those folders are looked at too, newest first.
         Tool::Python if !cfg!(windows) => {
-            places.push("/opt/homebrew/bin/python3".into());
-            places.push("/usr/local/bin/python3".into());
+            for dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
+                let dir = Path::new(dir);
+                places.push(dir.join("python3"));
+                places.extend(versioned_pythons(dir));
+            }
         }
         _ => {}
     }
     places
+}
+
+/// The `python3.N` programs in `dir`, newest first (`python3.14` before `python3.9`; not
+/// `python3.14-config`).
+fn versioned_pythons(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut found: Vec<(u32, PathBuf)> = entries
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let minor = path.file_name()?.to_str()?.strip_prefix("python3.")?.parse().ok()?;
+            Some((minor, path))
+        })
+        .collect();
+    found.sort_by_key(|a| std::cmp::Reverse(a.0));
+    found.into_iter().map(|(_, path)| path).collect()
 }
 
 /// How long a version probe may take: Windows Defender reads a program through the first time
@@ -456,6 +516,19 @@ pub fn run(mut cmd: Command, timeout: Duration) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn checks_a_players_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "x").unwrap();
+        let missing = dir.path().join("missing");
+        assert!(super::check_folder(dir.path(), false).ok);
+        assert!(!super::check_folder(&file, true).ok);
+        assert!(!super::check_folder(&missing, false).ok);
+        assert!(super::check_folder(&missing, true).ok);
+        assert!(!super::check_folder(std::path::Path::new("games"), true).ok);
+    }
+
     use super::*;
     use crate::testing::checkout;
 
@@ -531,15 +604,18 @@ mod tests {
         settle(&mut player, Some(&copy));
         assert_eq!((player.root.as_deref(), player.python.as_deref()), (Some(copy.as_path()), Some(python.as_path())));
 
+        // A Python of the contributor's own that is there (a missing one would be replaced).
+        let own = tmp.join("own-python");
+        std::fs::write(&own, "").unwrap();
         let mut contributor = crate::config::Config {
             root: Some(checkout.clone()),
-            python: Some("/usr/bin/python3".into()),
+            python: Some(own.clone()),
             developer: true,
             ..crate::config::Config::default()
         };
         settle(&mut contributor, Some(&copy));
         assert_eq!(contributor.root.as_deref(), Some(checkout.as_path()));
-        assert_eq!(contributor.python.as_deref(), Some(Path::new("/usr/bin/python3")));
+        assert_eq!(contributor.python.as_deref(), Some(own.as_path()));
 
         let mut gone = crate::config::Config { root: Some(tmp.join("nothing")), developer: true, ..Default::default() };
         settle(&mut gone, Some(&copy));
@@ -550,6 +626,41 @@ mod tests {
         settle(&mut no_copy, None);
         assert_eq!(no_copy.root.as_deref(), Some(checkout.as_path()), "without a copy nothing changes");
         std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    /// Homebrew's 3.14 has `python3.14` and no `python3`: the versioned names are found, newest
+    /// first, and not the `-config` scripts beside them.
+    #[test]
+    fn finds_versioned_pythons_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["python3", "python3.9", "python3.14", "python3.12", "python3.14-config", "python"] {
+            std::fs::write(dir.path().join(name), "").unwrap();
+        }
+        let found = versioned_pythons(dir.path());
+        let names: Vec<_> = found.iter().map(|p| p.file_name().unwrap().to_str().unwrap()).collect();
+        assert_eq!(names, ["python3.14", "python3.12", "python3.9"]);
+        assert!(versioned_pythons(&dir.path().join("missing")).is_empty());
+    }
+
+    /// A saved Python that is gone gives way to a working one of this machine's, with or without a
+    /// carried copy; with none to be found it stays, and the error names it.
+    #[test]
+    fn a_saved_python_that_is_gone_gives_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("python3");
+        let mut config = crate::config::Config {
+            root: Some(checkout()),
+            python: Some(gone.clone()),
+            developer: true,
+            ..crate::config::Config::default()
+        };
+        settle(&mut config, None);
+        let working = tool_candidates(Tool::Python).into_iter().find(|c| check_tool(Tool::Python, &c.path).ok);
+        match working {
+            Some(found) => assert_eq!(config.python, Some(found.path)),
+            None => assert_eq!(config.python, Some(gone)),
+        }
+        assert_eq!(config.root, Some(checkout()), "the folder is left alone");
     }
 
     #[test]

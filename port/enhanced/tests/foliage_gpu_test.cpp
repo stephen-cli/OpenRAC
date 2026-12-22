@@ -2,6 +2,7 @@
 // Copyright (c) 2026 the OpenRAC contributors
 //
 // Production thin-leaf functions checked against Lambert, Beer-Lambert and GGX arithmetic.
+
 #include <array>
 #include <bit>
 #include <cmath>
@@ -44,6 +45,11 @@ vec3 material_dielectric=vec3(0.),material_dielectric_tint=vec3(1.);
 float sun_shadow_visibility(vec3 p,vec3 n,vec3 g){return test_shadow;}
 float hero_shadow_visibility(vec3 p,vec3 n){return 1.;}
 vec3 probe_unit(vec3 v){return v*inversesqrt(max(dot(v,v),1e-12));}
+void probe_directional_light(int light, vec4 selector, out vec4 colour, out vec3 travel) {
+    colour = light_sets[light * 2];
+    travel = light_sets[light * 2 + 1].xyz;
+    if (light == 0 && probe_sunlight_direction.w != 0.) travel = probe_sunlight_direction.xyz;
+}
 #define LOCAL_LIGHT_LOOP(i) for(int i=0;i<8;++i)
 #define LOCAL_POSITION(i) probe_point_position[i]
 #define LOCAL_COLOUR(i) probe_point_colour[i]
@@ -84,10 +90,10 @@ void main() {
         if(test==19) light_sets[0]=vec4(vec3(0),0);
         if(test==20 || test==21) light_sets[0]=vec4(vec3(1e6),0);
         if(test==22) {light_sets[0]=vec4(vec3(0),0);light_sets[2]=vec4(1,1,1,0);light_sets[3]=vec4(n,0);test_shadow=0.;}
-        value=foliage_direct(vec3(0),n,vec4(0),test==12?0.:1.,prepare_foliage(n,eye,albedo,material)).r;
+        value=foliage_direct(vec3(0),n,vec4(0),test==12?0.:1.,prepare_foliage(n,eye,albedo,material),false).r;
     } else if(test==15 || test==16) {
         light_sets[0]=vec4(vec3(1),0);light_sets[1]=vec4(n,0);
-        value=foliage_surface(vec3(0),n,eye,albedo,vec3(test==15?0.:1.),vec4(0),1.,material,vec2(.5)).r;
+        value=foliage_surface(vec3(0),n,eye,albedo,vec3(test==15?0.:1.),vec4(0),1.,material,vec2(.5),false).r;
     } else if(test==17 || test==18) {
         vec3 l=normalize(vec3(-1,0,.00001));
         eye=test==17?normalize(vec3(1,0,.00001)):-l;
@@ -106,14 +112,14 @@ void main() {
         if(test==31 || test==39) material_dielectric_tint=vec3(.5,1.,1.);
         FoliageSurfaceData surface=prepare_foliage(n,eye,albedo,material);
         vec3 response=foliage_response(surface,test==29?-n:n);
-        if(test==32 || test>=37) response=foliage_surface(vec3(0),n,eye,albedo,vec3(1),vec4(0),1.,material,vec2(.5));
+        if(test==32 || test>=37) response=foliage_surface(vec3(0),n,eye,albedo,vec3(1),vec4(0),1.,material,vec2(.5),false);
         value=test==35?response.g:(test==36?response.b:response.r);
     } else if(test==40 || test==41) {
         // The front lookup is fully occluded, while the alternate backface lookup sees sunlight.
         effect_pass=test==40?0:1;
         light_sets[0]=vec4(vec3(1),0);
         light_sets[1]=vec4(n,0);
-        value=foliage_direct(vec3(0),n,vec4(0),0.,prepare_foliage(n,eye,albedo,material)).r;
+        value=foliage_direct(vec3(0),n,vec4(0),0.,prepare_foliage(n,eye,albedo,material),false).r;
     }
     uint bits=floatBitsToUint(value*material_colour.r);
     result=vec4(bits&255u,(bits>>8)&255u,(bits>>16)&255u,bits>>24)/255.;
@@ -122,24 +128,29 @@ void main() {
 // Reads little-endian float bits without depending on alignment or byte order.
 float scalar(const std::vector<std::uint8_t>& pixels, unsigned x) {
     std::uint32_t word = 0;
+
     // Four bytes encode one independent IEEE FP32 result.
     for (unsigned byte = 0; byte < sizeof(float); ++byte) {
         word |= static_cast<std::uint32_t>(pixels[static_cast<std::size_t>(x) * 4 + byte])
                 << (byte * 8);
     }
+
     return std::bit_cast<float>(word);
 }
 
 // Uses independently derived energy, absorption and half-distance falloff values.
 void test_lighting(const std::vector<std::uint8_t>& pixels) {
     constexpr float kTolerance = .00001f;
+
     const auto near = [&](unsigned pixel, float expected) {
         CHECK(std::abs(scalar(pixels, pixel) - expected) < kTolerance);
     };
+
     // Every diagnostic must remain finite and nonnegative, including opposing and grazing directions.
     for (unsigned x = 0; x < 42; ++x) {
         CHECK(std::isfinite(scalar(pixels, x)) && scalar(pixels, x) >= 0);
     }
+
     near(0, .5f * .99f + .0025f);
     near(1, .0025f);
     near(2, .99f);
@@ -207,11 +218,13 @@ struct Fixture {
 // Supplies every matrix column required by the native material-program vertex interface.
 void bind_inputs(Fixture& fixture) {
     constexpr std::array<float, 48> kMatrices{};
+
     glGenVertexArrays(1, &fixture.vao);
     glBindVertexArray(fixture.vao);
     glGenBuffers(1, &fixture.buffer);
     glBindBuffer(GL_ARRAY_BUFFER, fixture.buffer);
     glBufferData(GL_ARRAY_BUFFER, sizeof(kMatrices), kMatrices.data(), GL_STATIC_DRAW);
+
     // Four vec4 columns occupy consecutive vertex locations.
     for (unsigned column = 0; column < 4; ++column) {
         glEnableVertexAttribArray(column);
@@ -237,10 +250,13 @@ void main() {
         error
     );
     CHECK(built);
+
+    // Report a failed build.
     if (!built) {
         std::printf("%s\n", error.c_str());
         return false;
     }
+
     return true;
 }
 
@@ -248,21 +264,30 @@ void main() {
 int test_gpu() {
     test::GlContext context;
     std::string error;
+
+    // Skip without a context.
     if (!context.open(error)) {
         std::printf("SKIP: %s\n", error.c_str());
         return test::kSkip;
     }
+
     Fixture fixture;
+
     // Shader failure must not continue into readback or mask its diagnostics.
     if (!build_shader(fixture, error)) {
         return test::result();
     }
+
     const bool created = fixture.frame.create(64, 1, error);
+
     CHECK(created);
+
+    // Report a failed setup.
     if (!created) {
         std::printf("%s\n", error.c_str());
         return test::result();
     }
+
     bind_inputs(fixture);
     glBindFramebuffer(GL_FRAMEBUFFER, fixture.frame.id());
     glViewport(0, 0, 64, 1);
@@ -275,13 +300,16 @@ int test_gpu() {
     glUniform4f(fixture.shader.uniform("cloud_shadow_shape"), 0, 0, 1, 1);
     glUniform1i(fixture.shader.uniform("cloud_noise_texture"), 0);
     unsigned cloud_noise = 0;
+
     glGenTextures(1, &cloud_noise);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, cloud_noise);
     constexpr std::array<std::uint8_t, 4> noise{};
+
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, noise.data());
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     const auto words = enhanced::pack_foliage_material({1, 1, 1, 1});
+
     glUniform1i(
         fixture.shader.uniform("foliage_parameters0"), std::bit_cast<std::int32_t>(words[0])
     );
@@ -290,20 +318,25 @@ int test_gpu() {
     );
     openrac::test::graph_draw(glDrawArrays, GL_TRIANGLES, 0, 3);
     const auto pixels = fixture.frame.read_rgba();
+
     glDeleteTextures(1, &cloud_noise);
     CHECK(pixels.size() == 256u);
+
     // A failed readback is reported without accessing an incomplete image.
     if (pixels.size() == 256u) {
         test_lighting(pixels);
     }
+
     CHECK(glGetError() == GL_NO_ERROR);
     CHECK(vkgl::submission_counters().validation_errors == 0);
+
     return test::result();
 }
 }  // namespace
 
 // Synthetic optical tests never need a level, a disc or audio.
 int main() {
+    // Report any exception.
     try {
         return test_gpu();
     } catch (const std::exception& error) {

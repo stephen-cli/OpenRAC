@@ -3,7 +3,7 @@
 `check_conventions.py` checks the port's C and C++ against the rules of
 [CODING_CONVENTIONS.md](../../../docs/CODING_CONVENTIONS.md) that a program can
 count. CI runs it on every push and pull request (the "Port conventions" step
-of [checks.yml](../../../.github/workflows/checks.yml)); run it yourself before
+of [ci.sh lint-repo](../../../.crow/scripts/ci.sh)); run it yourself before
 you commit.
 
 ```sh
@@ -11,7 +11,7 @@ you commit.
 python3 port/tools/conventions/check_conventions.py                          # every file
 python3 port/tools/conventions/check_conventions.py --since origin/master    # + new files
 python3 port/tools/conventions/check_conventions.py --since origin/master --touched
-python3 -m unittest discover -s port/tools/conventions                       # its tests
+python3 -m unittest discover -s port/tools/conventions                       # its tests, and port/.clang-tidy's (test_clang_tidy.py, skipped without clang-tidy)
 ```
 
 It prints `path:line: rule: message` for each finding and exits 1 when a rule
@@ -23,9 +23,12 @@ that gates fails. An advisory is printed with `(advisory)` and does not fail.
 |---|---|---|
 | every C and C++ file in scope | line 1 is an SPDX licence line; no tab; no em or en dash; no issue or pull request number (`issue #12`, `(#386)`); no `std::jthread` or `std::stop_token` in code | yes |
 | every C and C++ file in scope | no `getenv`, `std::getenv` or `SDL_getenv` of an `OPENRAC_` name, or of a name that is not a literal, outside `common/env.cpp` and `runtime/host_env.cpp` (see [the getenv rule](#the-getenv-rule)) | yes; a stale exception is advisory |
-| C++ files added since `--since` | lines 1 and 2 are the `//` licence and copyright lines; clang-format reports nothing (Objective-C excepted: the port's `.clang-format` is for C++ alone); no `static` at namespace scope; no raw `new`, `delete`, `malloc`, `free`; no `using namespace` in a header; `extern "C"` only in a file named for a C contract, in `game/common/lib/` or in a test; no `printf` family or `std::cout`/`std::cerr` outside tests and `main` files | yes |
+| C++ files added since `--since` | lines 1 and 2 are the `//` licence and copyright lines; clang-format reports nothing (Objective-C excepted: the port's `.clang-format` is for C++ alone); no `static` at namespace scope; no raw `new`, `delete`, `malloc`, `free`; no `using namespace` in a header; `extern "C"` only in a file named for a C contract, in `game/common/lib/` or in a test; no `printf` family or `std::cout`/`std::cerr` outside tests and `main` files; no function declared `get_` (8.3); no `auto` holding a number literal (10.5); hexadecimal digits upper case with `0x` and suffix lower (10.3); `'` between thousands in a decimal of five digits or more (10.3); a log message starts with a lower-case word or an acronym and has no full stop (17.3) | yes |
+| lines added since `--since` to `.md`, `.py`, `.cmake` and `CMakeLists.txt` under `port/`, `docs/`, `tools/`, `sdk/` | no em or en dash (old lines keep theirs until edited) | yes |
+| `ALLOCATION_EXCEPTIONS` | an entry whose file is gone or allocates nothing now is stale | advisory |
 | C files added since `--since` | line 2 is the copyright line; clang-format reports nothing | advisory |
 | lines changed since `--since` (`--touched`) | clang-format would not change them (through `git-clang-format`) | advisory; `--strict-touched` makes it gate |
+| C and C++ files added since `--since`, and lines changed since it (`--touched`) | no commented-out code outside a hidden block (`// hidden: why` ... `// hidden end`, CODING_CONVENTIONS.md 6.1); a hidden block says why and is closed | new files: yes; changed lines: as above |
 
 In scope: every C and C++ file under `port/` that git tracks or would add,
 except a game's hand C (`port/game/*/hand/`, which keeps the decompilation's

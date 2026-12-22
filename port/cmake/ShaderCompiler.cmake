@@ -8,13 +8,30 @@ endif()
 option(OPENRAC_SHADER_RUNTIME_COMPILER "Allow development-time compilation of missing Vulkan variants" ON)
 option(OPENRAC_SHADER_PACKAGE "Generate and embed built-in Vulkan shaders during the build" ON)
 set(OPENRAC_SHADER_COMPILER "" CACHE FILEPATH "Host openrac-shader-compiler executable for cross builds")
+# Desktop drivers optimize SPIR-V themselves; AMD's lost glow faces on optimized modules.
+if(ANDROID)
+  set(shader_optimize_default ON)
+else()
+  set(shader_optimize_default OFF)
+endif()
+option(OPENRAC_SHADER_OPTIMIZE "Run the SPIR-V performance passes on Vulkan shaders" ${shader_optimize_default})
 
+# The *shader* files of every folder but build/ and tests/. A glob over the whole port also walks
+# the build folders and finds the headers written below, so each new build configured twice.
+file(GLOB shader_roots LIST_DIRECTORIES true "${PROJECT_SOURCE_DIR}/*")
+list(FILTER shader_roots EXCLUDE REGEX "/(build|tests)$")
+set(shader_patterns "")
+foreach(root IN LISTS shader_roots)
+  if(IS_DIRECTORY "${root}")
+    list(APPEND shader_patterns "${root}/*shader*.h" "${root}/*shader*.cpp")
+  endif()
+endforeach()
 file(GLOB_RECURSE shader_inputs CONFIGURE_DEPENDS
   "${PROJECT_SOURCE_DIR}/renderer/*.vert" "${PROJECT_SOURCE_DIR}/renderer/*.frag"
   "${PROJECT_SOURCE_DIR}/renderer/*.comp" "${PROJECT_SOURCE_DIR}/renderer/*.glsl"
   "${PROJECT_SOURCE_DIR}/enhanced/*.vert" "${PROJECT_SOURCE_DIR}/enhanced/*.frag"
   "${PROJECT_SOURCE_DIR}/enhanced/*.comp" "${PROJECT_SOURCE_DIR}/enhanced/*.glsl"
-  "${PROJECT_SOURCE_DIR}/*shader*.h" "${PROJECT_SOURCE_DIR}/*shader*.cpp")
+  ${shader_patterns})
 file(GLOB_RECURSE shader_assembly_inputs CONFIGURE_DEPENDS
   "${PROJECT_SOURCE_DIR}/renderer/*.cpp" "${PROJECT_SOURCE_DIR}/renderer/*.h" "${PROJECT_SOURCE_DIR}/renderer/*.inc"
   "${PROJECT_SOURCE_DIR}/scene/*.cpp" "${PROJECT_SOURCE_DIR}/scene/*.h"
@@ -29,6 +46,7 @@ if(TARGET openrac_fsr3_shaders)
   list(APPEND shader_inputs "${CMAKE_CURRENT_BINARY_DIR}/generated/fsr3/fsr3_sources.h")
 endif()
 set(version "OpenRAC shader package 2\n")
+string(APPEND version "optimize=${OPENRAC_SHADER_OPTIMIZE}\n")
 if(OPENRAC_ENHANCED_RENDERING)
   string(APPEND version "enhanced=1\n")
 else()
@@ -66,6 +84,7 @@ target_link_libraries(openrac_shader_data PUBLIC openrac_common PRIVATE openrac_
 openrac_warnings(openrac_shader_data)
 
 set(backend_version "SPIR-V reflection format 3\n")
+string(APPEND backend_version "optimize=${OPENRAC_SHADER_OPTIMIZE}\n")
 foreach(input IN ITEMS renderer/vulkan/pipelines/shader_backend.cpp
     renderer/vulkan/pipelines/shader_reflection.cpp
     renderer/vulkan/pipelines/shader_optimization.cpp
@@ -93,6 +112,8 @@ add_library(openrac_shader_backend STATIC
   renderer/vulkan/pipelines/native_shader_backend.cpp)
 target_include_directories(openrac_shader_backend PUBLIC . PRIVATE "${generated}")
 target_link_libraries(openrac_shader_backend PRIVATE openrac_glslang SPIRV-Tools-opt)
+target_compile_definitions(openrac_shader_backend PUBLIC
+  OPENRAC_SHADER_OPTIMIZE=$<BOOL:${OPENRAC_SHADER_OPTIMIZE}>)
 openrac_warnings(openrac_shader_backend)
 
 add_library(openrac_shader_recipes STATIC
@@ -145,6 +166,11 @@ if(OPENRAC_SHADER_PACKAGE)
     set(compiler_dependency "${compiler}")
   elseif(shader_needs_host_compiler)
     include(ExternalProject)
+    # The host's compiler on PATH first: the target's toolchain (the NDK's Clang) has no host
+    # C library of its own.
+    set(path_only NO_CMAKE_PATH NO_CMAKE_ENVIRONMENT_PATH NO_CMAKE_SYSTEM_PATH NO_CMAKE_FIND_ROOT_PATH)
+    find_program(shader_host_cc NAMES clang cc gcc ${path_only})
+    find_program(shader_host_cxx NAMES clang++ c++ g++ ${path_only})
     find_program(shader_host_cc NAMES clang cc gcc NO_CMAKE_FIND_ROOT_PATH REQUIRED)
     find_program(shader_host_cxx NAMES clang++ c++ g++ NO_CMAKE_FIND_ROOT_PATH REQUIRED)
     set(host_dir "${CMAKE_CURRENT_BINARY_DIR}/shader-compiler-host")
@@ -155,6 +181,7 @@ if(OPENRAC_SHADER_PACKAGE)
       "-DOPENRAC_SHADER_PACKAGE:BOOL=OFF" "-DOPENRAC_PORT_GAMES:BOOL=OFF"
       "-DOPENRAC_ENHANCED_RENDERING:BOOL=${OPENRAC_ENHANCED_RENDERING}"
       "-DOPENRAC_FSR3:BOOL=${OPENRAC_FSR3}"
+      "-DOPENRAC_SHADER_OPTIMIZE:BOOL=${OPENRAC_SHADER_OPTIMIZE}"
       "-DPython3_EXECUTABLE:FILEPATH=${Python3_EXECUTABLE}")
     if(APPLE)
       list(APPEND host_args "-DCMAKE_OSX_ARCHITECTURES:STRING=${CMAKE_HOST_SYSTEM_PROCESSOR}")
@@ -162,6 +189,12 @@ if(OPENRAC_SHADER_PACKAGE)
       # The tool opens no window: a Linux host without X11 or Wayland headers (the Android
       # build's runner) still configures SDL, which otherwise stops there.
       list(APPEND host_args "-DSDL_UNIX_CONSOLE_BUILD:BOOL=ON")
+      # Its C++ runtime built in: a compiler newer than the system (pixi's) would otherwise
+      # leave the tool asking for a libstdc++ the system lacks.
+      if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+        list(APPEND host_args
+          "-DCMAKE_EXE_LINKER_FLAGS:STRING=$ENV{LDFLAGS} -static-libstdc++ -static-libgcc")
+      endif()
     endif()
     # Reuse the parent's pinned dependency sources, with independent native build files.
     get_cmake_property(shader_variables VARIABLES)
@@ -235,15 +268,15 @@ if(OPENRAC_SHADER_PACKAGE)
   openrac_add_test(shader_package_vulkan LIBS openrac_renderer openrac_platform openrac_shader_recipes)
   openrac_add_test(shader_error INCLUDES "${generated}"
     LIBS openrac_renderer openrac_platform openrac_builtin_shaders)
-  add_test(NAME shader_error_strict COMMAND shader_error_test --strict)
+  openrac_add_test_run(shader_error_strict shader_error --strict)
   set_tests_properties(shader_error shader_error_strict PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT
     "OPENRAC_GL_API=vulkan;OPENRAC_ENHANCED=0;OPENRAC_VULKAN_PIPELINE_CACHE=0")
   set_property(TEST shader_error_strict APPEND PROPERTY ENVIRONMENT "OPENRAC_SHADER_PACKAGE_STRICT=1")
   if(TEST fsr3_shaders)
     set_property(TEST fsr3_shaders APPEND PROPERTY ENVIRONMENT "OPENRAC_SHADER_PACKAGE_STRICT=1")
   endif()
-  add_test(NAME shader_package_vulkan_fp32 COMMAND shader_package_vulkan_test)
-  add_test(NAME shader_package_vulkan_compatibility COMMAND shader_package_vulkan_test)
+  openrac_add_test_run(shader_package_vulkan_fp32 shader_package_vulkan)
+  openrac_add_test_run(shader_package_vulkan_compatibility shader_package_vulkan)
   set_tests_properties(shader_package_vulkan_compatibility PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT
     "OPENRAC_GL_API=vulkan;OPENRAC_ENHANCED=0;OPENRAC_VULKAN_PIPELINE_CACHE=0;OPENRAC_SHADER_PACKAGE_STRICT=1")
   set_tests_properties(shader_package_vulkan_fp32 PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT

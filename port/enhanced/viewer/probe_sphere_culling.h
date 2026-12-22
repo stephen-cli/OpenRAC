@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <functional>
+#include <optional>
 #include <span>
 
 #include "enhanced/lighting/probe_regions.h"
@@ -39,7 +41,8 @@ public:
         const renderer::Camera& camera,
         float range,
         const std::array<ProbeRegionSlot, kDenseProbeSlots>& slots,
-        bool gpu_selection = false
+        bool gpu_selection = false,
+        std::optional<unsigned> prefix_count = std::nullopt
     );
 
     // Returns the program whose selection uniforms must be bound before dispatch.
@@ -55,6 +58,18 @@ public:
     void release();
 
 private:
+    // Binds the buffers and sets the uniforms of a compaction of `source_count` records.
+    void bind_inputs(
+        const renderer::Camera& camera,
+        float range,
+        const std::array<ProbeRegionSlot, kDenseProbeSlots>& slots,
+        unsigned source_count
+    );
+#if defined(OPENRAC_VULKAN)
+    // Runs `compact` in a graph pass that writes the instances and the draw arguments; it reads
+    // the selection masks too when `gpu_selection`. Throws when the pass cannot run.
+    void compact_in_graph(bool gpu_selection, const std::function<void()>& compact) const;
+#endif
     renderer::Shader m_shader;  // Compute reset and compaction program.
     std::array<unsigned, 3>
         m_buffers{};       // Source, compacted vertices, indirect arguments/region lookup.

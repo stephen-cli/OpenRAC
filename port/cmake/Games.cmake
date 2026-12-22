@@ -21,8 +21,22 @@ if(OPENRAC_IOS)
 endif()
 include(Differences)
 
-# hostgen uses every core itself: one game's translation at a time (Ninja).
-set_property(GLOBAL APPEND PROPERTY JOB_POOLS openrac_hostgen=1)
+# How many hostgen translations Ninja runs at once. Their reading and writing of the C use every
+# core, but their assembly stage is one process, and a second executable's translation (Up Your
+# Arsenal's multiplayer game) is nothing else: one at a time, a game's two translations took as
+# long as both. As many run side by side as the memory holds (BuildMemory.cmake), from one to four;
+# OPENRAC_HOSTGEN_PARALLEL says otherwise. Each run picks its worker count when it starts, from the
+# memory left then (hostgen --share, --reserve-mb).
+set(OPENRAC_HOSTGEN_PARALLEL "" CACHE STRING "How many hostgen translations run at once (empty: as many as the memory holds, up to 4)")
+if(OPENRAC_HOSTGEN_PARALLEL MATCHES "^[1-9][0-9]*$")
+  set(openrac_hostgen_depth ${OPENRAC_HOSTGEN_PARALLEL})
+else()
+  set(openrac_hostgen_depth ${OPENRAC_HOSTGEN_POOL})
+endif()
+set_property(GLOBAL APPEND PROPERTY JOB_POOLS openrac_hostgen=${openrac_hostgen_depth})
+# The memory the compiles beside a translation may take, at 0.5 GB each (resources.py COMPILE_MB).
+math(EXPR openrac_hostgen_reserve "${OPENRAC_COMPILE_POOL} * 512")
+set(openrac_hostgen_memory --share ${openrac_hostgen_depth} --reserve-mb ${openrac_hostgen_reserve})
 
 set(OPENRAC_HOSTGEN  "${CMAKE_CURRENT_LIST_DIR}/../tools/hostgen/hostgen.py")
 set(OPENRAC_PARITY   "${CMAKE_CURRENT_LIST_DIR}/../tools/versionmap/parity.py")
@@ -58,18 +72,16 @@ target_link_libraries(openrac_game_common PUBLIC openrac_audio)
 if(TARGET openrac_assets_geometry)
   target_link_libraries(openrac_game_common PUBLIC openrac_assets_geometry)
 endif()
-target_compile_options(openrac_game_common PRIVATE ${OPENRAC_GAME_C_FLAGS} -Wall -Wextra)
+target_compile_options(openrac_game_common PRIVATE ${OPENRAC_GAME_C_FLAGS})
+openrac_warnings(openrac_game_common)
 
 # The native UI core can be checked without game code, a window or the runtime library.
 openrac_add_test(ui_core SOURCES tests/ui_core_test.cpp ui/ui.cpp
   INCLUDES . game/common/include runtime/include)
 
 # The VAG streams of the sound engine, on a disc image the test writes.
-add_executable(sound_engine_test "${CMAKE_CURRENT_LIST_DIR}/../tests/sound_engine_test.cpp")
-target_include_directories(sound_engine_test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/..")
-target_link_libraries(sound_engine_test PRIVATE openrac_game_common)
-openrac_warnings(sound_engine_test)
-add_test(NAME sound_engine COMMAND sound_engine_test)
+openrac_add_test(sound_engine SOURCES "${CMAKE_CURRENT_LIST_DIR}/../tests/sound_engine_test.cpp"
+  INCLUDES "${CMAKE_CURRENT_LIST_DIR}/.." LIBS openrac_game_common)
 
 # The native sound client's answer/callback order, without a game or audio device.
 openrac_add_test(snd_client SOURCES tests/snd_client_test.cpp tests/snd_client_rac2.c
@@ -133,6 +145,18 @@ function(openrac_fix_source id ID default)
   if(failed)
     message(WARNING "openrac-${id}: could not apply the patches to games/${rel}: ${err}")
   endif()
+endfunction()
+
+# The port's own copies of headers of the decompilation that a hostgen.json names ("headers", which
+# hostgen finds before the decompilation's), in OUT: an edit there changes the C hostgen writes, so
+# hostgen runs again. The folder can be another version's (rac3-ntsc: ../rac3-pal/headers).
+function(openrac_port_headers out json config_dir)
+  string(JSON headers ERROR_VARIABLE no_headers GET "${json}" headers)
+  set(files "")
+  if(NOT no_headers)
+    file(GLOB_RECURSE files CONFIGURE_DEPENDS "${config_dir}/${headers}/*.h")
+  endif()
+  set(${out} ${files} PARENT_SCOPE)
 endfunction()
 
 function(openrac_add_game config)
@@ -291,6 +315,8 @@ function(openrac_add_game config)
   if(NOT no_query_points)
     list(APPEND tables "${config_dir}/${query_points}")
   endif()
+  openrac_port_headers(port_headers "${json}" "${config_dir}")
+  list(APPEND tables ${port_headers})
   # hostgen rewrites only the files whose text changed, so after an edit only
   # those recompile: the stamp says when it last ran, the files are byproducts
   # whose times the build looks at again.
@@ -311,11 +337,18 @@ function(openrac_add_game config)
   # A game whose assembly a build without the disc calls through slots (hostgen.json "asm"
   # "interface", tools/hostgen/asmext.py): its program, for the part built from the disc later
   # (asmdev.py), and its symbols exported to that part.
+  # Each program of the game has its own (the executables below, in gen/<folder>); the program is
+  # built with slots when any of them has an interface.
   string(JSON asm_interface ERROR_VARIABLE no_interface GET "${json}" asm interface)
   set(OPENRAC_${ID}_ASM_PART OFF)
+  set(main_asm_args ${asm_args})
+  set(part_exports "")
   if(NOT no_interface AND NOT OPENRAC_${ID}_RETAIL_IMAGE)
-    list(APPEND asm_args --program-out "${gen}/program.pickle")
+    list(APPEND main_asm_args --program-out "${gen}/program.pickle")
     set(OPENRAC_${ID}_ASM_PART ON)
+    if(EXISTS "${config_dir}/asm_part_exports.def")
+      list(APPEND part_exports "${config_dir}/asm_part_exports.def")
+    endif()
   endif()
 
   add_custom_command(
@@ -325,7 +358,7 @@ function(openrac_add_game config)
     # why not (tools/versionmap/parity.py): a version that runs other code does not build.
     COMMAND "${Python3_EXECUTABLE}" "${OPENRAC_PARITY}" --program "${id}"
     COMMAND "${Python3_EXECUTABLE}" "${OPENRAC_HOSTGEN}" --game "${config}"
-            --source "${game_source}" --out "${gen}" --quiet ${asm_args}
+            --source "${game_source}" --out "${gen}" --quiet ${main_asm_args} ${openrac_hostgen_memory}
     COMMAND "${CMAKE_COMMAND}" -E touch "${gen}/hostgen.stamp"
     DEPENDS ${inputs} ${tool} ${tables} ${hand_inputs} ${parity_inputs}
     COMMENT "hostgen: ${id} from ${game_source}"
@@ -365,11 +398,24 @@ function(openrac_add_game config)
         endif()
       endforeach()
       file(GLOB exe_tables CONFIGURE_DEPENDS "${exe_dir}/*.json" "${exe_dir}/*.tsv")
+      file(READ "${exe_config}" exe_json)
+      openrac_port_headers(exe_headers "${exe_json}" "${exe_dir}")
+      list(APPEND exe_tables ${exe_headers})
+      # Its own interface: its own program for the part, in its own folder.
+      set(exe_asm_args ${asm_args})
+      string(JSON exe_interface ERROR_VARIABLE no_exe_interface GET "${exe_json}" asm interface)
+      if(NOT no_exe_interface AND NOT OPENRAC_${ID}_RETAIL_IMAGE)
+        list(APPEND exe_asm_args --program-out "${exe_gen}/program.pickle")
+        set(OPENRAC_${ID}_ASM_PART ON)
+        if(EXISTS "${exe_dir}/asm_part_exports.def")
+          list(APPEND part_exports "${exe_dir}/asm_part_exports.def")
+        endif()
+      endif()
       add_custom_command(
         OUTPUT "${exe_gen}/hostgen.stamp"
         BYPRODUCTS ${exe_outputs}
         COMMAND "${Python3_EXECUTABLE}" "${OPENRAC_HOSTGEN}" --game "${exe_config}"
-                --source "${game_source}" --out "${exe_gen}" --quiet ${asm_args}
+                --source "${game_source}" --out "${exe_gen}" --quiet ${exe_asm_args} ${openrac_hostgen_memory}
         COMMAND "${CMAKE_COMMAND}" -E touch "${exe_gen}/hostgen.stamp"
         DEPENDS ${inputs} ${tool} ${exe_tables} "${OPENRAC_GAME_DIR}/common/libraries.tsv"
         COMMENT "hostgen: ${id}'s ${exe_name} from ${game_source}"
@@ -378,12 +424,31 @@ function(openrac_add_game config)
       list(APPEND stamps "${exe_gen}/hostgen.stamp")
     endforeach()
   endif()
+  # The Windows program's exports for the part: one program's list as it is, several programs'
+  # (Up Your Arsenal's game and its multiplayer game) as one, each name once (what both read of
+  # the runtime; tools/asm_part.py merged_exports), written again when one changes.
+  list(LENGTH part_exports part_export_count)
+  if(part_export_count EQUAL 1)
+    set(part_exports_def "${part_exports}")
+  elseif(part_export_count GREATER 1)
+    set(part_exports_def "${CMAKE_BINARY_DIR}/generated/asm_part_exports_${target_id}.def")
+    set(rows "")
+    foreach(def IN LISTS part_exports)
+      set_property(DIRECTORY "${PROJECT_SOURCE_DIR}" APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${def}")
+      file(STRINGS "${def}" def_rows REGEX "^[ \t]+[^ \t]")
+      list(APPEND rows ${def_rows})
+    endforeach()
+    list(REMOVE_DUPLICATES rows)
+    list(SORT rows)
+    list(JOIN rows "\n" merged)
+    file(CONFIGURE OUTPUT "${part_exports_def}" CONTENT "EXPORTS\n${merged}\n" @ONLY)
+  endif()
   add_custom_target(openrac_${target_id}_hostgen DEPENDS ${stamps})
   # Every call through a known code address passes its arguments as the function there takes them,
   # by position (Windows x64) as well as by kind (tools/hostgen/abicheck.py), and the game's host C
   # declares the game functions it calls or replaces as game_protos.h has them.
   # Labelled with its program (game-rac1-pal, game-rac2-ntsc...): CI runs a program's tests in that
-  # program's job (.github/workflows/checks.yml, port-part).
+  # program's job (.crow/port-linux.yaml).
   string(JSON game_name GET "${json}" game)
   add_test(NAME ${id}_call_abi COMMAND "${Python3_EXECUTABLE}" "${hostgen_dir}/abicheck.py" "${gen}"
            --host "${config_dir}/host")
@@ -493,9 +558,9 @@ function(openrac_add_game config)
       # program/asm_part.cpp: this program looks for the part (a build with the disc has none).
       target_compile_definitions(${target} PRIVATE OPENRAC_ASM_PART_SLOTS=1)
       # On Windows a program exports only what it names: what the part reads of it
-      # (tools/asm_part.py exports).
-      if(WIN32 AND EXISTS "${config_dir}/asm_part_exports.def")
-        target_sources(${target} PRIVATE "${config_dir}/asm_part_exports.def")
+      # (tools/asm_part.py exports), each of its programs' list in one.
+      if(WIN32 AND part_exports)
+        target_sources(${target} PRIVATE "${part_exports_def}")
       endif()
     endif()
     target_link_libraries(${target} PRIVATE openrac_${target_id}_game openrac_runtime openrac_mods)
@@ -595,6 +660,7 @@ function(openrac_add_game config)
   if(ANDROID)
     add_executable(openrac-${id}-cli "${PROJECT_SOURCE_DIR}/android/game_cli.c")
     target_link_libraries(openrac-${id}-cli PRIVATE openrac-${id})
+    openrac_warnings(openrac-${id}-cli)
     set_target_properties(openrac-${id}-cli PROPERTIES OUTPUT_NAME "libopenrac-${id}-cli.so"
                                                      BUILD_RPATH "\$ORIGIN")
     list(APPEND targets openrac-${id}-cli)
@@ -638,24 +704,37 @@ endfunction()
 # game's built_in_mods.cpp and its keyboard and mouse (game/<game>/keyboard_mouse), or
 # built_in_mods_none.cpp for a game with none. Ratchet & Clank and Going Commando share one
 # manifest (game/common/keyboard_mouse/openrac-mod.json), embedded as a C++ string
-# (openrac_keyboard_mouse_manifest).
+# (openrac_keyboard_mouse_manifest). A game with game/<game>/editor_runtime also carries the player
+# of what OpenRAC Editor packs with a map (its cutscenes and behaviours), with its manifest
+# (openrac_editor_runtime_manifest).
 function(openrac_built_in_mods target game_name)
   set(dir "${OPENRAC_GAME_DIR}/${game_name}")
   if(NOT EXISTS "${dir}/built_in_mods.cpp")
     target_sources(${target} PRIVATE "${OPENRAC_GAME_DIR}/common/built_in_mods_none.cpp")
     return()
   endif()
-  set(json "${OPENRAC_GAME_DIR}/common/keyboard_mouse/openrac-mod.json")
+  set(manifests "keyboard_mouse=${OPENRAC_GAME_DIR}/common/keyboard_mouse/openrac-mod.json")
+  set(sources "${dir}/built_in_mods.cpp" "${dir}/keyboard_mouse/keyboard_mouse.cpp"
+              "${OPENRAC_GAME_DIR}/common/key_prompts.cpp")
+  if(EXISTS "${dir}/editor_runtime")
+    list(APPEND manifests "editor_runtime=${dir}/editor_runtime/openrac-mod.json")
+    list(APPEND sources "${dir}/editor_runtime/editor_runtime.cpp" "${dir}/editor_runtime/cutscenes.cpp"
+                        "${dir}/editor_runtime/behaviours.cpp")
+  endif()
   set(cpp "${CMAKE_BINARY_DIR}/generated/openrac_${game_name}_built_in_manifests.cpp")
-  set_property(DIRECTORY "${PROJECT_SOURCE_DIR}" APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${json}")
-  file(READ "${json}" hex HEX)
-  string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," bytes "${hex}")
-  file(CONFIGURE OUTPUT "${cpp}" CONTENT "/* Generated from ${json} by cmake/Games.cmake. */
-extern const unsigned char openrac_keyboard_mouse_manifest[] = {${bytes}0};
-")
-  target_sources(${target} PRIVATE "${dir}/built_in_mods.cpp" "${dir}/keyboard_mouse/keyboard_mouse.cpp"
-                                   "${OPENRAC_GAME_DIR}/common/key_prompts.cpp"
-                                   "${cpp}")
+  set(content "/* Generated by cmake/Games.cmake from the built-in mods' openrac-mod.json. */\n")
+  foreach(pair IN LISTS manifests)
+    string(FIND "${pair}" "=" at)
+    string(SUBSTRING "${pair}" 0 ${at} name)
+    math(EXPR at "${at} + 1")
+    string(SUBSTRING "${pair}" ${at} -1 json)
+    set_property(DIRECTORY "${PROJECT_SOURCE_DIR}" APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${json}")
+    file(READ "${json}" hex HEX)
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," bytes "${hex}")
+    string(APPEND content "extern const unsigned char openrac_${name}_manifest[] = {${bytes}0};\n")
+  endforeach()
+  file(CONFIGURE OUTPUT "${cpp}" CONTENT "${content}")
+  target_sources(${target} PRIVATE ${sources} "${cpp}")
   target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/../sdk/include")
 endfunction()
 

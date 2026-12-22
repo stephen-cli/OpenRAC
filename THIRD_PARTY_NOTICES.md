@@ -31,14 +31,20 @@ and `vcruntime140_1.dll` beside the game programs, unmodified, so a player needs
 no Visual C++ Redistributable. They are Microsoft's, redistributable under the
 Visual Studio license terms, and are not part of OpenRAC.
 
-## Zig and mingw-w64
+## Zig and the system headers it carries
 
-The Windows installers carry [Zig](https://ziglang.org)'s program (MIT; Clang and
-lld of LLVM in it, Apache-2.0 with LLVM exceptions), unmodified, and the headers of
-Clang and [mingw-w64](https://www.mingw-w64.org) from its release (the system
-headers are in the public domain), to build the part of Going Commando that comes
-from the player's disc (`tools/asm_part.py`). Their licenses are carried in
-`port/build/release/licenses/zig`.
+The Windows, Linux and macOS installers carry [Zig](https://ziglang.org) 0.14.1's
+program (MIT; Clang and lld of LLVM in it, Apache-2.0 with LLVM exceptions),
+unmodified, to build the part of Up Your Arsenal that comes from the player's disc
+(`tools/asm_part.py`). With it, each game's kit carries the headers its
+translations include, copied unmodified from Zig's release: Clang's own
+(Apache-2.0 with LLVM exceptions) and the system's, which are
+[mingw-w64](https://www.mingw-w64.org)'s on Windows (public domain),
+[glibc](https://www.gnu.org/software/libc/)'s on Linux (LGPL-2.1-or-later) and
+Apple's libc's on macOS (Apple Public Source License 2.0 and BSD licenses, as each
+file says). The macOS installer also carries what of Zig's `lib/` its linker
+reads: `std/std.zig` (MIT) and `libc/darwin` (the system library's link stub).
+Their licenses are carried in `port/build/release/licenses/zig`.
 
 ## Embree
 
@@ -66,6 +72,10 @@ MIT license; they are rac3-decomp's `tools/decomp-permuter-asm-passes.patch` and
 `tools/decomp-permuter-aligned-scorer.patch`, rebased on the pin. `tools/permuter/engine.py` and
 `tools/permuter/score.py` are adapted from rac3-decomp's `tools/permuter_engine.py` and
 `tools/permuter_scorer.py` (GPL-3.0, like `games/rac3/decomp`).
+
+The `rac5/ntsc` profile calls the external [rac5-sm-decomp](https://github.com/OpenRAC/rac5-sm-decomp)
+backend (`tools/rac5_permuter_backend.py`, GPL-3.0) for its measured compiler route and placement
+checks. That backend and the proprietary build tools are not copied into OpenRAC.
 
 ## ReRAC
 
@@ -185,7 +195,8 @@ each at a pinned version ([port/cmake/Dependencies.cmake](port/cmake/Dependencie
 | [stb_image](https://github.com/nothings/stb) | commit 2c980bb | MIT or public domain | the level viewer: reading textures (PNG) |
 | [xxHash](https://github.com/Cyan4973/xxHash) | 0.8.2 | BSD-2-Clause | PCSX2 texture replacement keys |
 | [Dear ImGui](https://github.com/ocornut/imgui) | 1.91.9b | MIT | the games' debug overlay ([docs/port/DEBUGGING.md](docs/port/DEBUGGING.md)) |
-| [nanosvg](https://github.com/memononen/nanosvg) | commit 239e102 | zlib | the on-screen pad's action icons and texture packs' SVG pictures: reading and drawing them ([port/renderer/ui/touch_icons.h](port/renderer/ui/touch_icons.h), [port/renderer/textures/pack_pictures.h](port/renderer/textures/pack_pictures.h)) |
+| [nanosvg](https://github.com/memononen/nanosvg) | commit 239e102 | zlib | the on-screen pad's action icons: reading and drawing them ([port/renderer/ui/touch_icons.h](port/renderer/ui/touch_icons.h)) |
+| [ThorVG](https://github.com/thorvg/thorvg) | 1.1.4 | MIT | texture packs' SVG pictures: reading and drawing them, with blur, text and embedded pictures ([port/renderer/textures/pack_pictures.h](port/renderer/textures/pack_pictures.h)) |
 | [Basis Universal](https://github.com/BinomialLLC/basis_universal) | 2.50 (commit 9bebe16) | Apache-2.0; its Zstandard decoder BSD-3-Clause | texture packs' KTX2 pictures: the transcoder and Zstandard decoder ([port/renderer/textures/pack_pictures.h](port/renderer/textures/pack_pictures.h)) |
 | [Luau](https://github.com/luau-lang/luau) | 0.741 (commit 2d88f9b) | MIT | script mods: its virtual machine and compiler ([docs/port/MODS.md](docs/port/MODS.md), section 11; [port/cmake/Luau.cmake](port/cmake/Luau.cmake)) |
 | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | vulkan-sdk-1.4.350.1 | Apache-2.0 or MIT | the Vulkan renderer |

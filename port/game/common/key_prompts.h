@@ -17,11 +17,16 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
+#include "renderer/textures/sharp_cells.h"
+
 namespace openrac::key_prompts {
 
+// The fonts' sizes: up to three fonts of 256 x 128 texels, a byte each, and one palette of 256
+// colours of 4 bytes for the three (assumed).
 inline constexpr int kFontsMax = 3;
 inline constexpr std::uint32_t kFontWidth = 256;
 inline constexpr std::uint32_t kFontBytes = 256u * 128u;
@@ -29,16 +34,16 @@ inline constexpr std::uint32_t kPaletteBytes = 1024;
 
 // The cells, by their place along row 96: the eight buttons, then the left and right sticks.
 enum Cell {
-    Cross,
-    Square,
-    Triangle,
-    Circle,
+    kCross,
+    kSquare,
+    kTriangle,
+    kCircle,
     L1,
     L2,
     R1,
     R2,
-    LeftStick,
-    RightStick,
+    kLeftStick,
+    kRightStick,
     kCells
 };
 
@@ -47,10 +52,28 @@ enum Cell {
 // text as it is (at most 5 letters, "WASD"); empty for the game's own icon.
 using Labels = std::array<std::string, kCells>;
 
+// How many times as big the glyph atlas is drawn (one atlas texel a glyph pixel).
+inline constexpr int kGlyphAtlasScale = 4;
+
+// The glyph atlas the keys' letters and mouse pictures come from, for a texture pack to replace as
+// one picture: a square of 12 x 12 texels a glyph, white with the game's grey edge on clear (alpha
+// 0x80 opaque, as the GS reads it). Rows
+// A-M, N-Z, 0-9, signs, then the return, shift, backspace and space signs and the arrows (up,
+// right, down, left), then the mouse (alone, left, right, middle and side button lit) and the
+// wheel's ways; under them a tab key and a narrow key (24 x 16 each, clear: the game's key). All
+// kGlyphAtlasScale times as big. The keys draw from a pack's picture of it (sharp_cells::Glyph);
+// without one they look as the game's.
+std::shared_ptr<const renderer::sharp_cells::Picture> glyph_atlas();
+
 // A level's fonts in game memory.
 struct Fonts {
+    // Each font's texels in game memory, which the game owns; the first `count` are set.
     std::array<std::uint8_t*, kFontsMax> font{};
+
+    // How many fonts are found, 2 or 3.
     int count = 0;
+
+    // The fonts' shared palette in game memory, which the game owns.
     std::uint8_t* palette = nullptr;
 };
 
@@ -71,6 +94,7 @@ bool paint(const Fonts& f, const Labels& labels);
 // Paints and puts back, tick by tick.
 class Painter {
 public:
+    // Paints the cells or puts them back, once a tick.
     // `labels` while the keyboard and mouse are in use, all empty while the gamepad is; `f` the
     // fonts now. Paints when the fonts are new (a level loaded them, or another mod painted them)
     // or the labels changed; puts the game's cells back when the labels are all empty.
@@ -79,15 +103,22 @@ public:
     // Forgets what it painted (a level that is gone): nothing is put back.
     void forget() { m_painted = false; }
 
-    bool painted() const { return m_painted; }
+    // Returns whether the cells show keys now.
+    [[nodiscard]] bool painted() const { return m_painted; }
 
 private:
+    // Puts the game's cells saved in `m_cells` back into `f`.
     void restore(const Fonts& f);
 
+    // True while the cells show keys.
     bool m_painted = false;
-    std::uint32_t m_hash = 0;  // the fonts' hash just after painting
+    std::uint32_t m_hash = 0;  // the fonts' hash right after painting
+    // The labels last painted.
     Labels m_labels{};
+
+    // How many fonts were painted, and have their rows in `m_cells`.
     int m_count = 0;
+
     std::array<std::vector<std::uint8_t>, kFontsMax> m_cells;  // the game's icon rows
 };
 

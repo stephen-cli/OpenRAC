@@ -22,7 +22,14 @@ Three kinds of rule (CODING_CONVENTIONS.md, "What the machines check"):
   `//` licence and copyright lines; no `static` at namespace scope; no raw new, delete,
   malloc or free, except in the files ALLOCATION_EXCEPTIONS names; no `using namespace` in a
   header; `extern "C"` only in a file named for a C contract; no printf family or std::cout
-  outside tests and programs' main files;
+  outside tests and programs' main files; no function declared get_ (8.3); no auto holding a
+  number (10.5); hex digits upper case, 0x and suffixes lower (10.3); ' between thousands in a
+  decimal of five digits or more (10.3); a log message starts lower case, no full stop (17.3);
+- a line added since REF to a .md, .py or CMake file under port/, docs/, tools/ or sdk/: no em
+  or en dash;
+- a C or C++ line added or changed since REF: no commented-out code outside a hidden block
+  (`// hidden: why` ... `// hidden end`, CODING_CONVENTIONS.md 6.1), and every hidden block says
+  why and is closed; with --touched (advisory unless --strict-touched) on files that existed;
 - a C file added since REF: the copyright line and clang-format, reported as advisories.
   The port's C is on its way into games/ and the gate for it is the one above.
 
@@ -55,6 +62,7 @@ CPP_LICENCE = re.compile(r"^// SPDX-License-Identifier: \S+$")
 COPYRIGHT = re.compile(r"^(?://|/\*| \*) Copyright \(c\) \d{4} the OpenRAC contributors( \*/)?$")
 CPP_COPYRIGHT = re.compile(r"^// Copyright \(c\) \d{4} the OpenRAC contributors$")
 DASHES = re.compile("[\u2013\u2014]")
+HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 
 STATIC_AT_NAMESPACE = re.compile(r"^static\b(?!_assert)")
 RAW_NEW = re.compile(r"(?<![\w.>])new\b\s*(?:\(|\[|[A-Za-z_:])")
@@ -71,6 +79,42 @@ EXTERN_C = re.compile(r'\bextern\s+""')
 CONSOLE_OUTPUT = re.compile(
     r"(?<![\w.>:])(?:std::)?(printf|fprintf|puts|fputs)\s*\(|\bstd::(cout|cerr|clog)\b"
 )
+# 8.3: a function the port declares is never named get_ (the reader is the noun). A call through
+# `.`, `->` or another library's namespace (std::get_if) is not a declaration.
+GET_PREFIX = re.compile(r"^\s*(?!return\b|else\b|co_return\b)(?:[\w:<>,]+[\s*&]+)+(?:\w+::)*get_\w+\s*\(")
+OTHER_LIBRARY_GET = re.compile(r"\b(?:std|SDL|vk|ImGui)\w*::get_")
+# 10.5: `auto` never holds a number: `auto count = 3;`, `auto scale{1.5f};`.
+AUTO_NUMBER = re.compile(
+    r"\bauto\s+\w+\s*(?:=\s*|\{\s*)[-+]?"
+    r"(?:0[xX][\dA-Fa-f']+|\d[\d']*\.?[\d']*(?:[eE][-+]?\d+)?|\.\d+)[uUlLfF]*\s*[;}]"
+)
+# 10.3: hexadecimal digits upper case, the prefix and suffix lower case: 0x7FFFFFFFu.
+HEX_LITERAL = re.compile(r"(?<![\w.'])0[xX][\dA-Fa-f']+[uUlL]*\b")
+# 10.3: a decimal of five digits or more has ' between thousands: 294'912'000.
+LONG_DECIMAL = re.compile(r"(?<![\w.'])\d{5,}(?![\w'.])")
+# 17.3: a log message starts with a lower-case word (an acronym may lead) and has no full stop.
+LOG_MESSAGE = re.compile(r'\blog::(?:debug|verbose|info|warn|error|fatal)\s*\(\s*"((?:\\.|[^"\\])*)"')
+
+# 6.1: code hidden for a short time sits between these two lines, each of its lines behind `// `.
+HIDDEN_START = re.compile(r"^\s*// hidden:(.*)$")
+HIDDEN_END = re.compile(r"^\s*// hidden end\s*$")
+# A `//` comment line, and what it says.
+LINE_COMMENT = re.compile(r"^\s*//(?!/)\s?(.*)$")
+# A comment that reads as code: it ends a block or a call (`{`, `}`, `};`, `},`, `);`), or starts
+# with a label, a control statement, an include or a return.
+CODE_SHAPE = re.compile(
+    r"(?:[{}]|\};|\},|\);)\s*$"
+    r"|^(?:case\s+[\w:]+\s*:|default:|#\s*include\b|(?:if|for|while|switch)\s*\(|\}\s*else\b|return\b.*;$)"
+)
+# Prose has runs of plain words; code has them only of keywords (`const auto name`).
+WORD_RUN = re.compile(r"\b[a-z]+(?: [a-z]+){2,}\b")
+STRING_LITERAL = re.compile(r'"(?:\\.|[^"\\])*"')
+KEYWORDS = frozenset(
+    "auto bool break case char class const constexpr continue default delete do double else enum "
+    "false float for if inline int long namespace new nullptr return short signed static struct "
+    "switch template this true typename unsigned using void while".split()
+)
+
 # A call of the C library's or SDL's getenv, up to its first argument; not a member, not fegetenv.
 GETENV_CALL = re.compile(r"(?<![\w.>:])(?:std::|::)?(?:SDL_)?getenv\s*\(\s*")
 
@@ -133,13 +177,14 @@ def is_generated(text):
     return "Do not edit" in head or "do not edit" in head
 
 
-def strip_comments_and_strings(text, keep_columns=False):
+def strip_comments_and_strings(text, keep_columns=False, keep_strings=False):
     """Blanks out comments and string and character literals, keeping every newline.
 
     The new-code rules look for words such as `new` and `free`, which prose and messages
     use too. A literal becomes its two quotes; with `keep_columns`, comments become spaces and a
     literal keeps its length (its quotes around spaces), so an offset in the result is the same
-    offset in `text`.
+    offset in `text`. With `keep_strings`, only the comments go: the literals stay as written.
+    A `'` between two digits is a digit separator (294'912'000), not a character literal.
     """
     out = []
     n = 0
@@ -167,6 +212,12 @@ def strip_comments_and_strings(text, keep_columns=False):
             n = end
             continue
 
+        # A digit separator: a ' after a digit and before one.
+        if text[n] == "'" and n > 0 and text[n - 1] in HEX_DIGITS and text[n + 1 : n + 2] in HEX_DIGITS:
+            out.append("'")
+            n += 1
+            continue
+
         # A literal: skip to its closing quote, past escaped characters.
         if text[n] in "\"'":
             quote = text[n]
@@ -174,7 +225,9 @@ def strip_comments_and_strings(text, keep_columns=False):
             n += 1
             while n < length and text[n] != quote and text[n] != "\n":
                 n += 2 if text[n] == "\\" else 1
-            if keep_columns:
+            if keep_strings:
+                out.append(text[start : n + 1])
+            elif keep_columns:
                 # The character that ended it (the quote, or the newline of an unclosed one) stays.
                 end = text[n] if n < length else ""
                 out.append(quote + " " * (min(n, length) - start - 1) + end)
@@ -317,6 +370,119 @@ def check_getenv(texts, exceptions):
     return findings
 
 
+def allocates(text):
+    """True when the code (comments and literals left out) allocates raw memory."""
+    code = strip_comments_and_strings(text)
+
+    patterns = (RAW_NEW, RAW_DELETE, C_ALLOCATION)
+
+    return any(pattern.search(code) for pattern in patterns) or "operator new" in code
+
+
+def check_allocation_exceptions(texts, exceptions):
+    """An advisory for each `exceptions` entry whose file is gone or allocates nothing now."""
+    findings = []
+
+    for path in sorted(exceptions):
+        if path not in texts or not allocates(texts[path]):
+            message = "stale: it allocates no raw memory now, drop its ALLOCATION_EXCEPTIONS entry"
+            findings.append(Finding(path, 1, "new-delete", message, gating=False))
+
+    return findings
+
+
+# The prose and build files the dash rule also covers, on the lines a change adds (old text keeps
+# its dashes until someone edits it).
+PROSE_SUFFIXES = (".md", ".py", ".cmake")
+PROSE_TREES = ("port/", "docs/", "tools/", "sdk/")
+
+
+def is_prose(path):
+    """True for a Markdown, Python or CMake file under the trees the dash rule covers."""
+    name = path.rsplit("/", 1)[-1]
+
+    return path.startswith(PROSE_TREES) and (path.endswith(PROSE_SUFFIXES) or name == "CMakeLists.txt") \
+        and "/build/" not in path
+
+
+def check_prose_dashes(root, since):
+    """A finding for each em or en dash on a line added to a Markdown, Python or CMake file."""
+    changed = git(root, "diff", "--name-only", "--diff-filter=AM", since, "--")
+    changed = [path for path in changed if is_prose(path)]
+    findings = []
+
+    for path, ranges in sorted(changed_line_ranges(root, since, changed).items()):
+        full = root / path
+
+        if not full.is_file():
+            continue
+
+        lines = full.read_text(encoding="utf-8", errors="replace").splitlines()
+
+        for start, end in ranges:
+            for number in range(start, min(end, len(lines)) + 1):
+                if DASHES.search(lines[number - 1]):
+                    message = "no em or en dash: a comma, colon or parentheses"
+                    findings.append(Finding(path, number, "dash", message))
+
+    return findings
+
+
+def looks_like_code(comment):
+    """True when a comment's text has the shape of code and no run of plain words."""
+    if not CODE_SHAPE.search(comment):
+        return False
+    bare = STRING_LITERAL.sub('""', comment)
+    for run in WORD_RUN.finditer(bare):
+        plain = [word for word in run.group(0).split() if word not in KEYWORDS]
+
+        # Two plain words in a row outside a literal: a sentence.
+        if len(plain) >= 2:
+            return False
+    return True
+
+
+def commented_code(path, text, lines=None, gating=True):
+    """Commented-out code outside a hidden block (6.1), and hidden blocks that say no why or are
+    not closed. `lines`: only these line numbers are reported (the changed ones); None: every one.
+    """
+    findings = []
+    start = 0
+    for number, line in enumerate(text.splitlines(), 1):
+        wanted = lines is None or number in lines
+        if start:
+            # Inside a hidden block: comment lines only, up to its end.
+            if HIDDEN_END.match(line):
+                start = 0
+            elif not LINE_COMMENT.match(line) and wanted:
+                findings.append(
+                    Finding(path, number, "hidden", "a hidden block holds only // lines", gating)
+                )
+            continue
+        opened = HIDDEN_START.match(line)
+        if opened:
+            start = number
+            if not opened.group(1).strip() and wanted:
+                message = "say why it is hidden and when it comes back"
+                findings.append(Finding(path, number, "hidden", message, gating))
+            continue
+        said = LINE_COMMENT.match(line)
+        if said and wanted and looks_like_code(said.group(1).strip()):
+            message = "no commented-out code; to hide it for a while, use a hidden block (6.1)"
+            findings.append(Finding(path, number, "commented-code", message, gating))
+    if start and (lines is None or start in lines):
+        findings.append(Finding(path, start, "hidden", "close the block with // hidden end", gating))
+    return findings
+
+
+def changed_lines(root, since, paths):
+    """Returns `{path: {line, ...}}` for the lines added or changed since `since`."""
+    return {
+        path: {n for first, last in hunks for n in range(first, last + 1)}
+        for path, hunks in changed_line_ranges(root, since, paths).items()
+    }
+
+
 def check_new_cpp(path, text, contract_stems):
     """The rules for a C++ file that did not exist at the base of the change."""
     findings = []
@@ -357,8 +523,50 @@ def check_new_cpp(path, text, contract_stems):
             findings.append(
                 Finding(path, number, "logging", "write through common/log.h, not to the console")
             )
+        findings += literal_findings(path, number, line)
+
+    for number, line in enumerate(strip_comments_and_strings(text, keep_strings=True).splitlines(), 1):
+        for message in LOG_MESSAGE.findall(line):
+            if not log_message_ok(message):
+                findings.append(
+                    Finding(path, number, "log-message", "start with a lower-case word, no full stop (17.3)")
+                )
 
     return findings
+
+
+def literal_findings(path, number, line):
+    """The naming and literal rules of sections 8.3, 10.3 and 10.5 on one line of code."""
+    findings = []
+
+    if GET_PREFIX.match(line) and not OTHER_LIBRARY_GET.search(line):
+        findings.append(Finding(path, number, "get-prefix", "no get_: name the reader for the noun (8.3)"))
+    if AUTO_NUMBER.search(line):
+        findings.append(Finding(path, number, "auto-number", "a number names its type, never auto (10.5)"))
+
+    for literal in HEX_LITERAL.findall(line):
+        digits = literal[2:].rstrip("uUlL")
+        suffix = literal[2 + len(digits):]
+
+        if literal[1] == "X" or digits != digits.upper() or suffix != suffix.lower():
+            message = f"{literal}: digits upper case, 0x and suffix lower (10.3)"
+            findings.append(Finding(path, number, "hex-case", message))
+
+    for literal in LONG_DECIMAL.findall(line):
+        findings.append(Finding(path, number, "digit-separator", f"{literal}: ' between thousands (10.3)"))
+
+    return findings
+
+
+def log_message_ok(message):
+    """True when a log message starts with a lower-case word or an acronym, and has no full stop."""
+    if message.endswith(".") and not message.endswith("..."):
+        return False
+
+    first = re.match(r"[A-Za-z]\w*", message)
+
+    # A leading placeholder, number or symbol is fine; a capital is fine only for an acronym.
+    return first is None or not first.group(0)[0].isupper() or first.group(0).upper() == first.group(0)
 
 
 def check_new_c(path, text):
@@ -449,6 +657,68 @@ def clang_format_findings(root, clang_format, paths, gating):
     return findings
 
 
+def changed_line_ranges(root, since, paths):
+    """Returns `{path: [(start, end), ...]}` for added or modified hunks since `since`."""
+    if not paths:
+        return {}
+    result = subprocess.run(
+        ["git", "diff", "-U0", "--no-color", since, "--", *sorted(paths)],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        print(f"touched lines: git diff failed: {result.stderr.strip()}", file=sys.stderr)
+        return {}
+
+    ranges = {}
+    current = None
+    for line in result.stdout.splitlines():
+        if line.startswith("+++ "):
+            target = line[4:]
+            current = target[2:] if target.startswith("b/") else None
+        elif line.startswith("@@") and current:
+            match = re.search(r"\+(\d+)(?:,(\d+))?", line)
+            if not match:
+                continue
+            start = int(match.group(1))
+            count = int(match.group(2)) if match.group(2) is not None else 1
+            if count > 0:
+                ranges.setdefault(current, []).append((start, start + count - 1))
+    return ranges
+
+
+def touched_line_findings_via_lines(root, clang_format, since, paths, gating):
+    """Fallback when git-clang-format is absent: runs clang-format --lines on each changed hunk."""
+    findings = []
+    for path, hunks in sorted(changed_line_ranges(root, since, paths).items()):
+        line_args = [f"--lines={start}:{end}" for start, end in hunks]
+        result = subprocess.run(
+            [*clang_format, "--dry-run", "-Werror", *line_args, path],
+            cwd=root,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0 and "support Objective-C" not in result.stderr:
+            reported = [
+                int(m.group(1))
+                for m in re.finditer(r":(\d+):\d+: (?:error|warning)", result.stderr)
+            ]
+            seen = set()
+            lines = [ln for ln in (reported or [hunks[0][0]]) if not (ln in seen or seen.add(ln))]
+            for line in lines:
+                findings.append(
+                    Finding(
+                        path,
+                        line,
+                        "format",
+                        "clang-format would change this changed line",
+                        gating=gating,
+                    )
+                )
+    return findings
+
+
 def touched_line_findings(root, clang_format, since, paths, gating):
     """Reports what git-clang-format would change on the lines changed since `since`."""
     if not paths:
@@ -458,8 +728,7 @@ def touched_line_findings(root, clang_format, since, paths, gating):
     binary = clang_format[-1]
     tool = shutil.which("git-clang-format") or str(Path(binary).with_name("git-clang-format"))
     if not Path(tool).exists():
-        print("touched lines: git-clang-format not found, skipped", file=sys.stderr)
-        return []
+        return touched_line_findings_via_lines(root, clang_format, since, paths, gating)
 
     command = [tool, "--binary", binary, "--diff", "--quiet", since, "--"] + sorted(paths)
     result = subprocess.run(command, cwd=root, capture_output=True, text=True)
@@ -495,11 +764,16 @@ def run(
     strict_touched=False,
     clang_format=None,
     getenv_exceptions=GETENV_EXCEPTIONS,
+    allocation_exceptions=None,
 ):
     """Checks the tree at `root` and returns the findings.
 
-    `getenv_exceptions` maps the files that may still read OPENRAC_ variables with getenv to why.
+    `getenv_exceptions` maps the files that may still read OPENRAC_ variables with getenv to why;
+    `allocation_exceptions` (ALLOCATION_EXCEPTIONS when None) the files that may allocate raw memory.
     """
+    if allocation_exceptions is None:
+        allocation_exceptions = ALLOCATION_EXCEPTIONS
+
     files = [path for path in tracked_files(root) if in_scope(path)]
     texts = {}
     for path in files:
@@ -514,9 +788,12 @@ def run(
         if not is_generated(text):
             findings += check_every_file(path, text)
     findings += check_getenv(texts, getenv_exceptions)
+    findings += check_allocation_exceptions(texts, allocation_exceptions)
 
     if since is None:
         return findings
+
+    findings += check_prose_dashes(root, since)
 
     stems = contract_stems(root)
     added = {path for path in added_files(root, since) if path in texts}
@@ -528,6 +805,8 @@ def run(
         findings += check_new_cpp(path, texts[path], stems)
     for path in new_c:
         findings += check_new_c(path, texts[path])
+    for path in sorted(added):
+        findings += commented_code(path, texts[path])
 
     tool = find_clang_format(clang_format)
     if tool is None:
@@ -542,11 +821,14 @@ def run(
         changed = git(root, "diff", "--name-only", "--diff-filter=M", since, "--", "port")
         changed = [path for path in changed if path in texts and not is_generated(texts[path])]
         findings += touched_line_findings(root, tool, since, changed, gating=strict_touched)
+        for path, lines in sorted(changed_lines(root, since, changed).items()):
+            findings += commented_code(path, texts[path], lines, gating=strict_touched)
 
     return findings
 
 
 def main(argv=None):
+    """Run the checks the command line asks for and return the exit code."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0].strip())
     parser.add_argument("--since", metavar="REF", help="apply the new-code rules to files added since REF")
     parser.add_argument("--touched", action="store_true", help="report formatting on lines changed since REF")

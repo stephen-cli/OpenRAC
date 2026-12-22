@@ -40,102 +40,9 @@ extern "C" {
 #define OPENRAC_MOD_API_MAJOR 1
 
 /* The interface's minor version, which this header describes. It grows when
- * something is added at the end of the table. 1.1 added script mods (the table
- * is unchanged), 1.2 the keyboard and mouse, 1.3 the pointer over the game's
- * picture (openrac_input.pointer_*), 1.4 the graphics context, extra views of
- * the game and a Vulkan device made with the mod (a VR headset, docs/views.md),
- * 1.5 entries in the game's front-end menu with a page of the mod's own, 1.6
- * the tick-boundary callback and warm in-session snapshot calls, 1.7 pages of
- * the game's own menus (its frames, list, text, prompt and sounds) and items of
- * the title's main menu, 1.8 play (multiplayer's calls): the game's phase and
- * level, the hero's pose, figures that look like the hero, a game started or a
- * level travelled to from code, and the player's saves, 1.9 the world: the
- * level's mobys listed, driven by a mod, posed, killed and made, a gate around
- * each moby's update with the hero standing in for another player, hits watched
- * and posted, eyes that keep mobys running, and the bolts, 1.10 optional
- * top-level desktop menu entries for mods, 1.11 a folder of the mod's own for
- * its files and the memory card slot the game in progress saves into, 1.12 the
- * hero moved by a mod (his update a hook point, his pose set), the collision
- * triangles around a place, props (meshes of the mod's drawn in the level),
- * sounds of the mod's own, the camera set by a mod, heat haze drawn over the
- * picture and text in the game's HUD, 1.13 touch pad action buttons: button
- * sets, icons, a mod's own context and hints, 1.14 the mods a party has to
- * agree on: each loaded mod and its settings listed, and rules a mod publishes
- * for the host's game that the same mod takes in the members' games, and what a
- * shared game needs of the port: a party's own save slot, progress shared
- * between players' games, a hero placed, held and revived, shots with more to
- * say, the level's mobys with their mission, a picture drawn over the game,
- * camera scripts and metal detector digs seen, the data packs applied, the
- * clipboard and a link, and which world a game's disc belongs to, 1.15 a mod's
- * own settings changed from the game (written into the launcher's list of mods)
- * and told when the launcher changes them while the game runs, 1.16 a mod's own
- * data kept with the game's saves, 1.17 the game's own collision query asked by
- * a mod (collision_line), 1.18 a prop fixed to a moby's joint (prop_attach),
- * 1.19 switches and choices in a mod's developer menu, which the menu turns
- * over at once, the game paused or not (developer_menu_switch), 1.20
- * explicit native Vulkan access through the manifest's "vulkan_queue" field,
- * 1.21 a hook point called as the game calls it, the mods' replacements
- * included (hook_entry), 1.22 render-only reward models, guest text,
- * sprite tint and pickup presentations, 1.23 a render-only material for one
- * moby (moby_material: a tint, or platinum), 1.24 obsidian, a third
- * material for moby_material, 1.25 energy, a fourth, which recolours the
- * effects a moby draws, and copies of a level's placed enemies
- * (moby_copy_check, moby_copy), 1.26 copies that wake and fight with
- * their squad (the table is unchanged: a 1.25 port's copies of a squad's
- * enemies never wake, so a mod asks for 1.26 before it makes them), 1.27
- * more room for spawned mobys (moby_pool_raise, moby_pool_status), 1.28
- * rows of a mod's tab in OpenRAC's menu to read, locked, with a value, a
- * progress bar or an icon (developer_menu_look), 1.29 the hero's weapons and
- * their shots: a shot fired, fired again and ended, a shot the game runs made
- * from a mod, a weapon's look, a moby frozen or slowed and a weapon's record
- * (on_weapon_fire, weapon_refire, on_shot_end, moby_spawn_live, weapon_look,
- * moby_status, weapon_record), 1.30 weapons whose targets are picked on
- * screen or not (weapon_ignore_culling), 1.31 a mod's overlay drawn over the
- * game's menus and scenes too (on_overlay_phases, openrac_overlay.phase), the
- * pad's button icons in the HUD's and the overlay's text, each shown as the
- * player's device has it (OPENRAC_UI_L1 ... OPENRAC_UI_RIGHT_STICK), and a
- * button's label for the device in use (button_label), 1.32 an independent RAC1
- * other-game reward display identity (OPENRAC_RAC1_OTHER_GAME_VISUAL; the table
- * is unchanged), and 1.33 props skinned with joint matrices of the mod's own
- * (prop_set_skin), blends that add to or subtract from the screen for the
- * overlay's rectangles and text (openrac_overlay.set_blend), a mesh of the
- * mod's drawn in place of a moby's model (model_create, moby_model_slot,
- * moby_model_class, moby_model_at), the game's camera shake (camera_shake), its
- * particle effects and 32 x 32 particle textures (particle_spawn_ex,
- * particle_texture_register), the data folder of an installed game declared in
- * the manifest's reads_games (game_data_dir), the gameplay camera's visibility
- * bypass (camera_visibility_bypass), and for Ratchet & Clank item id
- * reservation, ammo panel offsets and native-backed weapons
- * (rac1_reserve_item_ids, rac1_ammo_panel_offset, rac1_weapon_register,
- * rac1_weapon_grant), and 1.34 a paint material for moby_material that
- * recolours a moby over its own shading, with a glowing rim
- * (OPENRAC_MOBY_MATERIAL_PAINT, OPENRAC_MOBY_MATERIAL_PAINT_AT), a material on
- * every moby of a class, the menus' pictures of it too (moby_material_class),
- * and Going Commando's armour vendor as hook points
- * (rac2.armor_vendor.build_list, rac2.armor_vendor.buy, rac2.vendor.preview),
- * 1.35 what OpenRAC Editor's levels need: the pack's folder, the game's
- * language, the camera's field of view, the HUD hidden, the music's volume, any
- * moby's joints and sounds, the picture's air, slow motion, ties hidden,
- * animated props and a moby's spawn id, 1.36 sharper pictures of cells a mod
- * paints in a texture of the 2D layer, kept apart from the built-in key
- * prompts' (sharp_cells, openrac_sharp_page, openrac_sharp_cell), 1.37 the
- * pads' motors driven by a mod as the game's libvib drives them, each motor the
- * stronger of the game's and the mods' (set_motors), and an option of the
- * port's menu greyed out or made usable by a mod, by name (menu_option_set),
- * 1.38 an accent colour for the paint material, drawn on the model's own
- * strongly saturated texels, a visor or lamps
- * (OPENRAC_MOBY_MATERIAL_PAINT_ACCENT_AT), and 1.39 paint that draws the effects
- * a moby makes in its colour, and paint in weapon_look
- * (OPENRAC_MOBY_MATERIAL_PAINT_EFFECTS), 1.40 synchronous gameplay decision
- * queries (on_play_query), 1.41 pictures of a mod's own for its overlay, drawn
- * turned, tinted and kept in shape, and a call of the overlay under the game's
- * 2D (overlay_image_create, overlay_image_destroy, openrac_overlay.image,
- * image_quad, layer, aspect, OPENRAC_OVERLAY_UNDER_HUD), and 1.42 what mods
- * offer each other: a mod's services, tables of its own found by name and
- * version (service_provide, service_find, openrac_service), and a call once
- * every mod has loaded (on_mods_loaded).
- */
-#define OPENRAC_MOD_API_MINOR 42
+ * something is added to the interface. What each minor added:
+ * docs/reference/changelog.md (made from sdk/changes/). */
+#define OPENRAC_MOD_API_MINOR 43
 
 /* What collision_line tests (openrac_api.collision_line): the level's walls and
  * ground, the mobys (their collision meshes, and creatures' shapes on their
@@ -1318,6 +1225,29 @@ typedef struct openrac_sharp_page {
     int32_t count;
 } openrac_sharp_page;
 
+/* openrac_text.kind: what `key` names. Since 1.43. */
+/* A text id of the game's (Ratchet & Clank: msg_string's, the help messages'). */
+#define OPENRAC_TEXT_ID 0u
+/* A line the game has no id for (Ratchet & Clank: the subtitles of the travel scenes), by its
+ * text in the disc's first language: the 32-bit FNV-1a of its bytes, without the 0 that ends it
+ * (offset basis 2166136261, prime 16777619). */
+#define OPENRAC_TEXT_LINE 1u
+/* A caption the game shows as a picture (Ratchet & Clank: 0 to 18 the caption of the flight to that
+ * level, "Planet Novalis"; 0x100 + k the story's caption k, 0 to 16, "Approaching Planet
+ * Veldin..."): the port draws the text in the game's large font, as the disc's pictures are drawn,
+ * for every language; a line break starts another line. */
+#define OPENRAC_TEXT_CAPTION 2u
+
+/* One text of a mod's table (openrac_api.text_table). Since 1.43. */
+typedef struct openrac_text {
+    /* OPENRAC_TEXT_ID, OPENRAC_TEXT_LINE or OPENRAC_TEXT_CAPTION. */
+    uint32_t kind;
+    /* The id, the line's hash, or the level. */
+    uint32_t key;
+    /* What the game shows instead, in its own bytes, ending with a 0. */
+    const char* text;
+} openrac_text;
+
 /* The most joints one hero_set_joints call turns. Since 1.12. */
 #define OPENRAC_JOINT_OFFSETS_MAX 128
 
@@ -1379,6 +1309,37 @@ typedef struct openrac_hud_text {
 
 /* The most HUD lines the mods together show at once. Since 1.12. */
 #define OPENRAC_HUD_TEXTS_MAX 16
+
+/* openrac_card.icon: the mark and colour at a card's left. Since 1.43. */
+/* The menu's three bars, in the accent: a hint, a mod's line. */
+#define OPENRAC_CARD_INFO 0u
+/* A tick, green: something done. */
+#define OPENRAC_CARD_DONE 1u
+/* An exclamation mark, amber: something the player can do something about. */
+#define OPENRAC_CARD_WARNING 2u
+/* A cross, red: something that failed. */
+#define OPENRAC_CARD_ERROR 3u
+/* A lightning bolt, violet: something happening in the game now, such as a timed event. */
+#define OPENRAC_CARD_BOLT 4u
+
+/* A card at the top of the screen (openrac_api.play_card), drawn as the port's own messages. The
+ * port copies the strings. Since 1.43. */
+typedef struct openrac_card {
+    /* sizeof(openrac_card), set by the mod. */
+    uint32_t size;
+    /* The first line (UTF-8), bold; at most two lines, wrapped. Null or "" takes the card away. */
+    const char* title;
+    /* A quieter line under it (UTF-8), at most three lines; null or "" for none. */
+    const char* text;
+    /* OPENRAC_CARD_*. */
+    uint32_t icon;
+    /* Seconds on screen, counted while the card shows; 0 keeps it until the mod changes it or takes
+     * it away. A later call with another title or time starts the count again. */
+    float seconds;
+    /* The bar along the card's bottom: 0 (empty) to 1 (full), set by the mod as it goes (a timed
+     * event's time left, say). Below 0: the time left of `seconds`, or no bar when that is 0. */
+    float progress;
+} openrac_card;
 
 /* ------------------------------------------------------------------------------------------ *
  * Callbacks
@@ -3519,6 +3480,23 @@ typedef struct openrac_api {
         uint32_t min_version,
         openrac_service* out
     );
+
+    /* Shows a card at the top of the screen, as the port's own messages (openrac_card: a title, a
+     * quieter line, an icon, a time and a bar). `key` is the mod's name for the card: a later call
+     * with the same key updates it in place, and a null card or an empty title takes it away. Cards
+     * wait while the menu is out; they go with the mod when it unloads. Returns OPENRAC_OK, or OPENRAC_E_UNKNOWN for no key, an icon this port lacks or a card of a
+     * size it cannot read. Since 1.43. */
+    int (*play_card)(openrac_mod* mod, const char* key, const openrac_card* card);
+    /* The game's texts as the mod gives them (openrac_text): replaces the mod's table with `texts`
+     * (count 0 clears it; the port copies them). Each text is in the game's own bytes, as the
+     * game's text has them, at most 1,023 bytes. Wherever the game shows a text the table has, by
+     * its id or by its original line, it shows the mod's, copied into game memory at its first
+     * showing (the game's own when the port's string region is nearly full); a text of two mods'
+     * tables is the one of the mod that set its table first. Ratchet & Clank only for now: its
+     * msg_string, help window and travel scenes' subtitles. Any time. Returns OPENRAC_OK, or
+     * OPENRAC_E_UNKNOWN for no mod, another game, a count below 0, a null array with a count, a
+     * null or too long text or an unknown kind (nothing changes then). Since 1.43. */
+    int (*text_table)(openrac_mod* mod, const openrac_text* texts, int count);
 } openrac_api;
 
 /* ------------------------------------------------------------------------------------------ *

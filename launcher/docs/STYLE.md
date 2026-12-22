@@ -117,7 +117,9 @@ follows the same rules.
 
 The site has no status colours; the launcher adds `--ok` (`#8fd694`), `--warn`
 (amber) and `--err` (`#ff8a7a`), used only in pills and messages. The theme is
-dark only, as the site is.
+dark only, as the site is. A mod's check label (`TrustLabel.svelte`) is an amber
+icon and plain text; only "Not checked" is in `--err`, on a faint `--err`
+fill, so it stands out in a list (the site does the same).
 
 These are the "OpenRAC" theme. The other themes (Settings → General: OLED
 black, Nord, Catppuccin Mocha) live in `src/lib/palettes.json`, read by
@@ -287,7 +289,45 @@ the click puts it back. With reduced motion the game starts at once.
 On Android a game's page has no Play, Mods switch or menu (they are beside the
 disc); its band has a "‹ Games" button.
 
-## A game's picture
+## Christmas theme
+
+Settings, General, **Christmas mode** (on by default): snow falls behind the
+pages and a string of soft gold lights hangs along the top
+(`Snowfall.svelte`, `lib/snow.ts`). On Android the lights hang instead on a
+short wire across the picked disc that turns with it (`DiscGarland.svelte`,
+`lib/discGarland.ts`): each light hangs on a string and swings as a pendulum
+when the disc turns or the wheel moves; lights that meet knock with a soft glass
+"tink" (`lib/baubleSound.ts`), more often and a little louder the faster the
+disc turns, never loud. About two in five flakes fall behind Games' wave, for
+depth. The launcher keeps its own colours (user decision: palettes that repaint
+the UI were rejected). It must never get in the way:
+
+- Behind every panel and control. Text is never under a flake.
+- Many small, faint flakes (`--text` at 28 to 48 %, so they never read as
+  text), three depths and a few slowly turning crystals. Never a big flake.
+- No light hangs behind the header's logo, tabs or buttons: the wire runs only
+  in the gaps between them, the lights spread evenly, and it fades at each end.
+- The lights are three soft golds, the launcher's own, small, and fade slowly
+  between 55 and 100 %. Never a blink.
+- As the wheel of discs turns, the snow drifts with it and falls faster, as the
+  wave does.
+- On desktop a click on a light rings it with the same soft glass sound and
+  sets it swinging on its short string. A click on a button or link never
+  does.
+- Turning it on or off never pops: the snow fades (1.2 s in, 0.7 s out), the
+  hat drops onto the logo and lifts off. The disc's lights come up as the
+  wheel brings a disc to the middle and go as it leaves.
+- The disc's lights lie inside the disc, so they move with it exactly. Their
+  strings always hang down on screen, even while the wheel tilts the disc.
+- Light on weak devices: the snow draws at most 30 frames a second and the
+  page sleeps between them (a timer, not a frame loop that skips). Its canvas
+  has at most 3 million pixels. If drawing gets slow or frames come late, the
+  snow thins out, down to 60 flakes. The disc's lights draw every frame only
+  while the disc moves or a light swings, else 30 a second. Resizing keeps
+  the flakes where they are.
+- When the window loses focus the snow slows to a stop in about a second and
+  nothing is drawn; hidden, it stops at once.
+- With the system's reduced motion on, the snow and the lights stand still.
 
 Each game has three pictures in `public/img/`, under the site's names (`rac1`,
 `gc`, `uya`, `deadlocked`, `size-matters`, `sac`), listed in `src/lib/media.ts`:
@@ -336,6 +376,19 @@ there when it is added.
   anything that removes set apart at the end in `--err`.
 - A panel holds rows, not more boxes: lists are rows with a `--line` rule
   between them (`SaveManagerBlock.svelte`).
+- A game's page, under the band (desktop and Android): three tiles in a row
+  (Saves, Backups, Logs; `GameTiles.svelte`, user decision), each a card with
+  its name, a number in `--font-head` and one line. The picked tile is
+  `--on-fill` with its name in `--amber`; its panel opens under the row, full
+  width.
+- The desktop's band (user decision): the name on the left, the actions in a
+  column on the right: Play and its menu (48 px), under them Mods and Textures,
+  half the column each (40 px, short names). No "Last played" line. On
+  Android's Games tab the two switches also split the width of the buttons
+  above them.
+- The year and region over a game's name (`RegionChip.svelte`, "2002 · PAL")
+  look the same on the desktop and Android. When two discs of the game are
+  known, it is a chip with a caret that opens the list of regions.
 - A state is a dot and a few words, or a tick; a pill only where a list of
   states has to be scanned (the developer pages, Tasks).
 - What only a contributor reads (serials, percentages, file names, paths) is

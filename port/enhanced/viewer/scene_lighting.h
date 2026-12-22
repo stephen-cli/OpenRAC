@@ -91,6 +91,7 @@ public:
     bool deformation_active() const override;
 
     bool prepares_atmosphere_chain() const override { return true; }
+
     bool atmosphere_wanted(const renderer::FrameInput&) const override;
     void prepare_atmosphere(
         const scene::LevelScene&,
@@ -118,7 +119,7 @@ public:
     std::array<float, 3> sky_tint(std::uint32_t model, int slot) const override;
     std::string early_fragment(std::string source) const override;
 
-    bool coverage_view() const override { return m_probes.mode == 4; }
+    bool coverage_view() const override { return mode() == 4; }
 
     int probe_mode_for_layer(scene::Layer layer, bool all_static_receivers) const override {
         return m_probes.mode_for_layer(layer, all_static_receivers);
@@ -126,6 +127,9 @@ public:
 
     // Resolves the primary sunlight override for direct lighting and shadows.
     renderer::Vec3 sunlight_direction(renderer::Vec3 authored) const override;
+    renderer::Vec3 default_sunlight_direction(renderer::Vec3 authored) const override;
+    std::optional<renderer::Vec3> sunlight_colour() const override;
+    std::optional<std::array<float, 2>> directional_light_gains() const override;
 
     bool early_supported() const override;
 
@@ -137,11 +141,14 @@ public:
     bool active() const override;
     int mode() const override;
     void set_mode(int mode) override;
+    void set_review_view(std::optional<int> view) override;
+    void set_coverage_view(std::optional<bool> shown) override;
     void set_lighting(bool enabled, float multiplier) override;
     void set_material_overrides(bool enabled) override;
     void set_bias(float normal, float view) override;
     void set_sunlight_direction(std::optional<renderer::Vec3> direction) override;
-    void set_spheres(bool shown) override;
+    void set_sunlight_colour(std::optional<renderer::Vec3> colour) override;
+    void set_spheres(bool shown, bool show_invalid) override;
     void set_area_lights(bool shown) override;
     void set_medial_axis_debug(bool shown) override;
     void set_environment_probe_debug(bool shown) override;
@@ -163,7 +170,7 @@ public:
         const renderer::Camera* camera,
         bool depth_matched
     ) const override;
-    bool render_early(
+    renderer::EarlyLightingCache render_early(
         unsigned depth,
         const renderer::FrameInput& input,
         const renderer::RenderTarget& target,
@@ -198,26 +205,49 @@ private:
     void bind_surface_material(
         const renderer::Shader& shader, std::uint32_t model, int slot, const scene::Material& source
     ) const;
+    // Sets the dielectric specular of `response` at the uniform `dielectric`, or turns it off.
+    void bind_dielectric(
+        const renderer::Shader& shader, int dielectric, const enhanced::MaterialResponse* response
+    ) const;
+    // Binds the wetness and fur of `response` for slot `slot` of `model`.
+    void bind_response_wetness(
+        const renderer::Shader& shader,
+        std::uint32_t model,
+        int slot,
+        const enhanced::MaterialResponse& response
+    ) const;
+    // Sets the reflection, and the glass of a glass surface, of `source` on `model`.
+    void bind_reflection_material(
+        const renderer::Shader& shader,
+        std::uint32_t model,
+        const scene::Material& source,
+        const enhanced::MaterialResponse* response
+    ) const;
+    // Lists the chrome moby classes of `level` for the material pane and remembers each model's
+    // class.
+    std::vector<enhanced::ReflectionSubject> reflection_subjects(const scene::LevelData& level);
+    // Loads the foliage and material overrides of `level`; a level without them still runs.
+    void load_materials(const scene::LevelData& level);
     std::map<std::uint32_t, int>
         m_reflection_classes;  // Authored object identity for chrome overrides.
 #ifdef OPENRAC_LIGHT_AUTHORING
-    std::string m_attachment_error;  // Deduplicates malformed-profile/capacity diagnostics.
-    enhanced::ObjectLights m_object_lights;
+    std::string m_attachment_error;          // Deduplicates malformed-profile/capacity diagnostics.
+    enhanced::ObjectLights m_object_lights;  // Authored lights carried by objects.
 #endif
     enhanced::LocalLights m_local_lights;  // Render-thread table and complete tile masks.
     enhanced::FurMaterialSettings
         m_default_fur;  // Render-thread session defaults, snapped once per frame.
     enhanced::WetnessMaterialSettings
-        m_default_wetness;  // Render-thread defaults for unoverridden slots.
-    enhanced::HeroWetness m_wetness;
+        m_default_wetness;                  // Render-thread defaults for unoverridden slots.
+    enhanced::HeroWetness m_wetness;        // Hero wetness state.
     bool m_material_overrides = true;       // The viewer enables appearance by default.
     enhanced::MaterialRuntime m_materials;  // Unified typed bindings and sparse authoring state.
     enhanced::FoliageMaterials m_foliage;   // Reviewed per-material thin-sheet response.
-    enhanced::HeroFur m_fur;
-    enhanced::WaterFloat m_water_float;
-    enhanced::Atmosphere m_atmosphere;
-    ProbeLighting m_probes;          // The level's probe bake on the GPU.
-    EarlyLighting m_early_lighting;  // The early-lit world's per-pixel lighting.
+    enhanced::HeroFur m_fur;                // Hero fur state.
+    enhanced::WaterFloat m_water_float;     // Floating objects on the water.
+    enhanced::Atmosphere m_atmosphere;      // Fog and sky scattering.
+    ProbeLighting m_probes;                 // The level's probe bake on the GPU.
+    EarlyLighting m_early_lighting;         // The early-lit world's per-pixel lighting.
 };
 
 // Registers a SceneLighting with `scene`, replacing what it had, and returns it.

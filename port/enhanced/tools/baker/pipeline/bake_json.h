@@ -2,6 +2,7 @@
 // Copyright (c) 2026 the OpenRAC contributors
 //
 // Bounded JSON and source identities shared by native level preparation and planning.
+
 #pragma once
 
 #include <cstdint>
@@ -20,8 +21,8 @@ namespace openrac::lighting::bake_json {
 using Object = std::map<std::string, json::Value, std::less<>>;
 // Emits a parsed JSON value with stable member ordering and round-trip numeric precision.
 std::string json_text(const json::Value& value);
-// Reads a required object, rejecting invalid JSON and sources larger than 64 MiB.
-json::Value document(const std::filesystem::path& path);
+// Reads a required object (or an array when allowed), rejecting invalid JSON and oversized sources.
+json::Value document(const std::filesystem::path& path, bool allow_array = false);
 // Reads an optional object; an absent file has no fields, while malformed present input is rejected.
 Object optional_object(const std::filesystem::path& path);
 // Builds an immutable JSON object from owned mutable fields.

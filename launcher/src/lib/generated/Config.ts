@@ -20,12 +20,6 @@ docker: string | null,
  */
 developer: boolean, 
 /**
- * Up Your Arsenal (rac3) is still in development: its build, set-up and Play stay blocked
- * until a developer turns this on, after the launcher's three confirmations (Settings,
- * Developer). Default off.
- */
-rac3Dev: boolean, 
-/**
  * The save editor shows every field of a save, raw bytes included (for debugging). Off, the
  * player's safe set only.
  */
@@ -101,6 +95,10 @@ theme: string,
  */
 gameColors: boolean, 
 /**
+ * The Christmas theme: gentle snow falling behind the launcher's pages. On by default.
+ */
+christmasTheme: boolean, 
+/**
  * The game writes a detailed log (OPENRAC_LOG=verbose): level loads, controller changes,
  * what the port is missing. Off by default, so a log stays small.
  */
@@ -130,13 +128,13 @@ playWithMods: boolean,
  */
 crashesSeen: { [key in string]: number }, 
 /**
- * For developers whose launcher knows more than one disc of a game: the version each
- * game's page plays (`rac1` -> `rac1/ntsc`). Used only with developer tools on
- * (disc_choice.rs); without one, the disc set up, as for a player.
+ * When the launcher knows more than one disc of a game: the version each game's page plays
+ * (`rac1` -> `rac1/ntsc`), picked with the region chip (disc_choice.rs); without one, the
+ * disc set up.
  */
 discChoice: { [key in string]: string }, 
 /**
- * For developers: the image each version was last set up from (`rac1/ntsc` -> the .iso), so
+ * The image each version was last set up from (`rac1/ntsc` -> the .iso), so
  * the disc switch offers that version without a games folder (disc_choice.rs). An image
  * moved, deleted or now another disc is not offered.
  */
@@ -186,4 +184,17 @@ autoUpdateMods: boolean,
  * Removing a mod removes the dependencies the launcher installed for it that nothing else
  * needs (default true); the player's own are asked about.
  */
-cleanupUnusedDeps: boolean, };
+cleanupUnusedDeps: boolean, 
+/**
+ * Authors of Not checked mods the player said they trust (lower-case GitHub logins): asked
+ * once per author when such a mod runs code (index.rs `IndexMod::trust_key`).
+ */
+trustedAuthors: Array<string>, 
+/**
+ * The Mods tab's "Before you install mods" window was read.
+ */
+modsIntroSeen: boolean, 
+/**
+ * Show only mods OpenRAC checked (OpenRAC, Verified, Trusted author).
+ */
+checkedOnly: boolean, };

@@ -2659,7 +2659,7 @@ dependencies = [
 
 [[package]]
 name = "openrac-launcher"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "openrac-launcher-core",
  "serde",
@@ -2676,7 +2676,7 @@ dependencies = [
 
 [[package]]
 name = "openrac-launcher-core"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "base64 0.23.1",
  "chd",
@@ -2693,7 +2693,7 @@ dependencies = [
 
 [[package]]
 name = "openrac-launcher-ios"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "openrac-launcher-core",
  "serde",
@@ -5860,8 +5860,3 @@ dependencies = [
  "syn 3.0.6",
  "winnow 1.0.4",
 ]
-
-[[patch.unused]]
-name = "zip"
-version = "4.6.1"
-source = "git+https://github.com/zip-rs/zip2?tag=v4.6.1#56fa5f6e1f3e29d747e5875867e7a647aa612b8c"

@@ -8,6 +8,7 @@
   import LaunchScreen from "$components/LaunchScreen.svelte";
   import ModSetReview from "$components/ModSetReview.svelte";
   import ModUpdateModal from "$components/ModUpdateModal.svelte";
+  import Snowfall from "$components/Snowfall.svelte";
   import Toasts from "$components/Toasts.svelte";
   import UpdateModal from "$components/UpdateModal.svelte";
   import WaveBackdrop from "$components/WaveBackdrop.svelte";
@@ -173,20 +174,18 @@
     // ?page=tasks (and ?version=rac1/pal) open a page directly: handy for screenshots.
     // ?page=develop opens Develop on ?version, or on ?develop=checkout|console.
     const params = new URLSearchParams(location.search);
+    const version = params.get("version");
+    const page = params.get("page") as Page | null;
+
+    // The game and the page now, before start() reads the settings (it keeps a game already
+    // named). Set once the start was over, they undid a disc picked or a page opened meanwhile.
+    if (version) app.version = version;
+    if (page && page !== "develop") app.page = page;
+    else if (version && !page) app.page = "game";
 
     void start()
       .then(() => {
-        const version = params.get("version");
-
-        if (version) {
-          app.version = version;
-          app.page = "game";
-        }
-
-        const page = params.get("page") as Page | null;
-
         if (page === "develop") openDevelop(params.get("develop") ?? version ?? undefined);
-        else if (page) app.page = page;
         // ?update&modal=update: the update window open on the preview's update (mock.ts).
         if (params.get("modal") === "update") app.showUpdateModal = true;
         // The installed mods are looked at once a day, where they came from a link: what is found
@@ -250,6 +249,8 @@
         <WaveBackdrop shift={shelfWave.shift} still={reduced} />
       </div>
     {/if}
+    <!-- The Christmas theme's snow, behind the pages and over the wave. -->
+    {#if app.config.christmasTheme}<Snowfall still={reduced} shift={shelfWave.shift} />{/if}
     <!-- The first run has the bar with only the name (Android's rail is only its tabs). -->
     {#if app.config.setupComplete}<Header shown={page} />{:else if !onAndroid}<Header setup />{/if}
     <main bind:this={view}>
@@ -291,6 +292,8 @@
 
   .shell {
     position: relative;
+    /* The wave's and the snow's z-index: -1 stay above the window's ground. */
+    isolation: isolate;
     height: 100%;
     display: flex;
     flex-direction: column;
@@ -318,8 +321,6 @@
      (Header.svelte). */
   :global(html[data-platform="android"]) .shell {
     flex-direction: row;
-    /* The wave's z-index: -1 (above) stays above the window's ground. */
-    isolation: isolate;
     /* Nothing beside the page scrolls the window: no strip of the background under the rail. */
     overflow: hidden;
   }

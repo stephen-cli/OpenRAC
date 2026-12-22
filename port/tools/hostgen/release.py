@@ -108,11 +108,13 @@ def _between(versionmap: Path):
 
 
 def core(kind: str, level: int | None, address: int, tag: str | None = None) -> str:
+    """A name's core: kind, tag, level and address, in one spelling."""
     kind = "func" if kind == "FUN" else kind
     return f"{kind}_{tag + '_' if tag else ''}{f'L{level:02d}_' if level is not None else ''}{address:08X}"
 
 
 def read_boot(path: Path) -> list[tuple[str, int, int]]:
+    """The rows of a boot functions.tsv: name, address and size."""
     rows = []
     for line in path.read_text().splitlines():
         cols = line.split("\t")
@@ -123,6 +125,7 @@ def read_boot(path: Path) -> list[tuple[str, int, int]]:
 
 
 def read_levels(path: Path) -> list[tuple[str, str, int, list[tuple[int, int]]]]:
+    """The rows of a levels functions.tsv: name, kind, size and places."""
     rows = []
     for line in path.read_text().splitlines():
         cols = line.split("\t")
@@ -296,6 +299,8 @@ class Release:
         self.release_places: dict[str, dict[int, int]] = {}
         # The decompilation's readable names (names.h): readable name -> the primary's address name.
         self.readable: dict[str, str] = {}
+        # The release's own tag (PAL, US2): its own data names are at its addresses already.
+        self.own_tag: str | None = None
 
     def _readable_of(self) -> dict[str, list[str]]:
         """The primary's address name -> its readable names (self.readable inverted)."""
@@ -384,6 +389,10 @@ class Release:
     def _one(self, m: re.Match) -> str:
         key = core(m.group(1), int(m.group(3)) if m.group(3) else None, int(m.group(4), 16), m.group(2))
         new = self.names.get(key)
+        if new is None and m.group(1) == "D" and self.own_tag and m.group(2) == self.own_tag:
+            # A datum of the release's own the table has no row for (D_PAL_L00_001B0800): its name
+            # states its address in the release, so it is that address without the tag.
+            return m.group(0).replace(f"_{self.own_tag}_", "_", 1)
         if new is None:
             return m.group(0)
         return "FUN" + new[4:] if m.group(1) == "FUN" and new.startswith("func_") else new
@@ -511,6 +520,7 @@ def configured(source: Path, config_dir: Path, cfg: dict) -> Release | None:
     table.readable = primary_aliases(source, cfg)
     if r.get("version") in RAC2_RELEASES:
         table.read_level_local(source, r["version"])
+        table.own_tag = RAC2_RELEASES[r["version"]]["tag"]
     if r.get("splice"):
         table.read_splices(source, r["splice"], RAC1_RELEASES.get(r["version"], {}).get("tag"))
     return table
@@ -519,6 +529,7 @@ def configured(source: Path, config_dir: Path, cfg: dict) -> Release | None:
 # ---------------------------------------------------------------- building the table
 
 def build_rac2(source: Path, version: str, versionmap: Path | None, uses: Counter, pair_hooks: bool = True) -> dict:
+    """A Going Commando release's table of names, built from the decompilation's catalogues."""
     us, rel = RAC2_RELEASES["us"], RAC2_RELEASES[version]
     tag = rel["tag"]
     evidence: Counter = Counter()
@@ -1268,6 +1279,7 @@ def check_gone(source: Path, table: dict, readable: dict[str, str], sources: lis
 
 def used_tokens(source: Path, sources: list[str], skip: list[str] = (),
                 readable: dict[str, str] | None = None) -> Counter:
+    """How often each identifier is used in the decompilation's sources."""
     out: Counter = Counter()
     word = re.compile(r"(?<![\w])[A-Za-z_]\w*")
     for d in sources:
@@ -1285,6 +1297,7 @@ def used_tokens(source: Path, sources: list[str], skip: list[str] = (),
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run the build or name command and return the exit code."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build", help="write the release's table from a built decompilation")

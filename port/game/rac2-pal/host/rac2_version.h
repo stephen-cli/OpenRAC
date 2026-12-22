@@ -74,7 +74,9 @@
 #define RAC2_ADDR_0x001AE128u 0x001AE1A0u /* the same instruction of the paired function */
 #define RAC2_ADDR_0x001AE138u 0x001AE1B0u /* the release's build */
 #define RAC2_ADDR_0x001AE900u 0x001AE970u /* the release's build */
+#define RAC2_ADDR_0x001B1598u 0x001B1598u /* versionmap: exact */
 #define RAC2_ADDR_0x001B15A0u 0x001B15A0u /* versionmap: exact */
+#define RAC2_ADDR_0x001B15A8u 0x001B15A8u /* versionmap: exact */
 #define RAC2_ADDR_0x001B15FCu 0x001B15FCu /* versionmap: exact */
 #define RAC2_ADDR_0x001B1608u 0x001B1608u /* versionmap: exact */
 #define RAC2_ADDR_0x001B160Cu 0x001B160Cu /* versionmap: exact */
@@ -146,7 +148,6 @@
 #define RAC2_LADDR_00_0x00255BA0u 0x00255BE0u /* the release's build */
 #define RAC2_LADDR_00_0x00262570u 0x00262570u /* versionmap: exact */
 /* Constants of the game's code (RAC2_K): the same instruction's in this release. */
-#define RAC2_K_PICTURE_TOP 16 /* the lines the 416-line picture sits below the top of the 2D screen (PAL: 448 lines) */
 #define RAC2_K_CAMERA_CURSOR 0x2D8 /* v1.01 0x2A8; func_0033C738 as func_0033E608: 4 instructions */
 #define RAC2_K_HELP_0 0xBB7 /* v1.01 0x2DA6; word 0 of the table at 0x00265030 (v1.01's 0x002652B0) */
 #define RAC2_K_HELP_1 0xBB8 /* v1.01 0x2DA7; word 1 of the table at 0x00265030 (v1.01's 0x002652B0) */
@@ -157,7 +158,9 @@
 #define RAC2_K_HELP_6 0xBBF /* v1.01 0x2DAC; word 6 of the table at 0x00265030 (v1.01's 0x002652B0) */
 #define RAC2_K_HELP_7 0x0 /* v1.01 0x2DAE; word 7 of the table at 0x00265030 (v1.01's 0x002652B0) */
 #define RAC2_K_HELP_8 0xC2C /* v1.01 0x2E1C; word 8 of the table at 0x00265030 (v1.01's 0x002652B0) */
-#define RAC2_K_HUD_BOLT_TEXT 0x22C /* v1.01 0x21C; func_0034CEA0 as func_0034F068: 1 instructions */
+#define RAC2_K_BOLT_PANEL_TEXT 0x248 /* v1.01 0x238; func_0034DB98 as func_0034FD60: the panel's HudText */
+#define RAC2_K_BOARD_HINT_TEXT (-1) /* v1.01 0x2F5B; PAL draws the board's top line in the small font (func_PAL_L02_003C80F8) */
+#define RAC2_K_BOARD_MISS_TEXT (-1) /* v1.01 0x2F5C; as above */
 #define RAC2_K_LIST_CURSOR 0x130 /* v1.01 0x130; func_00342118 as func_00344180: 1 instructions */
 #define RAC2_K_LIST_ICON 0x17C /* v1.01 0x17C; func_00341A88 as func_00343AF0: 1 instructions */
 #define RAC2_K_LIST_ICON_SHEET 0x1C4 /* v1.01 0x1C4; func_00341A88 as func_00343AF0: 2 instructions */
@@ -168,6 +171,7 @@
 #define RAC2_K_LIST_TITLE_BAR 0x98 /* v1.01 0x98; func_00341C20 as func_00343C88: 1 instructions */
 #define RAC2_K_LIST_TITLE_TEXT 0x1D0 /* v1.01 0x1D0; func_00341C20 as func_00343C88: 1 instructions */
 #define RAC2_K_MAIN_LIST_OFFSET 0x3EA78 /* v1.01 0x3E430; func_002D5748 as func_002D6320: 1 instructions */
+#define RAC2_K_MEGATURRET_PAL 0x1 /* v1.01 0x0; by hand: PAL's own Mega Turret update steps the unfold 1.2 a tick and misses its 6.5 (host/megaturret_pal.c) */
 #define RAC2_K_MAP_MARKERS 0x1 /* v1.01 0x1; by hand: PAL's map (func_PAL_00296870, src/pal/game/00296870-map-g8.c) is v1.01's DrawMapOverlay C, which draws no Mapper markers: the port draws v2.00's (host/map_markers.c) */
 #define RAC2_K_OPTIONS_LIST_OFFSET 0x3E810 /* v1.01 0x3E1D8; func_002D58A0 as func_002D6478: 1 instructions */
 #define RAC2_K_PAUSE_LIST_COUNT 0x1CC /* v1.01 0x1CC; by hand: func_00341610 as func_00343690: sw $a0, 0x1CC($s0) at +0x7c, as v1.01's at +0x74 (the list's count) */
@@ -176,6 +180,7 @@
 #define RAC2_K_PAUSE_LIST_OFFSET 0x3C210 /* v1.01 0x3BE08; func_0029C4C0 as func_0029CE58: 1 instructions */
 #define RAC2_K_PAUSE_LIST_WHICH 0x31C /* v1.01 0x2FC; func_00341610 as func_00343690: 1 instructions */
 #define RAC2_K_PAUSE_OPTIONS_ROWS 0x7 /* v1.01 0x8; by hand: func_00341610 as func_00343690: addiu $v1, $zero, 0x7 at +0x5c for v1.01's 0x8 (the Options list's rows, list 1) */
+#define RAC2_K_PICTURE_TOP 0x10 /* v1.01 0x0; by hand: the lines the 416-line picture sits below the top of the 2D screen (PAL: 448 lines) */
 #define RAC2_K_PLANET_INFO_COUNT_BUFFER 0x6C0 /* v1.01 0x600; func_0033ED88 as func_00340D78: 1 instructions */
 #define RAC2_K_PLANET_INFO_COUNT_LABEL 0xBCC /* v1.01 0x2DBB; func_0033ED88 as func_00340D78: 1 instructions */
 #define RAC2_K_PLANET_INFO_COUNT_TITLE 0x578 /* v1.01 0x4E8; func_0033ED88 as func_00340D78: 1 instructions */

@@ -1,6 +1,6 @@
 # OpenRAC Launcher
 
-[![checks](https://github.com/OpenRAC/OpenRAC/actions/workflows/checks.yml/badge.svg)](https://github.com/OpenRAC/OpenRAC/actions/workflows/checks.yml)
+[![checks](https://ci.openrac.dev/api/v1/badges/1/status.svg?branch=develop)](https://ci.openrac.dev/repos/1)
 [![openrac.dev](https://img.shields.io/badge/community-openrac.dev-e8a317)](https://openrac.dev/)
 [![Discord](https://img.shields.io/badge/Discord-join%20us-5865F2?logo=discord&logoColor=white)](https://discord.gg/Sfd2B54PDG)
 
@@ -21,7 +21,7 @@ button says what is still missing.
 An installed launcher needs only your disc image. Its installer carries the
 game built for your system, the set-up and level tools, and a Python to run
 them ([tools/bundle_standalone.py](../tools/bundle_standalone.py), put
-together by the [launcher workflow](../.github/workflows/launcher.yml)). The
+together by the [dev build](../.crow/scripts/dev-build.sh)). The
 launcher uses this copy when it finds no OpenRAC checkout; a contributor's
 checkout comes first. With the copy there is nothing to build: pick the
 disc, prepare the levels, Play.
@@ -82,8 +82,8 @@ the game you used last.
   folder: `%LOCALAPPDATA%\openrac` on Windows,
   `~/Library/Application Support/OpenRAC` on macOS, `$XDG_DATA_HOME/openrac`
   or `~/.local/share/openrac` on Linux. Each slot shows its planet, bolts and
-  save time, with backups you can restore. **Open folder** opens that
-  folder. **Edit** opens a slot in the save editor: planet, bolts, health
+  save time, with backups you can restore. Its folder is in Settings,
+  **Files**. **Edit** opens a slot in the save editor: planet, bolts, health
   upgrades, weapons, gadgets, ammo, gold weapons, gold bolts, planets and
   skill points. **Advanced save editing** adds every field and the raw bytes.
   The editor will not write while the game runs, backs up the card before
@@ -97,7 +97,15 @@ the game you used last.
   **Import saves from PCSX2**, in the game's menu, copies the game's saves
   from a PCSX2 memory card (a `.ps2` file, or a folder card's
   `_pcsx2_superblock`) onto the card, after a backup of what was there.
-  **Export** and **Import**, on the Saves panel, carry saves to another
+  Ratchet & Clank and Going Commando also offer **PCSX2 folder card (.zip)**
+  in the Export dialog. It includes all save slots and the PS2 card files
+  while keeping OpenRAC metadata on the source card. Close both games, back up
+  the existing PCSX2 folder card, and extract the game's folder into it. Replace
+  that game's old folder with
+  the exported folder rather than merging files, which can leave old metadata.
+  This is a one-time copy, not live synchronization, a `.ps2` image, or an
+  OpenRAC import file. Keep the source card and its mod data in OpenRAC.
+  Normal **Export** and **Import** carry saves and their mod data to another
   computer or phone: Export puts all saves, or one slot, in one `.zip` where
   you choose; Import on the other device shows the file's slots, planets and
   bolts first, then brings in the slots you tick (the others stay) or
@@ -121,9 +129,11 @@ the game you used last.
   `.zip` or replaces it. Add a shared pack with **Add a mod**. **Make your
   own** saves the game's pictures while you play, so you can edit them
   ([docs/port/TEXTURE_PACKS.md](../docs/port/TEXTURE_PACKS.md)).
-- **Differences from the original**: for a game with a port, what it does
-  differently and why. **Game fixes** can be switched (some are always on); **Kept from crashing**
-  and **Playing on a PC** are listed for the record. The list is
+- **Fixes and changes**: for a game with a port, what it does
+  differently and why. The game fixes are grouped (**Widescreen fixes**, **HUD and menu fixes**,
+  **Gameplay fixes**, **Engine limits**) and can be switched (some are always on). They are
+  switched here only, not in the game's menus. **Kept from crashing** and **Playing on a PC** are
+  listed for the record. The list is
   `port/game/<game>/differences.json`
   ([docs/port/SETTINGS.md](../docs/port/SETTINGS.md#8-game-fixes-and-the-differences-from-the-original)).
 - **Two discs of a game**: with developer tools on and both the PAL and
@@ -131,6 +141,14 @@ the game you used last.
   the one the page uses. Each disc keeps its own set-up, levels and build.
   Switching moves the other aside as `iso_data/<game>@<version>` and never
   deletes it ([core/src/disc_choice.rs](core/src/disc_choice.rs)).
+- **Files**: Settings, Files lists every folder OpenRAC keeps your files in
+  (screenshots, saves, settings, controls, mod files, recordings, and the
+  picked game's texture packs, mods, exports and logs), each with an Open
+  button. No other page opens a folder; the game menu's Files tab has the
+  same list.
+- **Controls**: Settings, Controls changes the game's shortcuts (F12 for a
+  screenshot, F11 for full screen...) and opens the picked game's Keyboard and
+  mouse page (keys, mouse, gyro).
 - **Layout**: Settings → Launcher switches between Compact (the default) and
   Classic. Compact puts the game's name and its main button side by side
   (`src/layouts/compact.css`).
@@ -246,6 +264,14 @@ is whole, so every installer carries its three programs built as Ratchet &
 Clank's are: pick the disc, get the levels ready, Play. Nothing is built on
 your computer.
 
+Up Your Arsenal's (Europe's disc) is still partly in assembly. The Windows,
+Linux and macOS installers carry it built without that part, and **Build the
+game from your disc** builds the rest from your disc on your computer, with
+the Python and the Zig compiler the installer carries
+([tools/asm_part.py](../tools/asm_part.py)): some minutes and a few GB of
+memory, once for each update that changes the game. Nothing is downloaded.
+The Android app does not carry it yet.
+
 ## Develop
 
 With **developer tools** on (Settings → Launcher), the app also shows
@@ -277,11 +303,11 @@ which games are set up and what a job prints (`src/lib/mock.ts`). Add
 `?setup` for the first-run screen, `?version=rac1/pal` for a game page, or
 `?page=tasks` for Tasks.
 
-GitHub builds installers for Windows, Linux and macOS on every change to
-`launcher/`, on `master` and on pull requests. They are the run's artifacts
-under Actions. A `launcher-v<version>` tag also puts them on a draft release.
+Crow CI builds the installers for Windows, Linux, macOS and Android on
+demand and for every dev release, onto a GitHub release
+([.crow/README.md](../.crow/README.md), [RELEASING.md](docs/RELEASING.md)).
 The installers are not signed
-([launcher.yml](../.github/workflows/launcher.yml)).
+([dev-build.sh](../.crow/scripts/dev-build.sh)).
 
 ## Check
 
@@ -298,7 +324,7 @@ python3 -m unittest discover -s ../tools               # includes the extractor'
 `cargo test -p openrac-launcher-core` also checks `actions.json` against the
 checkout: every version key is in a `game.json`, no id is repeated, only
 known placeholders are used, and every `docs` path exists. CI runs all of
-these in `.github/workflows/checks.yml`.
+these in `.crow/lint-launcher.yaml` and `.crow/launcher-linux.yaml`.
 
 ## Layout
 

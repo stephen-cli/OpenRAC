@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 the OpenRAC contributors
 """Seed bounded GI bakes from authored lighting cuboids and gameplay mobys.
 
 Offline only: reads exported gameplay, with an optional older-export disc
@@ -171,6 +172,8 @@ def coarse_header(path: Path, baker: Path = DEFAULT_BAKER) -> dict:
         'origin': origin,
         'spacing': spacing,
         'orientation': list(struct.unpack_from('<2f', header, at + 32)),
+        'pitch': list(struct.unpack_from('<2f', header, at + 40)) if version >= 9 else [1.0, 0.0],
+        'roll': list(struct.unpack_from('<2f', header, at + 48)) if version >= 10 else [1.0, 0.0],
         'dimensions': dimensions,
         'max_distance': maximum,
         'probe_format_version': version,

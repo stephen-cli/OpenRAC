@@ -19,9 +19,14 @@ OPENRAC_BUTTONS_PLAYSTATION	1
 OPENRAC_CAMERA_SCRIPT_CUT	(-2)
 OPENRAC_CAMERA_SCRIPT_END	(-1)
 OPENRAC_CAMERA_SHAKE_FRAMES_MAX	600
+OPENRAC_CARD_BOLT	4u
 OPENRAC_CARD_DISCARD	1
+OPENRAC_CARD_DONE	1u
+OPENRAC_CARD_ERROR	3u
+OPENRAC_CARD_INFO	0u
 OPENRAC_CARD_PASS	0
 OPENRAC_CARD_REDIRECT	2
+OPENRAC_CARD_WARNING	2u
 OPENRAC_COLLISION_LEVEL	(-1)
 OPENRAC_COPY_LISTED	4
 OPENRAC_COPY_NOT_ENEMY	1
@@ -133,7 +138,7 @@ OPENRAC_MODEL_HIDE_NATIVE	0x2u
 OPENRAC_MODEL_MENU	0x2u
 OPENRAC_MODEL_WORLD	0x1u
 OPENRAC_MOD_API_MAJOR	1
-OPENRAC_MOD_API_MINOR	42
+OPENRAC_MOD_API_MINOR	43
 OPENRAC_MOD_DEFINE	helper(mod_id,mod_version)
 OPENRAC_MOD_LOAD	"openrac_mod_load"
 OPENRAC_MOD_QUERY	"openrac_mod_query"
@@ -413,6 +418,7 @@ OPENRAC_RAC2_HOOK_Item_Upgrade	"Item_Upgrade"
 OPENRAC_RAC2_HOOK_Item_VersionColor	"Item_VersionColor"
 OPENRAC_RAC2_HOOK_Level_Load	"Level_Load"
 OPENRAC_RAC2_HOOK_Menu_Extras	"Menu_Extras"
+OPENRAC_RAC2_HOOK_Moby_BoldanClock_Update	"Moby_BoldanClock_Update"
 OPENRAC_RAC2_HOOK_Moby_BoldanCutscene_Update	"Moby_BoldanCutscene_Update"
 OPENRAC_RAC2_HOOK_Moby_BoxBreakerPickup_Update	"Moby_BoxBreakerPickup_Update"
 OPENRAC_RAC2_HOOK_Moby_ChargeBootsRider_Update	"Moby_ChargeBootsRider_Update"
@@ -423,6 +429,7 @@ OPENRAC_RAC2_HOOK_Moby_GetHitMessage	"Moby_GetHitMessage"
 OPENRAC_RAC2_HOOK_Moby_GliderPickup_Update	"Moby_GliderPickup_Update"
 OPENRAC_RAC2_HOOK_Moby_HypnomaticMaker_Update	"Moby_HypnomaticMaker_Update"
 OPENRAC_RAC2_HOOK_Moby_HypnomaticPart_Update	"Moby_HypnomaticPart_Update"
+OPENRAC_RAC2_HOOK_Moby_ItemRewardTrigger_Update	"Moby_ItemRewardTrigger_Update"
 OPENRAC_RAC2_HOOK_Moby_LevitatorSeller_Update	"Moby_LevitatorSeller_Update"
 OPENRAC_RAC2_HOOK_Moby_MapperReturn_Update	"Moby_MapperReturn_Update"
 OPENRAC_RAC2_HOOK_Moby_NanotechBall_Update	"Moby_NanotechBall_Update"
@@ -469,6 +476,7 @@ OPENRAC_RAC2_SIG_Item_Upgrade	"i32(i32)"
 OPENRAC_RAC2_SIG_Item_VersionColor	"u32(i32)"
 OPENRAC_RAC2_SIG_Level_Load	"i32(i32,i32)"
 OPENRAC_RAC2_SIG_Menu_Extras	"i32()"
+OPENRAC_RAC2_SIG_Moby_BoldanClock_Update	"void(u32)"
 OPENRAC_RAC2_SIG_Moby_BoldanCutscene_Update	"void(u32)"
 OPENRAC_RAC2_SIG_Moby_BoxBreakerPickup_Update	"void(u32)"
 OPENRAC_RAC2_SIG_Moby_ChargeBootsRider_Update	"void(u32)"
@@ -479,6 +487,7 @@ OPENRAC_RAC2_SIG_Moby_GetHitMessage	"u32(u32,u32,i32)"
 OPENRAC_RAC2_SIG_Moby_GliderPickup_Update	"void(u32)"
 OPENRAC_RAC2_SIG_Moby_HypnomaticMaker_Update	"void(u32)"
 OPENRAC_RAC2_SIG_Moby_HypnomaticPart_Update	"void(u32)"
+OPENRAC_RAC2_SIG_Moby_ItemRewardTrigger_Update	"void(u32)"
 OPENRAC_RAC2_SIG_Moby_LevitatorSeller_Update	"void(u32)"
 OPENRAC_RAC2_SIG_Moby_MapperReturn_Update	"void(u32)"
 OPENRAC_RAC2_SIG_Moby_NanotechBall_Update	"void(u32)"
@@ -575,6 +584,9 @@ OPENRAC_SOUND_VOICES_MAX	16
 OPENRAC_SPAWN_LIVE_DETONATE	0x1u
 OPENRAC_STAND_IN_AIRBORNE	0x1u
 OPENRAC_STAND_IN_KILLED	0x2u
+OPENRAC_TEXT_CAPTION	2u
+OPENRAC_TEXT_ID	0u
+OPENRAC_TEXT_LINE	1u
 OPENRAC_UI_ANSWER	5u
 OPENRAC_UI_BACK	4u
 OPENRAC_UI_BUTTON	0u

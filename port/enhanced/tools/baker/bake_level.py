@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 the OpenRAC contributors
 """Bake one exported level: emission, region planning, transport and validation.
 
 Python standard library only; ray tracing uses the native Embree baker.
@@ -10,7 +11,7 @@ from __future__ import annotations
 import argparse
 from collections import deque
 import contextlib
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import json
 import math
 import os
@@ -48,6 +49,7 @@ class RegionSettings:
     adaptive_density: bool = False
     adaptive_relative_error: float = 0.1
     adaptive_absolute_error: float = 0.02
+    coverage_hints: list = field(default_factory=list)
 
     @classmethod
     def load(cls, level_dir: Path):
@@ -66,6 +68,9 @@ class RegionSettings:
             if key == 'coarse_bounds':
                 if value not in ('scene', 'local_regions'):
                     raise ValueError('coarse_bounds must be scene or local_regions')
+            elif key == 'coverage_hints':
+                if not isinstance(value, list):
+                    raise ValueError('coverage_hints requires an array')
             elif isinstance(defaults[key], bool):
                 if not isinstance(value, bool):
                     raise ValueError(f'{key} requires a boolean')
@@ -362,7 +367,10 @@ def bake_level(level_dir: Path, output_dir: Path, baker: Path, *, disc=None, opt
         coarse, emission, source_hash = diagnostics.stage('Read native scene', inspection, native.inspection)
         request = native.planning_request(level_dir, coarse, profile, gameplay, settings.planner_options())
         request.pop('options')
-        request.update(type='bake_level', region_settings=asdict(settings),
+        region_settings = asdict(settings)
+        if not settings.coverage_hints:
+            del region_settings['coverage_hints']
+        request.update(type='bake_level', region_settings=region_settings,
                        scene_hash=source_hash, emission=emission)
         diagnostics.stage('Plan, bake and register lighting', native.finish, request)
 
