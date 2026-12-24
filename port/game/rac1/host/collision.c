@@ -217,6 +217,12 @@ typedef struct {
     float v[3];
 } V3;
 
+/* A test made once a triangle, face or primitive is inlined where it is called: out of line, its
+ * V3 arguments pass in integer registers and reach the float registers through the stack, which
+ * stalls the PS3's processor at every float (docs/port/PS3.md). The arithmetic is the same either
+ * way: the build contracts no multiply and add (-ffp-contract=off). */
+#define PER_TRIANGLE static inline __attribute__((always_inline))
+
 static inline V3 v3(float x, float y, float z) {
     V3 r = {{x, y, z}};
     return r;
@@ -572,7 +578,7 @@ static int decode_vertices(const Cell* c, const int16_t lo[3], const int16_t hi[
 }
 
 /* Triangle j of the cell walk: the faces as (v0, v1, v2), then the first nq again as (v0, v2, v3). */
-static int cell_triangle(const Cell* c, int j, int v[3], int* type) {
+PER_TRIANGLE int cell_triangle(const Cell* c, int j, int v[3], int* type) {
     const gaddr faces = c->faces;
     if (j < c->nf) {
         if (c->extended) {
@@ -818,7 +824,7 @@ static int moby_mesh_verts(const MobyColl* c, V3 lo, V3 hi) {
 
 /* Face i of the blob, unless culled by its outcodes or the flags (face_excluded, step by step: one
  * past the outcodes has its vertices loaded). */
-static int moby_face(const MobyColl* c, int n, int i, uint32_t fl, Vert* v, int* ty) {
+PER_TRIANGLE int moby_face(const MobyColl* c, int n, int i, uint32_t fl, Vert* v, int* ty) {
     const gaddr f = c->faces + (c->extended_indices ? 8u : 4u) * (gaddr)i;
     const int a = c->extended_indices ? U16(f) : U8(f);
     const int b = c->extended_indices ? U16(f + 2) : U8(f + 1);
@@ -1035,7 +1041,7 @@ static void prim_best(Best* b, gaddr prim, V3 point, V3 normal, gaddr moby) {
 /* ---- Triangle tests ---- */
 
 /* Line against one triangle: (t, P - v0, N, e1, e2) when the segment crosses it strictly before best. */
-static int line_tri(
+PER_TRIANGLE int line_tri(
     uint32_t fl,
     V3 d,
     V3 a_rel,
@@ -1080,7 +1086,7 @@ static int line_tri(
 }
 
 /* Closest point on edge A -> B to p: t = ((p - A).(B - A)) / |B - A|^2 clamped to [0, 1]. */
-static V3 edge_point(V3 p, V3 a, V3 b) {
+PER_TRIANGLE V3 edge_point(V3 p, V3 a, V3 b) {
     const V3 ba = vsub(b, a);
     float t = fdiv(dot(vsub(p, a), ba), dot(ba, ba));
     t = fmin2(fmax2(fadd(0.0f, t), 0.0f), 1.0f);
@@ -1089,7 +1095,7 @@ static V3 edge_point(V3 p, V3 a, V3 b) {
 
 /* The sphere / capsule triangle tail: p is the plane projection with squared plane distance d2; the
  * first failing edge test moves it to the closest point of that edge, measured again from `from`. */
-static int closest_on_triangle(
+PER_TRIANGLE int closest_on_triangle(
     V3 p, float d2, V3 from, V3 e1, V3 e2, V3 n, float best, V3* out, float* d2o
 ) {
     if (neg(fsub(best, d2))) {
@@ -1125,7 +1131,7 @@ static int closest_on_triangle(
 }
 
 /* Sphere against one triangle: closest point - v0, d^2, N, e1, e2 when d^2 <= best. */
-static int sphere_tri(
+PER_TRIANGLE int sphere_tri(
     uint32_t fl,
     V3 c_rel,
     V3 v0,
@@ -1166,7 +1172,7 @@ static int sphere_tri(
 }
 
 /* Capsule (base c_rel, height h, x1024) against one triangle. */
-static int capsule_tri(
+PER_TRIANGLE int capsule_tri(
     uint32_t fl,
     V3 c_rel,
     float h,

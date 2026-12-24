@@ -1591,6 +1591,18 @@ benchmark's pictures 200, 900, 1100 and 1400 the same to the pixel. The SPU's jo
 0.9 ms a tick and the tick waits up to 0.13 ms for it, with no moby left to the PPU. Kerwan:
 posing 2.02 ms of the game's thread (2.51), 57.4 and 57.8 pictures a second (56.8 and 57.2).
 
+### Collision's tests inlined (2026-12-25)
+
+Kerwan's collision queries take about 1.6 ms a tick, a line from the sound's and the hero's
+checks most of it (some 40 microseconds each: the grid's walk, about 1.5 of the world's cells and
+the near mobys' meshes). The tests made once a triangle, face or primitive
+(`rac1/host/collision.c`, `PER_TRIANGLE`) are inlined where they are called: out of line their
+vectors passed in integer registers and reached the float registers through the stack. The
+arithmetic is the same (`-ffp-contract=off`). Over Kerwan's benchmark the queries took 801 and 821
+ms a ten seconds (953 and 957), a line 52.8 microseconds (58.7); the captions' pictures and the
+benchmark's 200, 1200 and 1400 are the same to the pixel. A cache of the world's decoded vertices
+was tried too: exact, but a cell's decode is some 2 microseconds and the cache saved nothing.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.
