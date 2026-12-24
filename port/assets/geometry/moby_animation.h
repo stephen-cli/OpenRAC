@@ -40,6 +40,7 @@
 
 #include "assets/bytes.h"
 #include "assets/geometry/moby.h"
+#include "assets/geometry/moby_pose_core.h"
 #include "common/ps2_float.h"
 
 namespace openrac::assets::rac1 {
@@ -84,29 +85,11 @@ static_assert(sizeof(MobyFrameHeader) == 0x10);
 
 // u16 sx, sy, sz in 4.12, joint, flags. Flag 0x80: the scale enters the
 // local matrix (children see it); otherwise it scales only this joint, after
-// the chain.
-struct MobyScaleRecord {
-    std::array<u16, 3> scale{};
-    u8 joint = 0;
-    u8 flags = 0;
-
-    bool inherited() const { return (flags & 0x80) != 0; }
-
-    bool operator==(const MobyScaleRecord&) const = default;
-};
-
-static_assert(sizeof(MobyScaleRecord) == 8);
+// the chain. The pose core's record (moby_pose_core.h), which an SPU reads too.
+using MobyScaleRecord = pose_core::ScaleRecord;
 
 // s16 tx, ty, tz in packed model units, joint, pad.
-struct MobyTransRecord {
-    std::array<s16, 3> trans{};
-    u8 joint = 0;
-    u8 pad = 0;
-
-    bool operator==(const MobyTransRecord&) const = default;
-};
-
-static_assert(sizeof(MobyTransRecord) == 8);
+using MobyTransRecord = pose_core::TransRecord;
 
 struct MobyFrame {
     MobyFrameHeader header;
@@ -213,14 +196,7 @@ std::vector<JointMatrix> evaluate(const MobyAnimClass& anim, const AnimState& st
 // (+3): 0 composes (q = q * quat, scale * scale, translation + trans), else blends toward the node
 // by weight (+0xC); quat (+0x10), scale (+0x20), trans (+0x30). After ReRAC's JointModifier and
 // apply_modifiers (moby_anim.rs; ISC License, Copyright (c) 2026 ReRAC contributors).
-struct JointModifier {
-    u8 joint = 0;
-    u8 mode = 0;
-    f32 weight = 0.0f;
-    std::array<f32, 4> quat{0.0f, 0.0f, 0.0f, 1.0f};
-    std::array<f32, 3> scale{1.0f, 1.0f, 1.0f};
-    std::array<f32, 3> trans{0.0f, 0.0f, 0.0f};
-};
+using JointModifier = pose_core::Modifier;
 
 // A pose layer of a moby's +0x60 list (the 0x40-byte nodes PAL func_L00_00250060 links in, through
 // +0x1C): Ratchet's weapon arm. Its own two keys (+0x38 / +0x3C, already in the moby's joint
@@ -230,12 +206,7 @@ struct JointModifier {
 // blended over those joints after the moby's own keys, before the modifiers. After ReRAC's
 // PoseLayer, layer_local and apply_layers (moby_anim.rs; ISC License, Copyright (c) 2026 ReRAC
 // contributors).
-struct PoseRecord {
-    std::array<u32, 4> quat{};
-    std::array<u32, 4> scale{};
-    std::array<u32, 4> trans{};
-    u8 joint = 0;
-};
+using PoseRecord = pose_core::PoseRecord;
 
 // Going Commando's layer has no keys: the game keeps the pose evaluated in the node's buffer (+0x10,
 // +2 records of 0x30 bytes, a joint record's quaternion, scale and translation, the record it blends

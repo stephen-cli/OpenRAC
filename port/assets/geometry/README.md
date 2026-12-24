@@ -25,6 +25,7 @@ add, the adder's pre-truncation), in the game's order.
 | `sky.h` | the sky: shells (textured and Gouraud), clusters, textures |
 | `moby.h` | moby classes: packets of the high, low and metal levels of detail, the vertex cache, the VU0 skinning slots resolved into per-vertex joint weights, the index stream into triangles, the skeleton |
 | `moby_animation.h` | sequences and keyframes; playback (advance, hard cut) and the evaluator that builds the joint palette, without the runtime layers the game's own code adds |
+| `moby_pose_core.h` | the evaluator's arithmetic over plain records, without containers, compiled for the desktop and the console's SPU |
 | `moby_lighting.h` | instance rotation rows and vertex lighting as the game computes them |
 | `moby_collision.h`, `moby_shadow.h` | a class's collision primitives and mesh; its shadow proxy shapes |
 | `gadget.h` | Ratchet's hand-held gadget classes (WAD streams in the core data), class textures, joint lists |

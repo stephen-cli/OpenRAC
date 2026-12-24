@@ -1,0 +1,507 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 the OpenRAC contributors
+//
+// The poses' SPU program (pose_job.h): the mobys' palettes of a tick worked out on one of the
+// Cell's SPUs. It reads the queue until a job is there, takes its tasks a batch at a time, reads
+// each moby's class, keys, joint modifiers and pose layers from game memory as
+// scene/moby_pose.cpp's evaluate_moby does (the same reads, the same tests, the same answers to
+// what is not there), poses it with the pose core (assets/geometry/moby_pose_core.h), writes the
+// palette to the task's room, then the outcomes and the count of jobs done.
+//
+// Game memory is mirrored on the PS3 (common/guest_memory.h): each 16 bytes in reverse, so a
+// number of S bytes at offset A, inside one 16 bytes, is the SPU's own number at (A ^ 15) - (S - 1).
+// The SPU brings memory in at multiples of 16 and reads it so.
+//
+// Built by the toolchain's SPU compiler (cmake/Window.cmake), not with the port's sources.
+
+// clang-format off
+// In this order: the SPU's own headers make a word of `vector`, which the library's headers
+// cannot be read after.
+#include <cstdint>
+#include <cstring>
+
+#include "scene/cell/pose_job.h"
+
+#include <spu_intrinsics.h>
+#include <spu_mfcio.h>
+#include <sys/spu_thread.h>
+// clang-format on
+
+using namespace openrac::scene::cell;
+namespace core = openrac::assets::rac1::pose_core;
+
+namespace {
+
+using u8 = std::uint8_t;
+using u16 = std::uint16_t;
+using u32 = std::uint32_t;
+
+constexpr u32 kTag = 1;
+constexpr u32 kMaxJoints = 0x70;
+// The keys of a pose: the moby's two, then two for each of its pose layers (moby_pose.cpp).
+constexpr u32 kKeys = 14;
+constexpr u32 kLayers = 6;
+constexpr u32 kModifiers = 32;
+constexpr u32 kBatch = 128;
+
+void wait_transfer() {
+    mfc_write_tag_mask(1u << kTag);
+    mfc_read_tag_status_all();
+}
+
+// Main memory from `address` (a multiple of 16), `bytes` (a multiple of 16) of it, to `to`.
+void get(void* to, u32 address, u32 bytes) {
+    auto* local = static_cast<u8*>(to);
+    while (bytes != 0) {
+        const u32 part = bytes < 0x4000 ? bytes : 0x4000;
+        mfc_get(local, address, part, kTag, 0, 0);
+        local += part;
+        address += part;
+        bytes -= part;
+    }
+    wait_transfer();
+}
+
+void put(const void* from, u32 address, u32 bytes) {
+    const auto* local = static_cast<const u8*>(from);
+    while (bytes != 0) {
+        const u32 part = bytes < 0x4000 ? bytes : 0x4000;
+        mfc_put(const_cast<u8*>(local), address, part, kTag, 0, 0);
+        local += part;
+        address += part;
+        bytes -= part;
+    }
+    wait_transfer();
+}
+
+alignas(128) PoseQueue queue;
+alignas(128) PoseTask tasks[kBatch];
+alignas(128) u32 outcomes[kPoseTasks];
+alignas(128) u32 done[4];
+alignas(128) core::Matrix palette[kMaxJoints];
+core::Workspace workspace;
+
+// Game memory where the job says it is.
+u32 g_ram = 0;
+u32 g_ram_size = 0;
+
+// ---- Game memory a number at a time: lines of 128 bytes, kept for the job ----
+
+constexpr u32 kLines = 64;
+alignas(128) u8 line_bytes[kLines][128];
+u32 line_of[kLines];
+
+void forget_lines() {
+    for (u32& l : line_of) {
+        l = ~0u;
+    }
+}
+
+// The line holding offset `offset` of game memory (which lies in it).
+const u8* line(u32 offset) {
+    const u32 number = offset >> 7;
+    const u32 slot = number % kLines;
+    if (line_of[slot] != number) {
+        const u32 start = number << 7;
+        // The memory's last line may be short of 128 bytes: only what is there is brought in.
+        u32 bytes = g_ram_size - start < 128 ? g_ram_size - start : 128;
+        bytes = (bytes + 15) & ~15u;
+        get(line_bytes[slot], g_ram + start, bytes);
+        line_of[slot] = number;
+    }
+    return line_bytes[slot];
+}
+
+// The number of type T at offset `offset` of game memory (inside it). One across 16 bytes (a
+// pointer the game never set, at an odd place) is put together a byte at a time, the console's
+// little-endian order, as common/guest_memory.h reads it.
+template <typename T>
+T number_at(u32 offset) {
+    T value;
+    if ((offset & 15) + sizeof(T) <= 16) {
+        const u32 in_line = offset & 127;
+        std::memcpy(&value, line(offset) + ((in_line ^ 15) - (sizeof(T) - 1)), sizeof value);
+        return value;
+    }
+    u8 big_endian[sizeof(T)];
+    for (u32 i = 0; i < sizeof(T); ++i) {
+        const u32 at_byte = offset + i;
+        big_endian[sizeof(T) - 1 - i] = line(at_byte)[(at_byte & 127) ^ 15];
+    }
+    std::memcpy(&value, big_endian, sizeof value);
+    return value;
+}
+
+// moby_pose.cpp's ram_address: a game address as an offset of game memory (its uncached views
+// folded on).
+u32 ram_address(u32 address) {
+    constexpr u32 uncached = 0x20000000u;
+    constexpr u32 uncached_accel = 0x30000000u;
+    if (address < g_ram_size) {
+        return address;
+    }
+    if (address >= uncached && address - uncached < g_ram_size) {
+        return address - uncached;
+    }
+    if (address >= uncached_accel && address - uncached_accel < g_ram_size) {
+        return address - uncached_accel;
+    }
+    return address & 0x01FFFFFFu;
+}
+
+// moby_pose.cpp's at<T>: 0 for a number past the memory's end.
+template <typename T>
+T at(u32 address) {
+    address = ram_address(address);
+    if (address + sizeof(T) > g_ram_size) {
+        return T{};
+    }
+    return number_at<T>(address);
+}
+
+bool inside(u32 address, u32 bytes) {
+    address = ram_address(address);
+    return address != 0 && address + bytes <= g_ram_size;
+}
+
+// ---- Game memory a stretch at a time, into the pose's own store ----
+
+// What one pose's stretches and keys take, given back for the next.
+alignas(128) u8 store[64 * 1024];
+u32 store_used = 0;
+
+void* take(u32 bytes) {
+    bytes = (bytes + 15) & ~15u;
+    if (store_used + bytes > sizeof store) {
+        return nullptr;
+    }
+    void* at = store + store_used;
+    store_used += bytes;
+    return at;
+}
+
+// A stretch of game memory as it lies there (mirrored), brought in whole: `bytes` from offset
+// `from`, which lie in the memory. Read with Stretch's functions.
+struct Stretch {
+    const u8* local = nullptr;
+    u32 start = 0;  // the offset of local[0], a multiple of 16
+
+    bool bring(u32 from, u32 bytes) {
+        start = from & ~15u;
+        const u32 end = (from + bytes + 15) & ~15u;
+        auto* to = static_cast<u8*>(take(end - start));
+        if (to == nullptr) {
+            return false;
+        }
+        get(to, g_ram + start, end - start);
+        local = to;
+        return true;
+    }
+
+    // A number inside one 16 bytes.
+    template <typename T>
+    T number(u32 offset) const {
+        T value;
+        std::memcpy(&value, local + (((offset - start) ^ 15) - (sizeof(T) - 1)), sizeof value);
+        return value;
+    }
+
+    // Bytes in the console's order.
+    void bytes(u8* to, u32 offset, u32 count) const {
+        for (u32 i = 0; i < count; ++i) {
+            to[i] = local[(offset + i - start) ^ 15];
+        }
+    }
+};
+
+// ---- The keys ----
+
+core::Key keys[kKeys];
+u32 keys_used = 0;
+
+u16 le16(const u8* p) {
+    return static_cast<u16>(p[0] | p[1] << 8);
+}
+
+// moby_pose.cpp's key_at: the key where a moby points, read into the next of the pose's keys;
+// null when there is no pointer, what is there is not a key or the keys are all taken. `refused`
+// is set when it is a key the store has no room for (the pose is then the PPU's).
+const core::Key* key_at(u32 address, u32 joints, bool& refused) {
+    if (!inside(address, 0x10) || keys_used == kKeys) {
+        return nullptr;
+    }
+    const u32 frame = ram_address(address);
+    const u16 quat_bytes = number_at<u16>(frame + 8);
+    if (quat_bytes == 0 || quat_bytes > 8 * kMaxJoints || joints == 0) {
+        return nullptr;
+    }
+    // The header and the payload its quadword count gives, cut at the memory's end.
+    u32 bytes = 0x10 + 16 * u32{number_at<u16>(frame + 6)};
+    if (bytes > g_ram_size - frame) {
+        bytes = g_ram_size - frame;
+    }
+    Stretch s;
+    auto* raw = static_cast<u8*>(take(bytes));
+    if (raw == nullptr || !s.bring(frame, bytes)) {
+        refused = true;
+        return nullptr;
+    }
+    s.bytes(raw, frame, bytes);
+    // assets/geometry/moby_animation.cpp's read_frame: the header's sizes agree with each other
+    // and the payload lies in what was read.
+    const u32 qwc = le16(raw + 6);
+    const u32 qb = le16(raw + 8);
+    const u32 scale_count = le16(raw + 0xA);
+    const u32 to = le16(raw + 0xC);
+    const u32 tc = le16(raw + 0xE);
+    if (qb % 8 != 0 || to < qb || (to - qb) % 8 != 0 || (to - qb) / 8 != scale_count
+        || qwc != (to + 8 * tc + 15) >> 4 || 0x10 + 16 * qwc > bytes) {
+        return nullptr;
+    }
+    const u8* payload = raw + 0x10;
+    auto* scales = static_cast<core::ScaleRecord*>(take(8 * scale_count));
+    auto* trans = static_cast<core::TransRecord*>(take(8 * tc));
+    if ((scale_count != 0 && scales == nullptr) || (tc != 0 && trans == nullptr)) {
+        refused = true;
+        return nullptr;
+    }
+    for (u32 r = 0; r < scale_count; ++r) {
+        const u8* p = payload + qb + 8 * r;
+        scales[r].scale = {le16(p), le16(p + 2), le16(p + 4)};
+        scales[r].joint = p[6];
+        scales[r].flags = p[7];
+    }
+    for (u32 r = 0; r < tc; ++r) {
+        const u8* p = payload + to + 8 * r;
+        trans[r].trans = {static_cast<std::int16_t>(le16(p)), static_cast<std::int16_t>(le16(p + 2)),
+                          static_cast<std::int16_t>(le16(p + 4))};
+        trans[r].joint = p[6];
+        trans[r].pad = p[7];
+    }
+    core::Key& key = keys[keys_used++];
+    key.payload = payload;
+    key.payload_bytes = 16 * qwc;
+    key.scales = scales;
+    key.scale_count = scale_count;
+    key.trans = trans;
+    key.trans_count = tc;
+    return &key;
+}
+
+// ---- A pose ----
+
+core::Matrix* skeleton = nullptr;
+core::F3* rest = nullptr;
+u32* parent_word = nullptr;
+core::Modifier modifiers[kModifiers];
+core::Layer layers[kLayers];
+u8 layer_joints[kLayers][kMaxJoints];
+
+// moby_pose.cpp's evaluate_moby with its inverse bind matrices, in the host's floats: the outcome
+// word, the palette in `palette`.
+u32 pose(const PoseTask& task, const PoseJob& job) {
+    store_used = 0;
+    keys_used = 0;
+    const u32 moby = task.moby;
+    const u32 cls = at<u32>(moby + 0x24);
+    if (!inside(cls, 0x48)) {
+        return pose_outcome(kPoseEmpty, 0);
+    }
+    const u32 joints = at<u8>(cls + 0x08);
+    const u32 skeleton_at = at<u32>(cls + 0x14);
+    const u32 common_trans = at<u32>(cls + 0x18);
+    if (joints == 0 || joints > kMaxJoints || !inside(skeleton_at, 0x40 * joints)
+        || !inside(common_trans, 0x10 * joints)) {
+        return pose_outcome(kPoseEmpty, 0);
+    }
+
+    const u32 fields = moby + job.anim_fields;
+    const int frame_a = at<u8>(fields);
+    const int frame_b = at<u8>(fields + 1);
+    const int seq_a = at<u8>(fields + 2);
+    const int seq_b = at<u8>(fields + 3);
+    float t = at<float>(fields + 4);
+    const bool given = (task.flags & kTaskKeysGiven) != 0;
+    bool refused = false;
+    const core::Key* a = key_at(given ? task.key_a : at<u32>(fields + 0x18), joints, refused);
+    const core::Key* b = key_at(given ? task.key_b : at<u32>(fields + 0x1C), joints, refused);
+    if (refused) {
+        return pose_outcome(kPoseElsewhere, 0);
+    }
+    bool plain = given ? (task.flags & kTaskPlain) != 0 : seq_a == seq_b && frame_b == frame_a + 1;
+    if (given) {
+        t = task.t;
+    }
+    if (!a && b) {
+        // Key A missing (a snapshot the port has not written): the target key alone.
+        a = b;
+        b = nullptr;
+        t = 0.0f;
+    } else if (a && !b) {
+        t = 0.0f;
+    }
+    if (!a) {
+        return pose_outcome(kPoseEmpty, 0);
+    }
+    if (!(t > 0.0f && t <= 1.0f)) {
+        t = 0.0f;
+    }
+
+    // The class: inverse bind matrices, rest translations and parent words.
+    skeleton = static_cast<core::Matrix*>(take(sizeof(core::Matrix) * joints));
+    rest = static_cast<core::F3*>(take(sizeof(core::F3) * joints));
+    parent_word = static_cast<u32*>(take(4 * joints));
+    Stretch bind;
+    Stretch rests;
+    const u32 skeleton_offset = ram_address(skeleton_at);
+    const u32 rest_offset = ram_address(common_trans);
+    // Tables of numbers at places that are not multiples of 4 (not a class the game made): the
+    // PPU's, which reads a number anywhere.
+    if (((skeleton_offset | rest_offset) & 3) != 0) {
+        return pose_outcome(kPoseElsewhere, 0);
+    }
+    if (skeleton == nullptr || rest == nullptr || parent_word == nullptr
+        || !bind.bring(skeleton_offset, 0x40 * joints) || !rests.bring(rest_offset, 0x10 * joints)) {
+        return pose_outcome(kPoseElsewhere, 0);
+    }
+    for (u32 j = 0; j < joints; ++j) {
+        for (u32 r = 0; r < 4; ++r) {
+            for (u32 k = 0; k < 4; ++k) {
+                skeleton[j][r][k] = bind.number<float>(skeleton_offset + 0x40 * j + 0x10 * r + 4 * k);
+            }
+        }
+        const u32 record = rest_offset + 0x10 * j;
+        for (u32 k = 0; k < 3; ++k) {
+            rest[j][k] = rests.number<float>(record + 4 * k);
+        }
+        parent_word[j] = rests.number<u32>(record + 0xC);
+    }
+
+    // The joint-modifier list (moby +0x64, each node's next at +8), head first.
+    u32 mod_count = 0;
+    for (u32 node = at<u32>(fields + 0x14); inside(node, 0x40) && mod_count < kModifiers;
+         node = at<u32>(node + 8)) {
+        const u32 record = at<u32>(node + 4);
+        if (record < 0x70000000u || ((record - 0x70000000u) & 0x3F) != 0) {
+            continue;
+        }
+        core::Modifier& m = modifiers[mod_count++];
+        m.joint = static_cast<u8>((record - 0x70000000u) / 0x40);
+        m.mode = at<u8>(node + 3);
+        m.weight = at<float>(node + 0xC);
+        for (u32 k = 0; k < 4; ++k) {
+            m.quat[k] = at<float>(node + 0x10 + 4 * k);
+        }
+        for (u32 k = 0; k < 3; ++k) {
+            m.scale[k] = at<float>(node + 0x20 + 4 * k);
+            m.trans[k] = at<float>(node + 0x30 + 4 * k);
+        }
+    }
+    // The pose layers (moby +0x60, each node's next at +0x1C).
+    u32 layer_count = 0;
+    for (u32 node = at<u32>(fields + 0x10); inside(node, 0x40) && layer_count < kLayers;
+         node = at<u32>(node + 0x1C)) {
+        const u32 count = at<u16>(node + 2);
+        const u32 list = at<u32>(node + 0x0C);
+        if (count == 0 || count > kMaxJoints || !inside(list, count)) {
+            continue;
+        }
+        core::Layer& l = layers[layer_count];
+        l = core::Layer{};
+        const u32 list_offset = ram_address(list);
+        for (u32 i = 0; i < count; ++i) {
+            const u32 at_byte = list_offset + i;
+            layer_joints[layer_count][i] = line(at_byte)[(at_byte & 127) ^ 15];
+        }
+        l.joints = layer_joints[layer_count];
+        l.joint_count = count;
+        l.weight = at<float>(node + 0x08);
+        l.t = at<float>(node + 0x24);
+        if (!(l.t > 0.0f && l.t <= 1.0f)) {
+            l.t = 0.0f;
+        }
+        l.plain = at<u8>(node + 0x22) == at<u8>(node + 0x23)
+                  && int{at<u8>(node + 0x21)} == int{at<u8>(node + 0x20)} + 1;
+        // A layer whose keys are not both there gives its keys back.
+        const u32 keys_before = keys_used;
+        const core::Key* ka = key_at(at<u32>(node + 0x38), joints, refused);
+        const core::Key* kb = l.t != 0.0f ? key_at(at<u32>(node + 0x3C), joints, refused) : nullptr;
+        if (refused) {
+            return pose_outcome(kPoseElsewhere, 0);
+        }
+        if (!ka || (l.t != 0.0f && !kb)) {
+            keys_used = keys_before;
+            continue;
+        }
+        l.a = ka;
+        l.b = kb;
+        ++layer_count;
+    }
+
+    core::Class c;
+    c.joints = joints;
+    c.skeleton = skeleton;
+    c.rest = rest;
+    c.parent_word = parent_word;
+    switch (core::evaluate(c, a, b, t, plain, modifiers, mod_count, layers, layer_count, workspace,
+                           palette)) {
+    case core::Result::Posed:
+        return pose_outcome(kPosePosed, joints < kMaxJoints ? joints : kMaxJoints);
+    case core::Result::Identity:
+        return pose_outcome(kPoseIdentity, joints);
+    case core::Result::Elsewhere:
+        break;
+    }
+    return pose_outcome(kPoseElsewhere, 0);
+}
+
+}  // namespace
+
+int main(std::uint64_t queue_at, std::uint64_t, std::uint64_t, std::uint64_t) {
+    std::uint32_t finished = 0;
+    // The decrementer counts the time base down: the time at work is what it lost over the jobs.
+    spu_writech(SPU_WrDec, 0xFFFFFFFFu);
+    std::uint32_t at_work = 0;
+    for (;;) {
+        get(&queue, static_cast<u32>(queue_at), sizeof queue);
+        if (queue.quit != 0) {
+            spu_thread_exit(0);
+        }
+        if (finished == queue.queued) {
+            continue;
+        }
+        const u32 began = spu_readch(SPU_RdDec);
+        const PoseJob& job = queue.job;
+        g_ram = job.ram;
+        g_ram_size = job.ram_size;
+        forget_lines();
+        const u32 count = job.count <= kPoseTasks ? job.count : 0;
+        for (u32 first = 0; first < count; first += kBatch) {
+            const u32 batch = count - first < kBatch ? count - first : kBatch;
+            get(tasks, job.tasks + first * sizeof(PoseTask), batch * sizeof(PoseTask));
+            for (u32 i = 0; i < batch; ++i) {
+                const PoseTask& task = tasks[i];
+                u32 outcome = pose(task, job);
+                if (outcome_kind(outcome) == kPosePosed) {
+                    u32 written = outcome_matrices(outcome);
+                    if (written > task.joints) {
+                        written = task.joints;
+                    }
+                    if (written != 0) {
+                        put(palette, task.room, written * sizeof(core::Matrix));
+                    }
+                }
+                outcomes[first + i] = outcome;
+            }
+        }
+        if (count != 0) {
+            put(outcomes, job.outcomes, ((count + 3) & ~3u) * 4);
+        }
+        at_work += began - spu_readch(SPU_RdDec);
+        finished = queue.queued;
+        done[0] = finished;
+        done[1] = at_work;
+        put(done, queue.done, sizeof done);
+    }
+    return 0;
+}

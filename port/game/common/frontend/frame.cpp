@@ -73,6 +73,9 @@
 #include "scene/level_renderer.h"
 #include "scene/moby_pose.h"
 #include "scene/moby_shadow.h"
+#ifdef __lv2ppu__
+#include "scene/cell/pose_worker.h"
+#endif
 
 namespace openrac::frontend {
 
@@ -1464,6 +1467,149 @@ std::optional<scene::GameScenery> scenery_matrices(
     return std::move(captured.scenery);
 }
 
+// The palette room the last tick's mobys took (it grew by doubling, a copy each time).
+std::size_t g_palette_room = 0;
+
+// A moby's palette (`size` matrices; null with a size: every joint the identity) given slots in
+// the scene's palette after those placed before it; a moby with none is drawn as stored.
+void place_pose(
+    const PoseJob& job,
+    const assets::rac1::JointMatrix* pose,
+    std::size_t size,
+    TickMobys& mobys
+) {
+    if (size == 0) {
+        return;
+    }
+    scene::Instance& instance =
+        job.target ? mobys.target_mobys[job.index].instance : mobys.live[job.index];
+    instance.palette = static_cast<int>(mobys.palette.size());
+    if (!job.target) {
+        mobys.joints[job.index] = job.joints;
+    }
+    for (int j = 0; j < job.joints; ++j) {
+        // Columns: the images of the axes, then the translation, which the palette has in
+        // packed units (the mesh is in packed units / 1024).
+        scene::LevelScene::JointColumns c{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        if (pose != nullptr && static_cast<std::size_t>(j) < size) {
+            const auto& f = pose[static_cast<std::size_t>(j)];
+            for (int i = 0; i < 3; ++i) {
+                c[4 * i + 0] = f[i][0];
+                c[4 * i + 1] = f[i][1];
+                c[4 * i + 2] = f[i][2];
+                c[4 * i + 3] = 0.0f;
+            }
+            // A division by 1024, as a product: a power of two, so the same number.
+            constexpr float kUnit = 1.0f / 1024.0f;
+            c[12] = f[3][0] * kUnit;
+            c[13] = f[3][1] * kUnit;
+            c[14] = f[3][2] * kUnit;
+            c[15] = 1.0f;
+        }
+        mobys.palette.push_back(c);
+    }
+}
+
+// A moby's palette worked out on this processor.
+std::vector<assets::rac1::JointMatrix> pose_here(
+    std::span<const std::uint8_t> ram, const PoseJob& job
+) {
+    return job.keys ? scene::moby_palette(ram, job.address, *job.keys)
+                    : scene::moby_palette(ram, job.address);
+}
+
+#ifdef __lv2ppu__
+// The tick's poses given to the SPU (scene/cell/pose_worker.h): false when there is none to give
+// them to, or the game's pose layers keep records, which only the PPU reads.
+bool queue_spu_poses(std::span<const std::uint8_t> ram, std::vector<PoseJob>& jobs) {
+    namespace cell = scene::cell;
+    if (!cell::pose_worker_running() || scene::moby_layer_records()
+        || jobs.size() > cell::kPoseTasks) {
+        return false;
+    }
+    const std::uint32_t extra = scene::extra_joint_modifier_moby();
+    std::size_t matrices = 0;
+    for (PoseJob& job : jobs) {
+        job.room = matrices;
+        matrices += static_cast<std::size_t>(job.joints);
+    }
+    auto* const rooms = cell::pose_rooms(matrices);
+    cell::PoseTask* const tasks = cell::pose_tasks();
+    std::uint32_t count = 0;
+    for (PoseJob& job : jobs) {
+        if (extra != 0 && job.address == extra) {
+            job.on_ppu = true;
+            continue;
+        }
+        cell::PoseTask& task = tasks[count++];
+        task = cell::PoseTask{};
+        task.moby = job.address;
+        task.room = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(rooms + job.room));
+        task.joints = static_cast<std::uint32_t>(job.joints);
+        if (job.keys) {
+            task.flags = cell::kTaskKeysGiven | (job.keys->plain ? cell::kTaskPlain : 0);
+            task.key_a = job.keys->a;
+            task.key_b = job.keys->b;
+            task.t = job.keys->t;
+        }
+    }
+    return cell::queue_poses(count, ram);
+}
+#endif
+
+#ifdef __lv2ppu__
+// A pose the SPU was given placed as it left it: false when it left it to the PPU.
+bool place_spu_pose(const PoseJob& job, std::uint32_t outcome, TickMobys& mobys) {
+    namespace cell = scene::cell;
+    const std::uint32_t matrices = cell::outcome_matrices(outcome);
+    switch (cell::outcome_kind(outcome)) {
+    case cell::kPosePosed:
+        place_pose(job, cell::pose_rooms(0) + job.room, matrices, mobys);
+        return true;
+    case cell::kPoseIdentity:
+        place_pose(job, nullptr, matrices, mobys);
+        return true;
+    case cell::kPoseEmpty:
+        return true;
+    default:
+        return false;
+    }
+}
+#endif
+
+// The poses an SPU worked out for `mobys` given their slots, once it has done them; the ones it
+// was not given, or left to the PPU, posed here. Before the game runs again: the poses are read
+// from the game's memory as it was when they were asked for.
+void complete_poses(std::span<const std::uint8_t> ram, TickMobys& mobys) {
+    if (mobys.pending_poses.empty()) {
+        return;
+    }
+    std::uint64_t since = stats::game_part_clock();
+    // What the SPU made of each pose it was given, in order; none when it stopped answering.
+    const std::uint32_t* outcomes = nullptr;
+#ifdef __lv2ppu__
+    outcomes = scene::cell::wait_poses();
+#endif
+    stats::game_part("pose wait", since);
+    since = stats::game_part_clock();
+    mobys.palette.reserve(g_palette_room);
+    std::size_t task = 0;
+    for (const PoseJob& job : mobys.pending_poses) {
+#ifdef __lv2ppu__
+        if (!job.on_ppu && outcomes != nullptr && place_spu_pose(job, outcomes[task++], mobys)) {
+            continue;
+        }
+#endif
+        const auto pose = pose_here(ram, job);
+        place_pose(job, pose.data(), pose.size(), mobys);
+    }
+    (void)outcomes;  // read only where there is an SPU
+    (void)task;
+    mobys.pending_poses.clear();
+    g_palette_room = mobys.palette.size();
+    stats::game_part("pose slots", since);
+}
+
 // Reads the live mobys this tick: which are drawn, how (blend, light, colour, the camera they
 // were drawn with) and in what pose, and the hero's shadow. Mobys the game drew but did not list
 // are added to `state`. `world_ran`, `only_own_camera`: the world renderers ran this tick, and
@@ -1515,11 +1661,9 @@ TickMobys pose_mobys(
     std::vector<scene::LevelScene::JointColumns> palette;
     // With the room the last tick's took (each grew by doubling, a copy each time).
     thread_local std::size_t live_room = 0;
-    thread_local std::size_t palette_room = 0;
     live.reserve(live_room);
     live_addresses.reserve(live_room);
     live_joints.reserve(live_room);
-    palette.reserve(palette_room);
     std::vector<renderer::ShadowCapsule> shadows;
     std::uint32_t shadow_moby = 0;
     scene::MobyShadowState shadow_state;
@@ -1533,14 +1677,6 @@ TickMobys pose_mobys(
     const gaddr point_bank = g->profile->mobys_take_point_lights() && light_bank_address() != 0
                                  ? openrac_relocate_data(light_bank_address())
                                  : 0;
-
-    // A moby to pose: its address and joints, and its instance (in target_mobys or in live).
-    struct PoseJob {
-        std::uint32_t address = 0;
-        int joints = 0;
-        bool target = false;
-        std::size_t index = 0;
-    };
 
     std::vector<PoseJob> pose_jobs;
     std::array<std::optional<renderer::Vec3>, 2> water_hands{};
@@ -2257,60 +2393,14 @@ TickMobys pose_mobys(
     }
     stats::game_part("pose instances", pose_since);
     pose_since = stats::game_part_clock();
-    // The poses: each a pure function of the game's memory, evaluated in parallel (the costliest
-    // part of reading the scene, about 1.5 ms a tick for 180 mobys on a phone's fast core), then
-    // given palette slots in the loop's order, as one thread gave them.
-    std::vector<std::optional<scene::AnimKeys>> sleeping_keys(pose_jobs.size());
+    // The keys the port gives the mobys the game leaves asleep.
     if (animate_sleeping) {
-        for (std::size_t i = 0; i < pose_jobs.size(); ++i) {
-            sleeping_keys[i] = g->sleeping_mobys.keys(ram, pose_jobs[i].address);
-        }
-    }
-    std::vector<std::vector<assets::rac1::JointMatrix>> poses(pose_jobs.size());
-    parallel::for_each(pose_jobs.size(), [&](std::size_t i) {
-        poses[i] = sleeping_keys[i]
-                       ? scene::moby_palette(ram, pose_jobs[i].address, *sleeping_keys[i])
-                       : scene::moby_palette(ram, pose_jobs[i].address);
-    });
-    stats::game_part("pose palettes", pose_since);
-    pose_since = stats::game_part_clock();
-    for (std::size_t k = 0; k < pose_jobs.size(); ++k) {
-        const PoseJob& job = pose_jobs[k];
-        const auto& pose = poses[k];
-        if (pose.empty()) {
-            continue;
-        }
-        scene::Instance& instance = job.target ? target_mobys[job.index].instance : live[job.index];
-        instance.palette = static_cast<int>(palette.size());
-        if (!job.target) {
-            live_joints[job.index] = job.joints;
-        }
-        for (int j = 0; j < job.joints; ++j) {
-            // Columns: the images of the axes, then the translation, which the palette has in
-            // packed units (the mesh is in packed units / 1024).
-            scene::LevelScene::JointColumns c{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-            if (static_cast<std::size_t>(j) < pose.size()) {
-                const auto& f = pose[static_cast<std::size_t>(j)];
-                for (int i = 0; i < 3; ++i) {
-                    c[4 * i + 0] = f[i][0];
-                    c[4 * i + 1] = f[i][1];
-                    c[4 * i + 2] = f[i][2];
-                    c[4 * i + 3] = 0.0f;
-                }
-                // A division by 1024, as a product: a power of two, so the same number.
-                constexpr float kUnit = 1.0f / 1024.0f;
-                c[12] = f[3][0] * kUnit;
-                c[13] = f[3][1] * kUnit;
-                c[14] = f[3][2] * kUnit;
-                c[15] = 1.0f;
-            }
-            palette.push_back(c);
+        for (PoseJob& job : pose_jobs) {
+            job.keys = g->sleeping_mobys.keys(ram, job.address);
         }
     }
     live_room = live.size();
-    palette_room = palette.size();
-    stats::game_part("pose slots", pose_since);
-    return {
+    TickMobys mobys{
         std::move(live),
         std::move(live_addresses),
         std::move(live_joints),
@@ -2322,9 +2412,40 @@ TickMobys pose_mobys(
         std::move(target_mobys),
         water_hands,
         std::move(point_lit),
-        shrub_draws(ram, world_ran && !under_menu),
-        scenery_matrices(ram, world_ran && !under_menu, state)
+        std::nullopt,
+        std::nullopt,
+        {}
     };
+    // The poses: each a pure function of the game's memory. On the PS3 an SPU works them out
+    // while this thread reads the rest of the tick (complete_poses gives them their slots before
+    // the tick is kept); elsewhere they are evaluated here, in parallel (the costliest part of
+    // reading the scene, about 1.5 ms a tick for 180 mobys on a phone's fast core), and given
+    // palette slots in the loop's order, as one thread gave them.
+#ifdef __lv2ppu__
+    const bool on_spu = queue_spu_poses(ram, pose_jobs);
+#else
+    constexpr bool on_spu = false;
+#endif
+    if (on_spu) {
+        mobys.pending_poses = std::move(pose_jobs);
+        stats::game_part("pose palettes", pose_since);
+    } else {
+        std::vector<std::vector<assets::rac1::JointMatrix>> poses(pose_jobs.size());
+        parallel::for_each(pose_jobs.size(), [&](std::size_t i) {
+            poses[i] = pose_here(ram, pose_jobs[i]);
+        });
+        stats::game_part("pose palettes", pose_since);
+        pose_since = stats::game_part_clock();
+        mobys.palette.reserve(g_palette_room);
+        for (std::size_t k = 0; k < pose_jobs.size(); ++k) {
+            place_pose(pose_jobs[k], poses[k].data(), poses[k].size(), mobys);
+        }
+        g_palette_room = mobys.palette.size();
+        stats::game_part("pose slots", pose_since);
+    }
+    mobys.shrubs = shrub_draws(ram, world_ran && !under_menu);
+    mobys.scenery = scenery_matrices(ram, world_ran && !under_menu, state);
+    return mobys;
 }
 
 // Gives the scene this tick's fog and the lights as the game holds them.
@@ -3187,6 +3308,10 @@ bool frame(std::span<const std::uint8_t> ram, std::uint32_t chain, std::uint32_t
         g->sky_sprites.clear();
         g->sky_shell_mask = 0;
         g->sky_late_shells = 0;
+        // Poses an SPU is still working out for the tick left out: done before the game runs on.
+        if (prepared) {
+            complete_poses(ram, prepared->mobys);
+        }
         return true;
     }
     part.emplace("moby poses");
@@ -3200,6 +3325,7 @@ bool frame(std::span<const std::uint8_t> ram, std::uint32_t chain, std::uint32_t
     g->scene.set_moby_point_lights(mobys.point_lit);
     g->scene.set_terrain_point_lights(g->profile->terrain_takes_point_lights());
     part.emplace("tick kept");
+    complete_poses(ram, mobys);
     keep_tick(ram, std::move(state), draws, std::move(mobys));
     g->kept->world_under_menu = under_menu;
     // The pause menu runs in a mode of its own, but the world under it (the picture of the frame

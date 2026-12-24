@@ -193,6 +193,14 @@ void set_moby_layer_records(bool records) {
     g_layer_records = records;
 }
 
+std::uint32_t moby_anim_fields() {
+    return g_anim_fields;
+}
+
+bool moby_layer_records() {
+    return g_layer_records;
+}
+
 std::vector<rac1::JointMatrix> moby_palette(std::span<const std::uint8_t> ram, std::uint32_t moby) {
     return evaluate_moby(ram, moby, true, nullptr);
 }
@@ -513,6 +521,11 @@ std::vector<rac1::JointModifier> extra_joint_modifiers(std::uint32_t moby) {
         return {};
     }
     return g_extra_mods;
+}
+
+std::uint32_t extra_joint_modifier_moby() {
+    const std::lock_guard<std::mutex> lock(g_extra_lock);
+    return g_extra_moby;
 }
 
 }  // namespace openrac::scene

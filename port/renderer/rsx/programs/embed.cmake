@@ -5,7 +5,7 @@
 # array of bytes in namespace openrac::rsxgl::programs, named after the file (direct.vpo ->
 # direct_vpo). Run by cmake/Window.cmake at build time:
 #   cmake -DINPUTS=a.vpo;a.fpo -DOUTPUT=rsx_programs.h -P embed.cmake
-# NAMESPACE names another namespace (the sound's SPU program is embedded so too).
+# NAMESPACE names another namespace (the sound's and the poses' SPU programs are embedded so too).
 if(NOT NAMESPACE)
   set(NAMESPACE "openrac::rsxgl::programs")
 endif()

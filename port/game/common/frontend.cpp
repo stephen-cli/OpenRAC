@@ -71,6 +71,9 @@
 #include "scene/moby_pose.h"
 #include "scene/moby_shadow.h"
 #include "scene/screenshot.h"
+#ifdef __lv2ppu__
+#include "scene/cell/pose_worker.h"
+#endif
 #include "settings.h"
 #if defined(OPENRAC_VULKAN)
 #include "renderer/vulkan/vkgl.h"
@@ -366,6 +369,12 @@ bool open(const std::string& game_id, const std::filesystem::path& levels, std::
     renderer::request_precise_depth(g->profile->precise_depth());
     scene::set_moby_anim_fields(g->profile->moby_anim_fields());
     scene::set_moby_layer_records(g->profile->moby_layer_records());
+#ifdef __lv2ppu__
+    // The mobys' palettes on an SPU (scene/cell/pose_worker.h); without one, on the PPU.
+    if (std::string why; !scene::cell::start_pose_worker(why)) {
+        log::warn("poses: no SPU ({}); the mobys are posed on the PPU", why);
+    }
+#endif
     const auto [inner, span] = g->profile->stick_dead_zone();
     g->input.set_stick_dead_zone({inner, span});
     g->levels = levels;
@@ -687,6 +696,9 @@ void close() {
         g->last_world.release();
         g->renderer.reset();
         g->scene.release();
+#ifdef __lv2ppu__
+        scene::cell::stop_pose_worker();
+#endif
         g.reset();
     }
 }

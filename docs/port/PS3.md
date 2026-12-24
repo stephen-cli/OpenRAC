@@ -1570,6 +1570,27 @@ thread's time spent waiting where the voices took 14%. Kerwan: 44.4 pictures a s
 the render thread's job 13.1 ms (13.5), the game's 14.2 (14.4). Left for later: the wait as a
 sleep and not a loop, the SPU's loop in its vector instructions, the music's stream on the SPU.
 
+### Mobys' palettes on an SPU (2026-12-24)
+
+A moby's joint palette, the matrices its keyframes, its joint modifiers and the game's layers
+make, is posed by an SPU (`scene/cell`): the game's thread fills a task a moby (its address, the
+keys it plays, where its matrices go) and goes on with the tick's other work, the SPU reads what
+the evaluator reads out of game memory (the class, the skeleton, the keyframes' records, a line
+cache for the scattered numbers), poses with the same code as the desktop
+(`assets/geometry/moby_pose_core.h`, compiled by both compilers) and puts the matrices into the
+tick's palette room. The tick waits for the job after the lights, where the palettes are first
+read, so the picture is the same tick's. A moby the evaluator cannot pose without the game's
+code (a parent after its child, too many keys) comes back as such and the PPU poses it, as do a
+moby with the port's extra joint modifiers, every moby while the layer records are on, and every
+moby when the SPU does not answer in a tenth of a second (the worker is then ended).
+
+The SPU's palettes are not the PPU's to the bit: the SPU rounds single floats towards zero and
+has no denormals, and over 1,500 ticks of Kerwan's benchmark the largest difference of any
+matrix element was 0.002 of its size. The captions' pictures are the same as before, and the
+benchmark's pictures 200, 900, 1100 and 1400 the same to the pixel. The SPU's job takes 0.3 to
+0.9 ms a tick and the tick waits up to 0.13 ms for it, with no moby left to the PPU. Kerwan:
+posing 2.02 ms of the game's thread (2.51), 57.4 and 57.8 pictures a second (56.8 and 57.2).
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

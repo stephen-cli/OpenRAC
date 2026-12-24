@@ -45,6 +45,12 @@ void set_moby_anim_fields(std::uint32_t first);
  */
 void set_moby_layer_records(bool records);
 
+/** Where a moby's animation fields start, as set_moby_anim_fields said. */
+std::uint32_t moby_anim_fields();
+
+/** Whether the game's pose layers keep records, as set_moby_layer_records said. */
+bool moby_layer_records();
+
 /**
  * Keys and blend to pose a moby with in place of its own animation fields: a pose the port gives a
  * moby the game leaves asleep (game/common/frontend/sleeping_mobys.h). `a` and `b` are game
@@ -119,5 +125,8 @@ void set_extra_joint_modifiers(std::uint32_t moby, std::vector<assets::rac1::Joi
  * other moby or when none are set. Safe from any thread.
  */
 std::vector<assets::rac1::JointModifier> extra_joint_modifiers(std::uint32_t moby);
+
+/** The moby the port's own joint modifiers are for; 0 when none are set. Safe from any thread. */
+std::uint32_t extra_joint_modifier_moby();
 
 }  // namespace openrac::scene

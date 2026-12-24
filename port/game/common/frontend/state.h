@@ -182,6 +182,19 @@ struct Kept {
 };
 
 // Poses and draw properties owned by one CPU capture; nothing refers to live game memory.
+// A moby to pose: its address and the joints of its mesh, its instance (in target_mobys or in
+// live), where its palette goes in the SPU's rooms (scene/cell/pose_worker.h), and the keys the
+// port gives it when the game leaves it asleep (sleeping_mobys.h).
+struct PoseJob {
+    std::uint32_t address = 0;
+    int joints = 0;
+    bool target = false;
+    std::size_t index = 0;
+    std::size_t room = 0;
+    std::optional<scene::AnimKeys> keys;
+    bool on_ppu = false;  // a pose the SPU is not given (the port's own joint modifiers)
+};
+
 struct TickMobys {
     std::vector<scene::Instance> live;                     // Captured world instances.
     std::vector<std::uint32_t> addresses;                  // Game identities, never dereferenced.
@@ -201,6 +214,9 @@ struct TickMobys {
     // The ties and shrubs as the game holds them (LevelScene::move_scenery); none keeps the last
     // tick's.
     std::optional<scene::GameScenery> scenery;
+    // Poses an SPU is working out: their palettes are not in `palette` yet, nor their slots in the
+    // instances, until complete_poses (frame.cpp) has placed them.
+    std::vector<PoseJob> pending_poses;
 };
 
 // The producer's next scene while the worker owns the previous rendered snapshot.
