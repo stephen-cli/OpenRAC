@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 the OpenRAC contributors
 //
-// The mobys' palettes of a tick as a job for one of a PlayStation 3's SPUs (poses.cpp is its
-// program, pose_worker.h the frame's side): for each moby its game address and the room left for
+// The mobys' palettes of a tick as a job for the scene's SPU (program.cpp runs it, worker.h is
+// the frame's side): for each moby its game address and the room left for
 // its palette, and the keys the port gives it in place of its own (a moby the game leaves asleep,
 // game/common/frontend/sleeping_mobys.h). The SPU reads the rest from game memory as
 // scene/moby_pose.cpp's evaluate_moby does, poses it with the pose core the PPU's own host floats
@@ -67,15 +67,5 @@ struct alignas(16) PoseJob {
     std::uint32_t anim_fields = 0x50;  // scene::set_moby_anim_fields
     std::uint32_t unused[2] = {};
 };
-
-struct alignas(128) PoseQueue {
-    std::uint32_t queued = 0;  // jobs ever queued; `job` is the last, and whole before the count
-    std::uint32_t quit = 0;    // not zero: the SPU thread ends
-    std::uint32_t done = 0;    // 16 bytes: the jobs ever done, the time base spent on them; written
-    std::uint32_t padding = 0;
-    PoseJob job;
-};
-
-static_assert(sizeof(PoseQueue) % 128 == 0, "the queue is whole lines");
 
 }  // namespace openrac::scene::cell

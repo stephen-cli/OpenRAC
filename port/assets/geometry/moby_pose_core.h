@@ -2,7 +2,7 @@
 // Copyright (c) 2026 the OpenRAC contributors
 //
 // The pose of a moby in the host's own floating point, as one piece of code for a PlayStation 3's
-// PPU and its SPUs (scene/cell/poses.cpp): evaluate_keys_host (moby_animation.h) is this, given
+// PPU and its SPUs (scene/cell/program.cpp): evaluate_keys_host (moby_animation.h) is this, given
 // the class and keys as moby_animation.h keeps them. The steps and their order are evaluate_keys's
 // (moby_animation.cpp), which says why each is as it is; here floats stay floats from the keys to
 // the palette, and the words the game keeps in a record's fourth lane (the parent, whether a scale

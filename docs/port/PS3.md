@@ -1603,6 +1603,26 @@ ms a ten seconds (953 and 957), a line 52.8 microseconds (58.7); the captions' p
 benchmark's 200, 1200 and 1400 are the same to the pixel. A cache of the world's decoded vertices
 was tried too: exact, but a cell's decode is some 2 microseconds and the cache saved nothing.
 
+### The shrubs' draws on an SPU (2026-12-25)
+
+The palettes' SPU is the scene's SPU now (`scene/cell/worker.h`, `queue.h`): it takes a job of
+each kind, the mobys' palettes and the shrubs' draws. ShrubProc's walk in the host's floats
+(`game/rac1/shrub_proc_core.h`) is one code for the two processors: the camera, once the game's
+world renderers have it (`GameProfile::shrub_view`), starts the walk on the SPU, which reads the
+classes and instances out of game memory and writes a record of each instance drawn; the end of
+the tick takes the records (`shrub_draws`). A walk asked of another level or camera, an SPU that
+does not answer and a walk with more records than the level has instances are the PPU's. Every sum
+is a double, rounded to nearest on both processors, the billboards' corners too (they were sums of
+single floats).
+
+A check run compared every SPU walk of Kerwan's benchmark with the PPU's, 10,800 of them: the
+instances drawn and their alphas the same in every walk, a billboard's corner at most a last place
+of a float apart (the square root of the SPU's library); with the SPU's eye moved a metre, every
+walk apart. The SPU walks in 0.9 ms (Veldin 1.7) and the
+tick does not wait for it. The captions' pictures are the same; the benchmark's 200 and 1400 are
+3 and 2 pixels apart (the corners). Kerwan: the game's thread 11.3 and 11.9 ms a tick (12.1 and
+12.4), the scene's read 1.8 ms (2.1), 58.1 and 58.6 pictures a second (57.1 and 57.5).
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

@@ -22,6 +22,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "common/guest_memory.h"
 #include "game/rac1/game_state.h"
@@ -219,16 +220,28 @@ public:
 
     bool moby_distance_is_moby_proc() const override { return true; }
 
+    // On the PS3 the camera, once read, starts the walk on the scene's SPU (queue_shrub_proc),
+    // which shrub_draws takes at the end of the tick.
     host::ShrubView shrub_view(std::span<const std::uint8_t> ram, int level) const override {
-        return rac1::shrub_view(ram, addresses(level));
+        host::ShrubView view = rac1::shrub_view(ram, addresses(level));
+#if defined(__lv2ppu__)
+        queue_shrub_proc(
+            ram, addresses(level), shrub_class_table(&m_boot == &kRac1Ntsc, level), view
+        );
+#endif
+        return view;
     }
 
     std::vector<host::ShrubDraw> shrub_draws(
         std::span<const std::uint8_t> ram, int level, const host::ShrubView& view
     ) const override {
-        return shrub_proc(
-            ram, addresses(level), shrub_class_table(&m_boot == &kRac1Ntsc, level), view
-        );
+        const std::uint32_t classes = shrub_class_table(&m_boot == &kRac1Ntsc, level);
+#if defined(__lv2ppu__)
+        if (auto queued = queued_shrub_proc(ram, addresses(level), classes, view)) {
+            return std::move(*queued);
+        }
+#endif
+        return shrub_proc(ram, addresses(level), classes, view);
     }
 
     std::uint32_t shown_chain(std::span<const std::uint8_t> ram, int level) const override {

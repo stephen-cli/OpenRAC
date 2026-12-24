@@ -183,7 +183,7 @@ struct Kept {
 
 // Poses and draw properties owned by one CPU capture; nothing refers to live game memory.
 // A moby to pose: its address and the joints of its mesh, its instance (in target_mobys or in
-// live), where its palette goes in the SPU's rooms (scene/cell/pose_worker.h), and the keys the
+// live), where its palette goes in the SPU's rooms (scene/cell/worker.h), and the keys the
 // port gives it when the game leaves it asleep (sleeping_mobys.h).
 struct PoseJob {
     std::uint32_t address = 0;

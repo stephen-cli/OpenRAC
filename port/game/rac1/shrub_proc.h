@@ -60,4 +60,26 @@ std::vector<host::ShrubDraw> shrub_proc(
     const host::ShrubView& view, ShrubArithmetic arithmetic = kShrubArithmetic
 );
 
+#if defined(__lv2ppu__)
+/**
+ * The walk in the host's floats given to the scene's SPU (scene/cell/worker.h) for the frame seen
+ * from `view`, while the game's thread goes on with the tick: asked when the game's world renderers
+ * have the camera (GameProfile::shrub_view), taken by queued_shrub_proc. Nothing is queued when
+ * there is no SPU or no usable shrub globals.
+ */
+void queue_shrub_proc(
+    std::span<const std::uint8_t> ram, const GameAddresses& a, std::uint32_t class_table,
+    const host::ShrubView& view
+);
+
+/**
+ * The walk queue_shrub_proc gave the SPU, when it was asked of this level, program and camera and
+ * the SPU answered: what shrub_proc in the host's floats gives. None otherwise (the PPU walks).
+ */
+std::optional<std::vector<host::ShrubDraw>> queued_shrub_proc(
+    std::span<const std::uint8_t> ram, const GameAddresses& a, std::uint32_t class_table,
+    const host::ShrubView& view
+);
+#endif
+
 }  // namespace openrac::game::rac1

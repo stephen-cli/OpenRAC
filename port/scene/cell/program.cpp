@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 the OpenRAC contributors
 //
-// The poses' SPU program (pose_job.h): the mobys' palettes of a tick worked out on one of the
-// Cell's SPUs. It reads the queue until a job is there, takes its tasks a batch at a time, reads
-// each moby's class, keys, joint modifiers and pose layers from game memory as
-// scene/moby_pose.cpp's evaluate_moby does (the same reads, the same tests, the same answers to
-// what is not there), poses it with the pose core (assets/geometry/moby_pose_core.h), writes the
-// palette to the task's room, then the outcomes and the count of jobs done.
+// The scene's SPU program (queue.h): it reads the queue until a job is there and does it.
+//   - A pose job (pose_job.h): the mobys' palettes of a tick. It takes the tasks a batch at a time,
+//     reads each moby's class, keys, joint modifiers and pose layers from game memory as
+//     scene/moby_pose.cpp's evaluate_moby does (the same reads, the same tests, the same answers to
+//     what is not there), poses it with the pose core (assets/geometry/moby_pose_core.h), writes
+//     the palette to the task's room, then the outcomes.
+//   - A shrub job (shrub_job.h): ShrubProc's walk (game/rac1/shrub_proc_core.h) over the level's
+//     shrub classes, a record of each instance drawn written to the job's room.
+// Then the done line (queue.h's DoneWord).
 //
 // Game memory is mirrored on the PS3 (common/guest_memory.h): each 16 bytes in reverse, so a
 // number of S bytes at offset A, inside one 16 bytes, is the SPU's own number at (A ^ 15) - (S - 1).
@@ -20,7 +23,8 @@
 #include <cstdint>
 #include <cstring>
 
-#include "scene/cell/pose_job.h"
+#include "game/rac1/shrub_proc_core.h"
+#include "scene/cell/queue.h"
 
 #include <spu_intrinsics.h>
 #include <spu_mfcio.h>
@@ -35,6 +39,7 @@ namespace {
 using u8 = std::uint8_t;
 using u16 = std::uint16_t;
 using u32 = std::uint32_t;
+using s32 = std::int32_t;
 
 constexpr u32 kTag = 1;
 constexpr u32 kMaxJoints = 0x70;
@@ -74,10 +79,10 @@ void put(const void* from, u32 address, u32 bytes) {
     wait_transfer();
 }
 
-alignas(128) PoseQueue queue;
+alignas(128) Queue queue;
 alignas(128) PoseTask tasks[kBatch];
 alignas(128) u32 outcomes[kPoseTasks];
-alignas(128) u32 done[4];
+alignas(128) u32 done[kDoneWords];
 alignas(128) core::Matrix palette[kMaxJoints];
 core::Workspace workspace;
 
@@ -455,52 +460,151 @@ u32 pose(const PoseTask& task, const PoseJob& job) {
     return pose_outcome(kPoseElsewhere, 0);
 }
 
+// ---- The shrubs' walk ----
+
+namespace shrub_core = openrac::game::rac1::shrub_core;
+
+template <typename T>
+T number(u32 address) {
+    return at<T>(address);
+}
+
+// Game memory as the walk reads it: a number at a time, through the lines.
+struct Memory {
+    template <typename T>
+    T at(u32 address) const {
+        return number<T>(address);
+    }
+
+    void instance(u32 first, u32 n, shrub_core::Instance& inst) const {
+        const u32 address = first + 0x20 * n;
+        for (u32 i = 0; i < 4; ++i) {
+            inst.sphere[i] = number<float>(address + 4 * i);
+        }
+        inst.distance_bits = number<u32>(address + 0x10);
+        inst.fade_distance = number<u8>(address + 0x17);
+        inst.index = number<u16>(address + 0x18);
+    }
+};
+
+// Out to main memory (Records has a put of its own).
+void send(const void* from, u32 address, u32 bytes) {
+    put(from, address, bytes);
+}
+
+constexpr u32 kRecordBatch = 32;
+alignas(128) ShrubRecord record_batch[kRecordBatch];
+
+// The records, a batch at a time, to the job's room.
+struct Records {
+    u32 to = 0;
+    u32 room = 0;
+    u32 written = 0;
+    u32 batched = 0;
+    bool overflow = false;
+
+    void begin(s32) {}
+
+    void put(u32 index, u32 flags, u8 mesh, u8 billboard, const float* matrix) {
+        if (written + batched == room) {
+            overflow = true;
+            return;
+        }
+        ShrubRecord& r = record_batch[batched++];
+        r.index = static_cast<u16>(index);
+        r.flags = static_cast<u8>(flags);
+        r.mesh = mesh;
+        r.billboard = billboard;
+        if (matrix) {
+            std::memcpy(r.billboard_matrix, matrix, sizeof r.billboard_matrix);
+        }
+        if (batched == kRecordBatch) {
+            flush();
+        }
+    }
+
+    void flush() {
+        if (batched != 0) {
+            send(record_batch, to + written * sizeof(ShrubRecord), batched * sizeof(ShrubRecord));
+            written += batched;
+            batched = 0;
+        }
+    }
+};
+
+u32 walk_shrubs(const ShrubJob& job) {
+    g_ram = job.ram;
+    g_ram_size = job.ram_size;
+    forget_lines();
+    const shrub_core::View view = shrub_core::view_of(job.view);
+    Records records;
+    records.to = job.records;
+    records.room = job.room;
+    const s32 count = shrub_core::walk(Memory{}, job.moby_end, job.class_table, view, records);
+    records.flush();
+    if (count < 0) {
+        return kShrubsUnusable;
+    }
+    return records.overflow ? kShrubsOverflow : records.written;
+}
+
 }  // namespace
 
 int main(std::uint64_t queue_at, std::uint64_t, std::uint64_t, std::uint64_t) {
-    std::uint32_t finished = 0;
+    u32 poses_done = 0;
+    u32 shrubs_done = 0;
     // The decrementer counts the time base down: the time at work is what it lost over the jobs.
     spu_writech(SPU_WrDec, 0xFFFFFFFFu);
-    std::uint32_t at_work = 0;
+    u32 poses_time = 0;
+    u32 shrubs_time = 0;
+    u32 shrub_records = 0;
     for (;;) {
         get(&queue, static_cast<u32>(queue_at), sizeof queue);
         if (queue.quit != 0) {
             spu_thread_exit(0);
         }
-        if (finished == queue.queued) {
+        const u32 began = spu_readch(SPU_RdDec);
+        if (shrubs_done != queue.shrubs_queued) {
+            shrub_records = walk_shrubs(queue.shrubs);
+            shrubs_time += began - spu_readch(SPU_RdDec);
+            shrubs_done = queue.shrubs_queued;
+        } else if (poses_done != queue.poses_queued) {
+            const PoseJob& job = queue.poses;
+            g_ram = job.ram;
+            g_ram_size = job.ram_size;
+            forget_lines();
+            const u32 count = job.count <= kPoseTasks ? job.count : 0;
+            for (u32 first = 0; first < count; first += kBatch) {
+                const u32 batch = count - first < kBatch ? count - first : kBatch;
+                get(tasks, job.tasks + first * sizeof(PoseTask), batch * sizeof(PoseTask));
+                for (u32 i = 0; i < batch; ++i) {
+                    const PoseTask& task = tasks[i];
+                    u32 outcome = pose(task, job);
+                    if (outcome_kind(outcome) == kPosePosed) {
+                        u32 written = outcome_matrices(outcome);
+                        if (written > task.joints) {
+                            written = task.joints;
+                        }
+                        if (written != 0) {
+                            put(palette, task.room, written * sizeof(core::Matrix));
+                        }
+                    }
+                    outcomes[first + i] = outcome;
+                }
+            }
+            if (count != 0) {
+                put(outcomes, job.outcomes, ((count + 3) & ~3u) * 4);
+            }
+            poses_time += began - spu_readch(SPU_RdDec);
+            poses_done = queue.poses_queued;
+        } else {
             continue;
         }
-        const u32 began = spu_readch(SPU_RdDec);
-        const PoseJob& job = queue.job;
-        g_ram = job.ram;
-        g_ram_size = job.ram_size;
-        forget_lines();
-        const u32 count = job.count <= kPoseTasks ? job.count : 0;
-        for (u32 first = 0; first < count; first += kBatch) {
-            const u32 batch = count - first < kBatch ? count - first : kBatch;
-            get(tasks, job.tasks + first * sizeof(PoseTask), batch * sizeof(PoseTask));
-            for (u32 i = 0; i < batch; ++i) {
-                const PoseTask& task = tasks[i];
-                u32 outcome = pose(task, job);
-                if (outcome_kind(outcome) == kPosePosed) {
-                    u32 written = outcome_matrices(outcome);
-                    if (written > task.joints) {
-                        written = task.joints;
-                    }
-                    if (written != 0) {
-                        put(palette, task.room, written * sizeof(core::Matrix));
-                    }
-                }
-                outcomes[first + i] = outcome;
-            }
-        }
-        if (count != 0) {
-            put(outcomes, job.outcomes, ((count + 3) & ~3u) * 4);
-        }
-        at_work += began - spu_readch(SPU_RdDec);
-        finished = queue.queued;
-        done[0] = finished;
-        done[1] = at_work;
+        done[kPosesDone] = poses_done;
+        done[kPosesTime] = poses_time;
+        done[kShrubsDone] = shrubs_done;
+        done[kShrubsTime] = shrubs_time;
+        done[kShrubRecords] = shrub_records;
         put(done, queue.done, sizeof done);
     }
     return 0;

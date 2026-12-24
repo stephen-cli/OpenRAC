@@ -2,17 +2,24 @@
 // Copyright (c) 2026 the OpenRAC contributors
 //
 // shrub_proc.h: ShrubProc's per-instance tests, fades and billboards, instruction for instruction
-// (NTSC-U boot 0x228BE8..0x22A324), on the VU's own arithmetic (common/ps2_float.h).
+// (NTSC-U boot 0x228BE8..0x22A324), on the VU's own arithmetic (common/ps2_float.h); in the host's
+// floats, the walk both of the PS3's processors take (shrub_proc_core.h).
 
 #include "game/rac1/shrub_proc.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 
 #include "common/guest_memory.h"
 #include "common/ps2_float.h"
+#include "game/rac1/shrub_proc_core.h"
 #include "openrac/guest.h"
+
+#if defined(__lv2ppu__)
+#include "scene/cell/worker.h"
+#endif
 
 namespace openrac::game::rac1 {
 namespace {
@@ -45,21 +52,6 @@ constexpr std::array<std::uint32_t, 19> kPalLevelClasses = {
     0x001BCAC0, 0x001BC940, 0x001BC7C0, 0x001BCC40, 0x001BCD40,
 };
 
-// ShrubProc's lists in the scratchpad, each a run of 4-byte entries: the billboards (0x2000 to
-// 0x2C00), a class's opaque meshes (0x2C00 to 0x3000), the fading meshes (0x3700 to 0x3B00) and
-// the meshes clipped at the guard band (0x3D00 to 0x3F00). An instance that finds its list full
-// is not drawn.
-constexpr int kBillboardSlots = 0xC00 / 4;
-constexpr int kOpaqueSlots = 0x400 / 4;
-constexpr int kFadingSlots = 0x400 / 4;
-constexpr int kClippedSlots = 0x200 / 4;
-
-// The shrub globals, at the same distance from the moby table's end pointer in every program of
-// both versions (gp - 0x6834 on in the NTSC-U boot program).
-constexpr std::uint32_t kClassCount = 0x4AC;  // the classes in the class table
-constexpr std::uint32_t kMatrices = 0x4BC;    // 0x40 bytes an instance: columns, colour, scale
-constexpr std::uint32_t kDrawCap = 0x4C4;     // the draw distance cap (500), a float's bits
-
 // What ShrubProc loads before the classes: the eye (camera block +0x140, vf24), the view
 // matrix's rows (+0x00..+0x20, vf25..vf27) and the view context's planes (vf19..vf23).
 struct View {
@@ -91,7 +83,7 @@ View read_view(std::span<const std::uint8_t> ram, const GameAddresses& a) {
         v.guard[i] = at<u32>(ram, context + 0x1D0 + 4 * i);
         v.depth[i] = mul(at<u32>(ram, context + 0x1F0 + 4 * i), inverse);
     }
-    v.cap = at<s32>(ram, a.moby_end + kDrawCap);
+    v.cap = at<s32>(ram, a.moby_end + shrub_core::kDrawCap);
     return v;
 }
 
@@ -196,137 +188,6 @@ Verdict judge(
     return out;
 }
 
-// The view in the host's own numbers, for judge_host.
-struct HostView {
-    std::array<double, 3> eye{};
-    std::array<std::array<double, 3>, 3> rows{};
-    double near_plane = 0;
-    std::array<double, 2> sides{}, guard{}, depth{};
-    std::array<double, 3> radius{};
-    double cap = 0;
-};
-
-HostView host_view(const View& v) {
-    HostView h;
-    for (int i = 0; i < 3; ++i) {
-        h.eye[i] = to_float(v.eye[i]);
-        h.radius[i] = to_float(v.radius[i]);
-        for (int j = 0; j < 3; ++j) {
-            h.rows[i][j] = to_float(v.rows[i][j]);
-        }
-    }
-    for (int i = 0; i < 2; ++i) {
-        h.sides[i] = to_float(v.sides[i]);
-        h.guard[i] = to_float(v.guard[i]);
-        h.depth[i] = to_float(v.depth[i]);
-    }
-    h.near_plane = to_float(v.near_plane);
-    h.cap = to_float(static_cast<u32>(v.cap));
-    return h;
-}
-
-// A float to 20.12 fixed point, as the console's ftoi12 cuts and holds it.
-s32 fixed12(double x) {
-    const double scaled = x * 4096.0;
-    if (scaled >= 2147483647.0) {
-        return 0x7FFFFFFF;
-    }
-    if (scaled <= -2147483648.0) {
-        return static_cast<s32>(0x80000000u);
-    }
-    return static_cast<s32>(scaled);
-}
-
-// judge() in the host's own floating point: the same tests, fades and cross-fade in the same
-// order, without the console's rounding. An instance within a rounding of an edge may be judged
-// a tick apart from the console; nothing else differs. `sphere` and `distance` are the
-// instance's numbers as the host reads them, `distance` already capped and not 0.
-Verdict judge_host(
-    const float sphere[4], double distance, u32 fade_distance, bool has_billboard,
-    const HostView& v
-) {
-    Verdict out;
-    const double r = sphere[3];
-    std::array<double, 3> view{};
-    for (int i = 0; i < 3; ++i) {
-        const double rel = static_cast<double>(sphere[i]) - v.eye[i];
-        for (int j = 0; j < 3; ++j) {
-            view[j] += v.rows[i][j] * rel;
-        }
-    }
-    const double z = view[2];
-    const std::array<double, 2> side = {z + r, z - r};
-    const double near_test = v.near_plane - side[0];
-    const double far_test = (distance - r) - side[1];
-    if (far_test < 0 || !(near_test < 0)) {
-        out.culled = true;
-        return out;
-    }
-    const s32 far_fade = fixed12(far_test);
-    double scaled_x = 0;
-    for (int k = 0; k < 2; ++k) {
-        const double scaled = v.sides[k] * z;
-        const double across = std::abs(view[k]);
-        const double reach = v.radius[k] * r;
-        const double inside = scaled - (across - reach);
-        const double clip = scaled * v.guard[k] - (across + reach * v.radius[2]);
-        const double depth = side[k] - v.depth[k];
-        out.off_sides = out.off_sides || inside < 0;
-        // Across the guard band, in front of the near depth guard or behind the far one.
-        out.clipped = out.clipped || clip < 0 || (k == 0 ? !(depth < 0) : depth < 0);
-        if (k == 0) {
-            scaled_x = scaled;
-        }
-    }
-    if (out.clipped) {
-        return out;
-    }
-    s32 mesh = far_fade;
-    if (has_billboard) {
-        // The cross-fade (judge()'s 64-bit words, their high halves): below F the mesh alone,
-        // from F + 8 the billboard alone.
-        const s32 fade = static_cast<s32>(fade_distance & 0xFF) << 12;
-        s32 billboard = 0x8000;
-        if (fade != 0) {
-            const s32 into = fixed12(std::max(0.0, z)) - fade;
-            mesh = 0x8000 - into - (scaled_x != 0 ? 1 : 0);
-            if (into < 0) {
-                out.mesh_fade = std::min<s32>(mesh, 0x8000);
-                return out;
-            }
-            billboard = std::min<s32>(into, 0x8000);
-        }
-        const u32 alpha = static_cast<u32>(billboard) >> 8;
-        out.billboard = true;
-        if (alpha == 0x80) {
-            out.mesh = false;
-            out.billboard_alpha = static_cast<u32>(std::min<s32>(far_fade >> 1, 0x8000)) >> 8;
-            return out;
-        }
-        out.billboard_alpha = alpha;
-    }
-    out.mesh_fade = std::min<s32>(mesh, 0x8000);
-    return out;
-}
-
-// The first test of judge_host, by its own sums in their order: whether it gives `culled`. Most
-// of a level's shrubs are, each tick; the test is asked first, of numbers held in registers
-// (judge_host keeps its sums in an array, and a number stored and read straight back stalls the
-// PS3's processor).
-bool host_culls(float s0, float s1, float s2, float s3, double distance, const HostView& v) {
-    const double r = s3;
-    const double rel0 = static_cast<double>(s0) - v.eye[0];
-    const double rel1 = static_cast<double>(s1) - v.eye[1];
-    const double rel2 = static_cast<double>(s2) - v.eye[2];
-    double z = 0.0;
-    z += v.rows[0][2] * rel0;
-    z += v.rows[1][2] * rel1;
-    z += v.rows[2][2] * rel2;
-    const double near_test = v.near_plane - (z + r);
-    const double far_test = (distance - r) - (z - r);
-    return far_test < 0 || !(near_test < 0);
-}
-
 // The billboard sprite of instance `matrices` (its 0x40-byte block) from the class's record
 // `record` (fade, width, height, bottom offset): turned about Z towards the eye (the direction
 // to the instance from it, normalised in 3D, its x and y kept), corners origin
@@ -360,26 +221,6 @@ renderer::Mat4 billboard_matrix(
     return {dx, dy, 0, 0, w * dy, -w * dx, 0, 0, 0, 0, h, 0, x, y, zz + o, 1};
 }
 
-// billboard_matrix() in the host's own floating point.
-renderer::Mat4 billboard_matrix_host(
-    std::span<const std::uint8_t> ram, std::uint32_t block, std::uint32_t record, const HostView& v
-) {
-    const u32 lengths = at<u32>(ram, block + 0x2C);
-    const float across = static_cast<float>(static_cast<s32>(lengths & 0xFFFF)) / 4096.0f;
-    const float up = static_cast<float>(static_cast<s32>(lengths >> 16)) / 4096.0f;
-    const float scale = at<float>(ram, block + 0x3C);
-    const float w = at<float>(ram, record + 4) * across * scale / 1024.0f;
-    const float h = at<float>(ram, record + 8) * up * scale / 1024.0f;
-    const float o = at<float>(ram, record + 12) * up * scale / 1024.0f;
-    const float x = at<float>(ram, block + 0x30);
-    const float y = at<float>(ram, block + 0x34);
-    const float zz = at<float>(ram, block + 0x38);
-    const double rx = x - v.eye[0], ry = y - v.eye[1], rz = zz - v.eye[2];
-    const double q = 1.0 / std::sqrt(rx * rx + ry * ry + rz * rz);
-    const float dx = static_cast<float>(rx * q), dy = static_cast<float>(ry * q);
-    return {dx, dy, 0, 0, w * dy, -w * dx, 0, 0, 0, 0, h, 0, x, y, zz + o, 1};
-}
-
 }  // namespace
 
 std::uint32_t shrub_class_table(bool ntsc, int level) {
@@ -391,7 +232,7 @@ std::uint32_t shrub_class_table(bool ntsc, int level) {
 }
 
 // A View as words, in the order of its members, and back.
-constexpr std::size_t kViewWords = 23;
+constexpr std::size_t kViewWords = shrub_core::kViewWords;
 
 host::ShrubView shrub_view(std::span<const std::uint8_t> ram, const GameAddresses& a) {
     const View v = read_view(ram, a);
@@ -410,6 +251,72 @@ host::ShrubView shrub_view(std::span<const std::uint8_t> ram, const GameAddresse
     return words;
 }
 
+namespace {
+
+template <typename T>
+T number(std::span<const std::uint8_t> ram, std::uint32_t address) {
+    return at<T>(ram, address);
+}
+
+// Game memory as the walk in the host's floats reads it (shrub_core::walk). A class's instances
+// lying whole in `ram` are read without a check of each address.
+struct HostMemory {
+    std::span<const std::uint8_t> ram;
+    mutable std::uint32_t run = ~0u;  // the class run asked for last, and where it lies in `ram`
+    mutable std::uint32_t placed = 0;
+
+    template <typename T>
+    T at(std::uint32_t address) const {
+        return number<T>(ram, address);
+    }
+
+    void instance(std::uint32_t first, std::uint32_t n, shrub_core::Instance& inst) const {
+        if (first != run) {
+            run = first;
+            placed =
+                openrac_guest_ram_address_for_size(first, static_cast<std::uint32_t>(ram.size()));
+        }
+        const std::uint32_t at_inst = placed + 0x20 * n;
+        if (std::uint64_t{at_inst} + 0x20 <= ram.size()) {
+            const std::uint8_t* const base = ram.data();
+            for (std::uint32_t i = 0; i < 4; ++i) {
+                inst.sphere[i] = guest_memory::read_placed<float>(base, at_inst + 4 * i);
+            }
+            inst.distance_bits = guest_memory::read_placed<u32>(base, at_inst + 0x10);
+            inst.fade_distance = guest_memory::read_placed<std::uint8_t>(base, at_inst + 0x17);
+            inst.index = guest_memory::read_placed<std::uint16_t>(base, at_inst + 0x18);
+            return;
+        }
+        const std::uint32_t address = first + 0x20 * n;
+        for (std::uint32_t i = 0; i < 4; ++i) {
+            inst.sphere[i] = number<float>(ram, address + 4 * i);
+        }
+        inst.distance_bits = number<u32>(ram, address + 0x10);
+        inst.fade_distance = number<std::uint8_t>(ram, address + 0x17);
+        inst.index = number<std::uint16_t>(ram, address + 0x18);
+    }
+};
+
+// The walk's draws into one entry an instance.
+struct DrawSink {
+    std::vector<host::ShrubDraw>& out;
+
+    void begin(s32 count) { out.resize(static_cast<std::size_t>(count)); }
+
+    void put(u32 index, u32 flags, std::uint8_t mesh, std::uint8_t billboard, const float* matrix) {
+        host::ShrubDraw& draw = out[index];
+        if (flags & shrub_core::kSetBillboard) {
+            draw.billboard = billboard;
+            std::memcpy(draw.billboard_matrix.data(), matrix, sizeof draw.billboard_matrix);
+        }
+        if (flags & shrub_core::kSetMesh) {
+            draw.mesh = mesh;
+        }
+    }
+};
+
+}  // namespace
+
 std::vector<host::ShrubDraw> shrub_proc(
     std::span<const std::uint8_t> ram, const GameAddresses& a, std::uint32_t class_table,
     ShrubArithmetic arithmetic
@@ -423,6 +330,13 @@ std::vector<host::ShrubDraw> shrub_proc(
 ) {
     std::vector<host::ShrubDraw> out;
     if (class_table == 0 || view.size() != kViewWords) {
+        return out;
+    }
+    if (arithmetic == ShrubArithmetic::Host) {
+        DrawSink sink{out};
+        shrub_core::walk(
+            HostMemory{ram}, a.moby_end, class_table, shrub_core::view_of(view.data()), sink
+        );
         return out;
     }
     View v;
@@ -449,11 +363,9 @@ std::vector<host::ShrubDraw> shrub_proc(
         x = *word++;
     }
     v.cap = static_cast<s32>(*word);
-    const bool on_host = arithmetic == ShrubArithmetic::Host;
-    const HostView host = host_view(v);
-    const s32 classes = at<s32>(ram, a.moby_end + kClassCount);
-    const std::uint32_t matrices = at<std::uint32_t>(ram, a.moby_end + kMatrices);
-    const s32 count = at<s32>(ram, a.moby_end + kClassCount + 4);
+    const s32 classes = at<s32>(ram, a.moby_end + shrub_core::kClassCount);
+    const std::uint32_t matrices = at<std::uint32_t>(ram, a.moby_end + shrub_core::kMatrices);
+    const s32 count = at<s32>(ram, a.moby_end + shrub_core::kClassCount + 4);
     if (classes <= 0 || classes > 0x100 || count <= 0 || count > 0x10000) {
         return out;
     }
@@ -469,54 +381,16 @@ std::vector<host::ShrubDraw> shrub_proc(
         const auto first = at<std::uint32_t>(ram, cls + 0x18);
         const auto record = at<std::uint32_t>(ram, cls + 0x1C);
         int opaque = 0;
-        // The class's instances where they lie in `ram`, when all of them do: their numbers are
-        // then read without a check of each address.
-        const std::uint32_t placed =
-            openrac_guest_ram_address_for_size(first, static_cast<std::uint32_t>(ram.size()));
-        const bool whole = on_host && placed + std::uint64_t{0x20} * instances <= ram.size();
-        const std::uint8_t* const base = ram.data();
         for (std::uint32_t n = 0; n < instances; ++n) {
             const std::uint32_t inst = first + 0x20 * n;
-            if (whole) {
-                const std::uint32_t at_inst = placed + 0x20 * n;
-                const u32 distance_bits = guest_memory::read_placed<u32>(base, at_inst + 0x10);
-                const bool capped = v.cap < static_cast<s32>(distance_bits);
-                if ((capped ? v.cap : static_cast<s32>(distance_bits)) == 0) {
-                    continue;
-                }
-                const double distance =
-                    capped ? host.cap : guest_memory::read_placed<float>(base, at_inst + 0x10);
-                if (host_culls(
-                        guest_memory::read_placed<float>(base, at_inst),
-                        guest_memory::read_placed<float>(base, at_inst + 4),
-                        guest_memory::read_placed<float>(base, at_inst + 8),
-                        guest_memory::read_placed<float>(base, at_inst + 0xC), distance, host
-                    )) {
-                    continue;
-                }
+            u32 sphere[4];
+            for (int i = 0; i < 4; ++i) {
+                sphere[i] = at<u32>(ram, inst + 4 * static_cast<std::uint32_t>(i));
             }
-            const u32 draw_distance = at<u32>(ram, inst + 0x10);
-            const std::uint8_t fade_distance = at<std::uint8_t>(ram, inst + 0x17);
-            Verdict verdict;
-            if (on_host) {
-                // pminw on the floats' bits, as judge() has it; 0 skips the instance.
-                const bool capped = v.cap < static_cast<s32>(draw_distance);
-                if ((capped ? v.cap : static_cast<s32>(draw_distance)) == 0) {
-                    continue;
-                }
-                float sphere[4];
-                for (int i = 0; i < 4; ++i) {
-                    sphere[i] = at<float>(ram, inst + 4 * static_cast<std::uint32_t>(i));
-                }
-                const double distance = capped ? host.cap : at<float>(ram, inst + 0x10);
-                verdict = judge_host(sphere, distance, fade_distance, record != 0, host);
-            } else {
-                u32 sphere[4];
-                for (int i = 0; i < 4; ++i) {
-                    sphere[i] = at<u32>(ram, inst + 4 * static_cast<std::uint32_t>(i));
-                }
-                verdict = judge(sphere, draw_distance, fade_distance, record != 0, v);
-            }
+            const Verdict verdict = judge(
+                sphere, at<u32>(ram, inst + 0x10), at<std::uint8_t>(ram, inst + 0x17), record != 0,
+                v
+            );
             if (verdict.skipped || verdict.culled) {
                 continue;
             }
@@ -529,31 +403,29 @@ std::vector<host::ShrubDraw> shrub_proc(
             const bool counted = !verdict.off_sides;
             auto& draw = out[index];
             if (verdict.clipped) {
-                if (!counted || clipped < kClippedSlots) {
+                if (!counted || clipped < shrub_core::kClippedSlots) {
                     clipped += counted ? 1 : 0;
                     draw.mesh = 0x80;
                 }
                 continue;
             }
             if (verdict.billboard) {
-                if (counted && billboards == kBillboardSlots) {
+                if (counted && billboards == shrub_core::kBillboardSlots) {
                     continue;
                 }
                 billboards += counted ? 1 : 0;
                 draw.billboard = static_cast<std::uint8_t>(verdict.billboard_alpha);
-                const std::uint32_t block = matrices + 0x40u * index;
-                draw.billboard_matrix = on_host ? billboard_matrix_host(ram, block, record, host)
-                                                : billboard_matrix(ram, block, record, v);
+                draw.billboard_matrix = billboard_matrix(ram, matrices + 0x40u * index, record, v);
             }
             if (!verdict.mesh) {
                 continue;
             }
             if (verdict.mesh_fade == 0x8000) {
-                if (!counted || opaque < kOpaqueSlots) {
+                if (!counted || opaque < shrub_core::kOpaqueSlots) {
                     opaque += counted ? 1 : 0;
                     draw.mesh = 0x80;
                 }
-            } else if (!counted || fading < kFadingSlots) {
+            } else if (!counted || fading < shrub_core::kFadingSlots) {
                 fading += counted ? 1 : 0;
                 draw.mesh = static_cast<std::uint8_t>(static_cast<u32>(verdict.mesh_fade) >> 8);
             }
@@ -561,5 +433,76 @@ std::vector<host::ShrubDraw> shrub_proc(
     }
     return out;
 }
+
+#if defined(__lv2ppu__)
+
+namespace {
+
+// The shrub job given to the scene's SPU last, and what it was asked of.
+struct Queued {
+    bool pending = false;
+    const std::uint8_t* ram = nullptr;
+    std::uint32_t moby_end = 0;
+    std::uint32_t class_table = 0;
+    s32 count = 0;
+    host::ShrubView view;
+};
+
+Queued g_queued;
+
+}  // namespace
+
+void queue_shrub_proc(
+    std::span<const std::uint8_t> ram, const GameAddresses& a, std::uint32_t class_table,
+    const host::ShrubView& view
+) {
+    g_queued.pending = false;
+    if (class_table == 0 || view.size() != kViewWords) {
+        return;
+    }
+    const s32 count = at<s32>(ram, a.moby_end + shrub_core::kClassCount + 4);
+    if (count <= 0 || count > 0x10000) {
+        return;
+    }
+    if (!scene::cell::queue_shrubs(
+            ram, a.moby_end, class_table, view.data(), static_cast<std::uint32_t>(count)
+        )) {
+        return;
+    }
+    g_queued = {true, ram.data(), a.moby_end, class_table, count, view};
+}
+
+std::optional<std::vector<host::ShrubDraw>> queued_shrub_proc(
+    std::span<const std::uint8_t> ram, const GameAddresses& a, std::uint32_t class_table,
+    const host::ShrubView& view
+) {
+    if (!g_queued.pending) {
+        return std::nullopt;
+    }
+    g_queued.pending = false;
+    const scene::cell::ShrubRecord* records = nullptr;
+    std::uint32_t written = 0;
+    if (!scene::cell::wait_shrubs(records, written)) {
+        return std::nullopt;
+    }
+    // A walk asked of another level, program or camera is not this one's.
+    if (g_queued.ram != ram.data() || g_queued.moby_end != a.moby_end
+        || g_queued.class_table != class_table || g_queued.view != view
+        || written == scene::cell::kShrubsOverflow) {
+        return std::nullopt;
+    }
+    std::vector<host::ShrubDraw> out;
+    if (written != scene::cell::kShrubsUnusable) {
+        DrawSink sink{out};
+        sink.begin(g_queued.count);
+        for (std::uint32_t i = 0; i < written; ++i) {
+            const scene::cell::ShrubRecord& r = records[i];
+            sink.put(r.index, r.flags, r.mesh, r.billboard, r.billboard_matrix);
+        }
+    }
+    return out;
+}
+
+#endif
 
 }  // namespace openrac::game::rac1

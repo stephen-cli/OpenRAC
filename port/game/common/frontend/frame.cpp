@@ -74,7 +74,7 @@
 #include "scene/moby_pose.h"
 #include "scene/moby_shadow.h"
 #ifdef __lv2ppu__
-#include "scene/cell/pose_worker.h"
+#include "scene/cell/worker.h"
 #endif
 
 namespace openrac::frontend {
@@ -1519,11 +1519,11 @@ std::vector<assets::rac1::JointMatrix> pose_here(
 }
 
 #ifdef __lv2ppu__
-// The tick's poses given to the SPU (scene/cell/pose_worker.h): false when there is none to give
+// The tick's poses given to the SPU (scene/cell/worker.h): false when there is none to give
 // them to, or the game's pose layers keep records, which only the PPU reads.
 bool queue_spu_poses(std::span<const std::uint8_t> ram, std::vector<PoseJob>& jobs) {
     namespace cell = scene::cell;
-    if (!cell::pose_worker_running() || scene::moby_layer_records()
+    if (!cell::worker_running() || scene::moby_layer_records()
         || jobs.size() > cell::kPoseTasks) {
         return false;
     }

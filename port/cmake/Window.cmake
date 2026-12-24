@@ -537,32 +537,36 @@ target_link_libraries(openrac_scene PUBLIC openrac_materials openrac_renderer op
   openrac_assets_geometry)
 openrac_warnings(openrac_scene)
 openrac_add_test(material_bindings SOURCES tests/material_bindings_test.cpp LIBS openrac_scene)
-# The PlayStation 3's mobys' palettes on an SPU (scene/cell): the program built by the toolchain's
-# SPU compiler from the pose core the PPU's host floats take (assets/geometry/moby_pose_core.h),
-# and embedded as the RSX programs are.
+# The PlayStation 3's scene SPU (scene/cell): the mobys' palettes and the shrubs' draws, the
+# program built by the toolchain's SPU compiler from the code the PPU's host floats take
+# (assets/geometry/moby_pose_core.h, game/rac1/shrub_proc_core.h), and embedded as the RSX programs
+# are.
 if(OPENRAC_PS3)
-  set(pose_generated "${CMAKE_CURRENT_BINARY_DIR}/generated/poses")
-  add_custom_command(OUTPUT "${pose_generated}/poses.spu"
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${pose_generated}"
+  set(scene_spu_generated "${CMAKE_CURRENT_BINARY_DIR}/generated/scene_spu")
+  add_custom_command(OUTPUT "${scene_spu_generated}/scene.spu"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${scene_spu_generated}"
     COMMAND spu-g++ -O2 -std=c++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics -Wall -Wextra
             -Werror "-I$ENV{PS3DEV}/spu/include" "-I${CMAKE_CURRENT_SOURCE_DIR}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/scene/cell/poses.cpp"
-            -o "${pose_generated}/poses.spu" "-L$ENV{PS3DEV}/spu/lib" -lsputhread
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scene/cell/poses.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/scene/cell/program.cpp"
+            -o "${scene_spu_generated}/scene.spu" "-L$ENV{PS3DEV}/spu/lib" -lsputhread -lm
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scene/cell/program.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/scene/cell/queue.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/scene/cell/pose_job.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/scene/cell/shrub_job.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/assets/geometry/moby_pose_core.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/game/rac1/shrub_proc_core.h"
     VERBATIM)
-  add_custom_command(OUTPUT "${pose_generated}/pose_programs.h"
-    COMMAND "${CMAKE_COMMAND}" "-DINPUTS=${pose_generated}/poses.spu"
-            "-DOUTPUT=${pose_generated}/pose_programs.h"
+  add_custom_command(OUTPUT "${scene_spu_generated}/scene_programs.h"
+    COMMAND "${CMAKE_COMMAND}" "-DINPUTS=${scene_spu_generated}/scene.spu"
+            "-DOUTPUT=${scene_spu_generated}/scene_programs.h"
             "-DNAMESPACE=openrac::scene::cell::programs"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/renderer/rsx/programs/embed.cmake"
-    DEPENDS "${pose_generated}/poses.spu"
+    DEPENDS "${scene_spu_generated}/scene.spu"
             "${CMAKE_CURRENT_SOURCE_DIR}/renderer/rsx/programs/embed.cmake"
     VERBATIM)
-  target_sources(openrac_scene PRIVATE scene/cell/pose_worker.cpp
-                 "${pose_generated}/pose_programs.h")
-  target_include_directories(openrac_scene PRIVATE "${pose_generated}")
+  target_sources(openrac_scene PRIVATE scene/cell/worker.cpp
+                 "${scene_spu_generated}/scene_programs.h")
+  target_include_directories(openrac_scene PRIVATE "${scene_spu_generated}")
 endif()
 
 # Scene conversion/fingerprinting is shared by activation checks and the
