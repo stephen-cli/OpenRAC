@@ -9,6 +9,8 @@
 //     the palette to the task's room, then the outcomes.
 //   - A shrub job (shrub_job.h): ShrubProc's walk (game/rac1/shrub_proc_core.h) over the level's
 //     shrub classes, a record of each instance drawn written to the job's room.
+//   - A blend job (blend_job.h): two index images through a palette, the texels written to the
+//     job's room.
 // Then the done line (queue.h's DoneWord).
 //
 // Game memory is mirrored on the PS3 (common/guest_memory.h): each 16 bytes in reverse, so a
@@ -532,6 +534,103 @@ struct Records {
     }
 };
 
+// ---- A palette blend ----
+
+// The blend's sums are the game thread's: its floats round toward zero (the EE's way,
+// runtime/include/openrac/ee.h; not under OPENRAC_ROUND_NEAREST), as the SPU's single floats
+// always do.
+
+alignas(128) u8 blend_a[kBlendTexels + 16];
+alignas(128) u8 blend_b[kBlendTexels + 16];
+alignas(128) u8 blend_colours[256 * 4 + 16];
+alignas(128) u8 blend_texels[kBlendTexels * 4];
+vec_float4 blend_kept[256];
+vec_float4 blend_taken[256];
+
+// `count` bytes of game memory from game address `from`, in the console's order, to `to` (room
+// for them rounded up to 16 bytes). Each of the staging's quadwords holds 16 bytes back to front;
+// one shuffle of two neighbours turns them round and lines them up with `to`.
+bool bring_bytes(u8* to, u32 from, u32 count, u8* staging) {
+    from = ram_address(from);
+    if (from + count > g_ram_size) {
+        return false;
+    }
+    const u32 start = from & ~15u;
+    const u32 end = (from + count + 15) & ~15u;
+    get(staging, g_ram + start, end - start);
+    const u32 offset = from - start;
+    alignas(16) u8 order[16];
+    for (u32 i = 0; i < 16; ++i) {
+        const u32 at = offset + i;
+        order[i] = static_cast<u8>(at < 16 ? 15 - at : 47 - at);
+    }
+    const vec_uchar16 pattern = *reinterpret_cast<const vec_uchar16*>(order);
+    const vec_uchar16* in = reinterpret_cast<const vec_uchar16*>(staging);
+    vec_uchar16* out = reinterpret_cast<vec_uchar16*>(to);
+    for (u32 q = 0; q < (count + 15) / 16; ++q) {
+        out[q] = spu_shuffle(in[q], in[q + 1], pattern);
+    }
+    return true;
+}
+
+// One texel's four sums, each truncated to an integer whose low byte is the channel.
+inline vec_uchar16 blend_texel(u32 a, u32 b) {
+    return reinterpret_cast<vec_uchar16>(spu_convts(spu_add(blend_kept[a], blend_taken[b]), 0));
+}
+
+// The texels, the console's bytes, to the job's room; false when a table lies outside memory.
+bool blend(const BlendJob& job) {
+    g_ram = job.ram;
+    g_ram_size = job.ram_size;
+    const u32 count = job.count <= kBlendTexels ? job.count : kBlendTexels;
+    // Each table comes in through the texels' room, before any texel is written there.
+    if (!bring_bytes(blend_a, job.indices_a, count, blend_texels)
+        || !bring_bytes(blend_b, job.indices_b, count, blend_texels)
+        || !bring_bytes(blend_colours, job.palette, 256 * 4, blend_texels)) {
+        return false;
+    }
+    float t;
+    std::memcpy(&t, &job.t_bits, sizeof t);
+    const vec_float4 taken = spu_splats(t);
+    const vec_float4 kept = spu_splats(1.0f - t);
+    // A palette entry's four bytes, each to the low byte of a word.
+    static const vec_uchar16 entry[4] = {
+        {0x80, 0x80, 0x80, 0, 0x80, 0x80, 0x80, 1, 0x80, 0x80, 0x80, 2, 0x80, 0x80, 0x80, 3},
+        {0x80, 0x80, 0x80, 4, 0x80, 0x80, 0x80, 5, 0x80, 0x80, 0x80, 6, 0x80, 0x80, 0x80, 7},
+        {0x80, 0x80, 0x80, 8, 0x80, 0x80, 0x80, 9, 0x80, 0x80, 0x80, 10, 0x80, 0x80, 0x80, 11},
+        {0x80, 0x80, 0x80, 12, 0x80, 0x80, 0x80, 13, 0x80, 0x80, 0x80, 14, 0x80, 0x80, 0x80, 15},
+    };
+    const vec_uchar16* colours = reinterpret_cast<const vec_uchar16*>(blend_colours);
+    for (u32 i = 0; i < 256; ++i) {
+        const vec_uint4 bytes = reinterpret_cast<vec_uint4>(spu_shuffle(colours[i / 4], colours[i / 4], entry[i % 4]));
+        const vec_float4 value = spu_convtf(bytes, 0);
+        blend_kept[i] = spu_mul(value, kept);
+        blend_taken[i] = spu_mul(value, taken);
+    }
+    // Four texels' low bytes into one quadword, two at a time.
+    const vec_uchar16 low_half = {3, 7, 11, 15, 19, 23, 27, 31, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80};
+    const vec_uchar16 high_half = {0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 3, 7, 11, 15, 19, 23, 27, 31};
+    const vec_uchar16* indices_a = reinterpret_cast<const vec_uchar16*>(blend_a);
+    const vec_uchar16* indices_b = reinterpret_cast<const vec_uchar16*>(blend_b);
+    vec_uchar16* texels = reinterpret_cast<vec_uchar16*>(blend_texels);
+    // Sixteen texels a turn; the tables' rooms are rounded up to 16, so the last turn's extra
+    // texels read bytes past the job, and are not sent.
+    for (u32 q = 0; q < (count + 15) / 16; ++q) {
+        const vec_uchar16 a = indices_a[q];
+        const vec_uchar16 b = indices_b[q];
+        for (u32 group = 0; group < 4; ++group) {
+            const u32 k = group * 4;
+            const vec_uchar16 t0 = blend_texel(spu_extract(a, k), spu_extract(b, k));
+            const vec_uchar16 t1 = blend_texel(spu_extract(a, k + 1), spu_extract(b, k + 1));
+            const vec_uchar16 t2 = blend_texel(spu_extract(a, k + 2), spu_extract(b, k + 2));
+            const vec_uchar16 t3 = blend_texel(spu_extract(a, k + 3), spu_extract(b, k + 3));
+            texels[q * 4 + group] = spu_or(spu_shuffle(t0, t1, low_half), spu_shuffle(t2, t3, high_half));
+        }
+    }
+    put(blend_texels, job.texels, ((count * 4 + 15) & ~15u));
+    return true;
+}
+
 u32 walk_shrubs(const ShrubJob& job) {
     g_ram = job.ram;
     g_ram_size = job.ram_size;
@@ -558,6 +657,9 @@ int main(std::uint64_t queue_at, std::uint64_t, std::uint64_t, std::uint64_t) {
     u32 poses_time = 0;
     u32 shrubs_time = 0;
     u32 shrub_records = 0;
+    u32 blends_done = 0;
+    u32 blends_time = 0;
+    u32 blend_written = 0;
     for (;;) {
         get(&queue, static_cast<u32>(queue_at), sizeof queue);
         if (queue.quit != 0) {
@@ -568,6 +670,10 @@ int main(std::uint64_t queue_at, std::uint64_t, std::uint64_t, std::uint64_t) {
             shrub_records = walk_shrubs(queue.shrubs);
             shrubs_time += began - spu_readch(SPU_RdDec);
             shrubs_done = queue.shrubs_queued;
+        } else if (blends_done != queue.blends_queued) {
+            blend_written = blend(queue.blend) ? 1 : 0;
+            blends_time += began - spu_readch(SPU_RdDec);
+            blends_done = queue.blends_queued;
         } else if (poses_done != queue.poses_queued) {
             const PoseJob& job = queue.poses;
             g_ram = job.ram;
@@ -605,6 +711,9 @@ int main(std::uint64_t queue_at, std::uint64_t, std::uint64_t, std::uint64_t) {
         done[kShrubsDone] = shrubs_done;
         done[kShrubsTime] = shrubs_time;
         done[kShrubRecords] = shrub_records;
+        done[kBlendsDone] = blends_done;
+        done[kBlendsTime] = blends_time;
+        done[kBlendWritten] = blend_written;
         put(done, queue.done, sizeof done);
     }
     return 0;

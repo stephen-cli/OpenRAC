@@ -1002,6 +1002,32 @@ void openrac_game_particle(
  * the eye, +0x1C size) and the TEX0 of its sky texture. The window draws them behind the world. */
 void openrac_game_sky_sprite(const uint8_t* record, uint64_t tex0);
 
+/* A palette blend (rac1's liquid texture): `count` texels at `dst`, 4 bytes each, from the
+ * indices at `indices_a` and `indices_b` through the 256 colours at `palette`, b weighted `t`:
+ * trunc(colour[a[k]] * (1 - t) + colour[b[k]] * t) in each byte, the low byte kept. */
+typedef struct openrac_game_blend {
+    gaddr dst;
+    gaddr indices_a;
+    gaddr palette;
+    gaddr indices_b;
+    int count;
+    float t;
+} openrac_game_blend;
+
+/* On the PS3 a blend is given to the scene's SPU (scene/cell/worker.h) while the game's thread goes
+ * on, and its texels are written to game memory at the tick's end, before anything reads them (the
+ * tick's vertical blank), or before the next blend: 1. Elsewhere, or with no SPU to give it to, 0:
+ * the caller blends. `ppu` blends it on the game's thread should the SPU not give the texels. The
+ * caller's tables and weight are read later, while the tick goes on: they are the level's, not the
+ * tick's. */
+int openrac_game_palette_blend(
+    const openrac_game_blend* blend, void (*ppu)(const openrac_game_blend* blend)
+);
+
+/* The blend given to the SPU, if any, written to game memory: the tick's vertical blank and the
+ * next blend wait for it. */
+void openrac_game_palette_blend_join(void);
+
 /* A part of the game's own code timed for the profiler (common/stats.h, game_part): the clock
  * before the part, 0 while nothing measures, and the part's name, a literal, with that clock
  * after it. The times show as the tick's gauges, "game: <name>". */

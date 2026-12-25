@@ -58,6 +58,10 @@
 #include "settings.h"
 #endif
 
+#if defined(OPENRAC_FRONTEND) && defined(__lv2ppu__)
+#include "scene/cell/worker.h"
+#endif
+
 #ifndef OPENRAC_FRONTEND
 // A headless game has no enhanced simulation to replace the original water.
 int openrac_game_enhanced_water(void) {
@@ -644,6 +648,53 @@ void openrac_game_sky_sprite(const uint8_t* record, uint64_t tex0) {
         (void)tex0;
 #endif
     });
+}
+
+namespace {
+// The blend the SPU has, and what to do should it not give the texels.
+openrac_game_blend g_blend{};
+void (*g_blend_ppu)(const openrac_game_blend*) = nullptr;
+bool g_blend_queued = false;
+}  // namespace
+
+int openrac_game_palette_blend(
+    const openrac_game_blend* blend, void (*ppu)(const openrac_game_blend* blend)
+) {
+    openrac_game_palette_blend_join();  // the one before written first, in the game's order
+#if defined(OPENRAC_FRONTEND) && defined(__lv2ppu__)
+    if (blend->count <= 0) {
+        return 0;
+    }
+    const auto& memory = runtime::Memory::get();
+    if (!scene::cell::queue_blend(
+            std::span<const std::uint8_t>(memory.base(), memory.ram_size()), blend->indices_a,
+            blend->palette, blend->indices_b, static_cast<std::uint32_t>(blend->count), blend->t
+        )) {
+        return 0;
+    }
+    g_blend = *blend;
+    g_blend_ppu = ppu;
+    g_blend_queued = true;
+    return 1;
+#else
+    (void)blend;
+    (void)ppu;
+    return 0;
+#endif
+}
+
+void openrac_game_palette_blend_join(void) {
+    if (!g_blend_queued) {
+        return;
+    }
+    g_blend_queued = false;
+#if defined(OPENRAC_FRONTEND) && defined(__lv2ppu__)
+    if (const std::uint8_t* texels = scene::cell::wait_blend()) {
+        openrac_guest_import(g_blend.dst, texels, 4u * static_cast<std::size_t>(g_blend.count));
+        return;
+    }
+#endif
+    g_blend_ppu(&g_blend);
 }
 
 uint64_t openrac_game_part_clock(void) {

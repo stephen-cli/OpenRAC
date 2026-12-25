@@ -15,10 +15,17 @@
  * the texels cross game memory a run at a time, and a run's sums are converted into an array that
  * is read only after the run: a conversion read back at once goes through the stack, which stalls
  * the PS3's processor each time. The sums are the C's: two products, then their sum.
+ *
+ * On the PS3 the blend is the scene's SPU's (openrac_game_palette_blend, game_host.h), with the
+ * same sums, while the game's thread goes on with its draw; the texels are in game memory before
+ * the tick's display lists are read. The indices and the palette are the level's and the weight is
+ * passed: nothing the SPU reads changes in the meantime. The blend below is the PPU's, for other
+ * hosts and for a blend the SPU does not give back.
  */
 #include <stdint.h>
 
 #include "game_protos.h"
+#include "openrac/game_host.h"
 #include "openrac/guest.h"
 
 enum { RUN = 64 };
@@ -32,10 +39,11 @@ enum { RUN = 64 };
 #define LIQUID_SCALAR
 #endif
 
-LIQUID_SCALAR void func_L02_00250C78(
-    gaddr dst, gaddr idx_a, gaddr pal, gaddr idx_b, gaddr unused, int size, float t
-) {
-    (void)unused;
+LIQUID_SCALAR static void blend(const openrac_game_blend* job) {
+    const gaddr dst = job->dst;
+    const gaddr idx_a = job->indices_a;
+    const gaddr idx_b = job->indices_b;
+    const float t = job->t;
     /* A byte's value as a float, from a table: the conversion of an integer goes through the
      * stack too. */
     static float as_float[256];
@@ -48,7 +56,7 @@ LIQUID_SCALAR void func_L02_00250C78(
     }
 
     uint8_t colours[256 * 4];
-    openrac_guest_export(colours, pal, sizeof colours);
+    openrac_guest_export(colours, job->palette, sizeof colours);
     const float keep = 1.0f - t;
     float kept[256][4];
     float taken[256][4];
@@ -60,7 +68,7 @@ LIQUID_SCALAR void func_L02_00250C78(
         }
     }
 
-    const int count = (size >> 2) * 4;
+    const int count = job->count;
     for (int k = 0; k < count; k += RUN) {
         const int run = count - k < RUN ? count - k : RUN;
         uint8_t a[RUN];
@@ -80,5 +88,15 @@ LIQUID_SCALAR void func_L02_00250C78(
             texels[i] = (uint8_t)sums[i / 4][i % 4];
         }
         openrac_guest_import(dst + 4u * (gaddr)k, texels, 4u * (size_t)run);
+    }
+}
+
+void func_L02_00250C78(
+    gaddr dst, gaddr idx_a, gaddr pal, gaddr idx_b, gaddr unused, int size, float t
+) {
+    (void)unused;
+    const openrac_game_blend job = {dst, idx_a, pal, idx_b, (size >> 2) * 4, t};
+    if (!openrac_game_palette_blend(&job, blend)) {
+        blend(&job);
     }
 }

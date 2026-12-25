@@ -1623,6 +1623,23 @@ tick does not wait for it. The captions' pictures are the same; the benchmark's 
 3 and 2 pixels apart (the corners). Kerwan: the game's thread 11.3 and 11.9 ms a tick (12.1 and
 12.4), the scene's read 1.8 ms (2.1), 58.1 and 58.6 pictures a second (57.1 and 57.5).
 
+### The liquid texture's blend on an SPU (2026-12-25)
+
+Of the draw's 1.5 ms a Kerwan tick (timed part by part), one part reads only game memory and
+writes only what the DMA lists read: the liquid texture's blend of two index images through a
+palette (`func_L02_00250C78`, 0.29 ms). The scene's SPU takes it now (`scene/cell/blend_job.h`):
+the game gives the blend to `openrac_game_palette_blend`, the SPU blends behind the shrubs' walk,
+and the tick's vertical blank (`program::vsync`) puts its texels in game memory before the scene
+is read, as does a next blend; a table outside memory and an SPU that does not answer leave the
+blend to the PPU (`host/liquid_texture.c`). The sums are single floats on both processors, rounded
+toward zero (the game thread's EE mode), four channels at a time on the SPU.
+
+A check run blended on both processors at each of Kerwan's 10,800 joins: no byte apart; with the
+SPU's weight moved one place in its last byte, 9,019 joins apart. The SPU blends in 0.03 ms and
+the tick waits 0.02 ms for it (0.32 and 0.15 blending one channel at a time). The captions'
+pictures are the same. Kerwan: the game's thread 11.7 and 11.2 ms a tick (11.9 and 11.4), 58.1
+and 58.2 pictures a second (58.0 and 58.5), within the runs' spread.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

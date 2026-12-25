@@ -98,6 +98,13 @@ std::unique_ptr<ShrubRecord, FreeRecords> g_shrub_records;
 std::uint32_t g_shrub_room = 0;
 bool g_shrubs_pending = false;
 
+alignas(128) std::uint8_t g_blend_texels[kBlendTexels * 4];
+bool g_blend_pending = false;
+
+volatile std::uint32_t& blends_count() {
+    return static_cast<volatile Queue&>(g_queue).blends_queued;
+}
+
 void settle_shrubs();
 
 // A pose job still queued (a tick prepared and then left out, whose poses were never asked for)
@@ -123,6 +130,7 @@ void end_thread(bool answering) {
     sysSpuImageClose(&w.image);
     w.started = false;
     g_shrubs_pending = false;
+    g_blend_pending = false;
 }
 
 // What the jobs came to, every 600 of a kind, in the log.
@@ -138,6 +146,7 @@ constexpr std::uint32_t kJobsALine = 600;
 
 Report g_report;
 Report g_shrub_report;
+Report g_blend_report;
 
 double ticks_a_ms() {
     return static_cast<double>(g_worker.ticks_a_second) / 1000.0;
@@ -186,6 +195,25 @@ void report_shrubs(std::uint64_t waited, std::uint32_t records) {
         static_cast<double>(at_work - r.at_work) / ticks_a_ms() / r.jobs,
         static_cast<double>(r.waited) / ticks_a_ms() / r.jobs,
         static_cast<double>(r.tasks) / r.jobs,
+        r.to_ppu
+    );
+    r = Report{};
+    r.at_work = at_work;
+}
+
+void report_blend(std::uint64_t waited) {
+    Report& r = g_blend_report;
+    ++r.jobs;
+    r.waited += waited;
+    if (r.jobs < kJobsALine) {
+        return;
+    }
+    const std::uint32_t at_work = g_done[kBlendsTime];
+    log::verbose(
+        "blends: {} jobs: ms a job: {:.2f} the SPU at work, {:.2f} waited for; {} left to the PPU",
+        r.jobs,
+        static_cast<double>(at_work - r.at_work) / ticks_a_ms() / r.jobs,
+        static_cast<double>(r.waited) / ticks_a_ms() / r.jobs,
         r.to_ppu
     );
     r = Report{};
@@ -382,6 +410,57 @@ bool wait_shrubs(const ShrubRecord*& records, std::uint32_t& count) {
     count = g_done[kShrubRecords];
     report_shrubs(__builtin_ppc_get_timebase() - began, count);
     return true;
+}
+
+bool queue_blend(
+    std::span<const std::uint8_t> ram, std::uint32_t indices_a, std::uint32_t palette,
+    std::uint32_t indices_b, std::uint32_t count, float t
+) {
+    if (!g_worker.started || count > kBlendTexels) {
+        return false;
+    }
+    if (g_blend_pending) {
+        wait_blend();  // its texels are the caller's to have taken already
+    }
+    if (!g_worker.started) {
+        return false;
+    }
+    BlendJob job;
+    job.ram = address(ram.data());
+    job.ram_size = static_cast<std::uint32_t>(ram.size());
+    job.indices_a = indices_a;
+    job.palette = palette;
+    job.indices_b = indices_b;
+    job.count = count;
+    std::memcpy(&job.t_bits, &t, sizeof t);
+    job.texels = address(g_blend_texels);
+    g_queue.blend = job;
+    tell(blends_count(), g_queue.blends_queued + 1);
+    g_blend_pending = true;
+    return true;
+}
+
+bool blend_pending() {
+    return g_worker.started && g_blend_pending;
+}
+
+const std::uint8_t* wait_blend() {
+    if (!blend_pending()) {
+        return nullptr;
+    }
+    g_blend_pending = false;
+    const std::uint64_t began = __builtin_ppc_get_timebase();
+    // A blend takes the SPU a tenth of a millisecond, after a shrub job queued before it.
+    if (!wait(kBlendsDone, g_queue.blends_queued, g_worker.ticks_a_second / 10)) {
+        give_up("blends");
+        return nullptr;
+    }
+    report_blend(__builtin_ppc_get_timebase() - began);
+    if (g_done[kBlendWritten] == 0) {
+        ++g_blend_report.to_ppu;
+        return nullptr;
+    }
+    return g_blend_texels;
 }
 
 }  // namespace openrac::scene::cell

@@ -281,6 +281,8 @@ int vsync() {
     const std::uint32_t updates = openrac_game_updates() - updates_before;
     updates_before += updates;
     const auto made_up = tick_period() * (updates > 1 ? updates - 1 : 0);
+    // A blend the game gave the scene's SPU, in game memory before the tick is read.
+    openrac_game_palette_blend_join();
     crash::breadcrumb(
         crash::BreadcrumbThread::Main, "game tick yielded", g_frame, crash::BreadcrumbValue::Tick
     );

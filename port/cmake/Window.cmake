@@ -553,6 +553,7 @@ if(OPENRAC_PS3)
             "${CMAKE_CURRENT_SOURCE_DIR}/scene/cell/queue.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/scene/cell/pose_job.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/scene/cell/shrub_job.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/scene/cell/blend_job.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/assets/geometry/moby_pose_core.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/game/rac1/shrub_proc_core.h"
     VERBATIM)
