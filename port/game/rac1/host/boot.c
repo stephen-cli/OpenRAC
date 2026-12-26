@@ -109,7 +109,13 @@ static int give_inventory(const char* what) {
     return changed;
 }
 
-static const openrac_game_tools rac1_tools = {.give = give_inventory};
+/* OPENRAC_TELEPORT: the hero put on the ground under `xyz` (hero_place.c, the flag its
+ * PLACE_GROUND), facing along x, at the end of the tick's moby loop. */
+static int teleport(const float xyz[3]) {
+    return rac1_hero_place(xyz, 0.0f, 0x2u);
+}
+
+static const openrac_game_tools rac1_tools = {.give = give_inventory, .teleport = teleport};
 
 /* Whether a level's landing or take-off plays: the level in game mode 6, the ship in one of those
  * two states. */
