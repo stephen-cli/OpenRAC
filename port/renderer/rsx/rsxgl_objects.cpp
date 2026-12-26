@@ -536,6 +536,13 @@ void tell_vertices() {
     }
 }
 
+void tell_texels() {
+    if (g.texels_written) {
+        rsxInvalidateTextureCache(g.context, GCM_INVALIDATE_TEXTURE);
+        g.texels_written = false;
+    }
+}
+
 void retire(Memory& memory) {
     if (memory.address != nullptr) {
         g.retired.push_back({memory.address, g.frame});
@@ -605,6 +612,7 @@ void store(Image& into, GLsizei width, GLsizei height, bool depth, bool surface)
     into.memory = into.surface ? allocate_surface(into.pitch, high) : allocate(high * into.pitch);
     if (into.memory.address != nullptr) {
         fill_memory(into.memory.address, 0, static_cast<std::size_t>(high) * into.pitch);
+        g.texels_written = true;
     }
     g.target_stale = true;
 }
@@ -612,6 +620,7 @@ void store(Image& into, GLsizei width, GLsizei height, bool depth, bool surface)
 // GL's RGBA bytes into the RSX's A8R8G8B8, a rectangle of an image: a texel is a word, its
 // alpha the highest byte.
 void write_rgba(Image& into, u32 x, u32 y, u32 wide, u32 high, const void* pixels) {
+    g.texels_written = true;
     const auto* from = static_cast<const unsigned char*>(pixels);
     for (u32 row = 0; row < high; ++row) {
         auto* to = static_cast<unsigned char*>(into.memory.address)
@@ -710,6 +719,7 @@ bool store_chain(Image& into, u32 wide, u32 high, const void* pixels) {
         from += 4;
     }
     write_memory(chain.address, g.staged.data(), g.staged.size() * 4);
+    g.texels_written = true;
     g.staged_for = &into;
     g.staged_written = into.written + 1;
     return true;
@@ -901,6 +911,7 @@ void generate_mipmap(GLenum target) {
         }
         first_row += high;
     }
+    g.texels_written = true;
     ++of->written;
 }
 

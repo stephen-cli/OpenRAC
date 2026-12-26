@@ -396,6 +396,10 @@ struct State {
     // Vertices were written into the RSX's memory since its last draw: the RSX keeps the
     // vertices it has read by where they are, and is told to forget them (tell_vertices).
     bool vertices_written = false;
+    // Texels changed since the RSX's last draw: written by the processor into texture memory, or
+    // drawn or copied there by the RSX. The RSX keeps the texels it has read by where they are,
+    // and is told to forget them (tell_texels).
+    bool texels_written = false;
     ProgramKind loaded = ProgramKind::None;
     u32 attributes_bound = 0;  // a bit for each attribute the RSX has a vertex array for
 };
@@ -476,6 +480,12 @@ void write_memory(void* rsx, const void* from, std::size_t bytes);
 // triangle with the old ones (the picture's copy to the screen, one triangle the copy's before
 // it, askew for a frame).
 void tell_vertices();
+// The same for texels (State::texels_written): a texture written again where it was, a block
+// given back and taken again, or a surface drawn into and then read, has other texels where the
+// RSX has read before. Without it the RSX drew stale pieces of the old texels: the static of the
+// menus' panels in short strokes over their letters and icons, on the console only (RPCS3 keeps
+// no texture cache).
+void tell_texels();
 void fill_memory(void* rsx, unsigned char value, std::size_t bytes);
 
 // A word of it, at a word's place.

@@ -242,6 +242,8 @@ void set_surface(const Target& target, u32 screen_buffer) {
     }
     rsxSetSurface(g.context, &surface);
     apply_cull(surface.depthOffset);
+    // What was drawn into the surface before may be read as a texture now.
+    g.texels_written = true;
 }
 
 // The surface the RSX draws into. False when the framebuffer has nothing to draw into.
@@ -2280,6 +2282,7 @@ const Program* begin_draw(Target& target) {
         leave_out(LeftOut::NoTarget);
         return nullptr;
     }
+    tell_texels();  // after the surface: what was drawn before it may be read now
     const ProgramKind kind = drawn_kind(program->second);
     Kept* const kept = recording(program->second);
     // A record's first draw keeps the vertex array's attributes: its draws are all of one.
@@ -3807,6 +3810,7 @@ GLboolean replay_draws(GLuint record, const unsigned char* seen, GLsizei instanc
     }
     hand_over_written();
     tell_vertices();
+    tell_texels();
     unbind_attributes(kept.bound);
     put_words(kept.binds.data(), static_cast<u32>(kept.binds.size()));
     g.attributes_bound |= kept.bound;
@@ -3970,6 +3974,7 @@ GLboolean replay_pass(GLuint table, GLuint pass, GLuint first_record, const unsi
     }
     hand_over_written();
     tell_vertices();
+    tell_texels();
     apply_state(target);
     use_vertex(ProgramKind::Mesh, g_mesh);
     // The call's line: four words of nothing at a multiple of 16 bytes, which the SPU writes.
@@ -4137,6 +4142,7 @@ void draw_copy(Image& source, const GLint from[4], const GLint to[4], bool linea
     ++g.copies;
     g.vertices_written = true;
     tell_vertices();
+    tell_texels();
     rsxDrawVertexArray(g.context, GCM_TYPE_TRIANGLES, 0, kCopyVertices);
     mark_used(target);
 }
@@ -4195,6 +4201,7 @@ void copy_tex_sub_image(
         4
     );
     into->used = g.sync;
+    g.texels_written = true;
 }
 
 // ---- Reading back ----

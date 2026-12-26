@@ -250,6 +250,17 @@ written between draws only: a draw whose commands are being laid out
 written and the next draw tells the RSX. Written among a draw's own
 words, it froze a level's first picture.
 
+## The RSX's texture cache
+
+The texels are kept the same way, and told to go the same way
+(`rsxInvalidateTextureCache`, `tell_texels`): before the first draw
+after texels changed, whether the processor wrote them (an image or a
+part of one, a chain, a new texture's memory) or the RSX drew or copied
+them (a surface the next draws read as a texture). Without it the
+console drew stale pieces of old texels: the static of the pause menu's
+panels in short strokes over their letters and the vendor's icons.
+RPCS3 keeps no texture cache, so it never showed there.
+
 ## Fragment programs by their parts
 
 The RSX fills a pixel the faster the shorter its fragment program. On a
