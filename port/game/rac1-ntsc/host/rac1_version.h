@@ -43,6 +43,9 @@ static inline unsigned rac1_moby_vtbl_address(int level) {
 /* The console's saved data (native_saves.c): the menus and the card's dialog are wrapped
  * on PAL v2.00 only, the version the console builds take. */
 #define RAC1_OMIT_func_0021A1A0 1
+/* The menus' buttons on the console (menu_buttons.c): the menus' screens are wrapped on PAL
+ * v2.00 only, the version the console builds take. */
+#define RAC1_OMIT_func_0021CE60 1
 /* FUN_0023a2c0, the pause menu mobys' update: the NTSC decomp has C for it. */
 #define RAC1_OMIT_game_D_0023B578 1
 /* Variants (variants.c) the NTSC decomp's catalogue names apart, each with C of its own. */

@@ -45,6 +45,15 @@ void rac1_options_frame(void);
  * the system's list of saved data chose done in it. */
 void rac1_native_saves_menus(void (*menus)(void));
 
+/* menu_buttons.c: the menus' buttons on the console, the console's confirm button's. A frame of
+ * the menus (the title's or a level's pause menu, a freeze dialog: _freeze_begin) runs between
+ * begin and end; text is a prompt's text (the game's, of the id), with its button glyphs as the
+ * buttons are. */
+void rac1_menu_buttons_begin(void);
+void rac1_menu_buttons_freeze_begin(void);
+void rac1_menu_buttons_end(void);
+gaddr rac1_menu_buttons_text(int id, gaddr text);
+
 /* moby_pool.c: a WAD decompressed to `to` (hand.c's WadDecompress, after it wrote it): the gameplay
  * header's spare moby count raised while the level loader runs. */
 void rac1_wad_decompressed(gaddr to);

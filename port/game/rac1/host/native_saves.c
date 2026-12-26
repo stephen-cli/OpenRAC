@@ -300,7 +300,9 @@ void rac1_native_saves_menus(void (*menus)(void)) {
 
 /* Pause_Update: the title's menus. */
 void func_0021A1A0(void) {
+    rac1_menu_buttons_begin();
     rac1_native_saves_menus(func_0021A1A0__game);
+    rac1_menu_buttons_end();
 }
 
 /* Freeze_Enter: the card's dialog on its way to a save's page opens the system's list instead.

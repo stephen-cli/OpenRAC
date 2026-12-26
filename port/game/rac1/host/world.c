@@ -970,12 +970,16 @@ static void run_world_under_menu(int pause_menu) {
 
 void func_L00_00277A88(void) {
     run_world_under_menu(1);
+    rac1_menu_buttons_begin();
     rac1_native_saves_menus(func_L00_00277A88__game);
+    rac1_menu_buttons_end();
 }
 
 void func_001FD3E8(void) {
     run_world_under_menu(0);
+    rac1_menu_buttons_freeze_begin();
     func_001FD3E8__game();
+    rac1_menu_buttons_end();
 }
 
 /* The camera: the level's, also while the pause menu's is up (its camera at 256,256,64 is no

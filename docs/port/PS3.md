@@ -1716,6 +1716,30 @@ New Game (the first save not written again), the no-space question both ways (no
 Yes), and the arrival autosave on Novalis with the notice. A program that ends with a list still
 up stays until the list is closed; only test runs that end on a frame count have met it.
 
+### The menus' buttons (2026-12-27)
+
+On the console the menus take the system's Enter Button Assignment, as the system's own menus do
+(`game/common/program/console_buttons.cpp`, R&C1's side in `rac1/host/menu_buttons.c`): the confirm
+button selects and the other face button goes back. Triangle, retail's back, does nothing in the
+menus but at a vendor, which it still closes. The game's menus read Cross and Triangle, so while
+their frames run (the title's and the pause menu's, a freeze dialog's, a vendor's) the menus' three
+pressed words are given to them in those terms and put back after; gameplay reads the pad as it
+came. Where retail put an action on a face button it moves: a question's Yes and No to the confirm
+and back buttons, the map's Play Infobot to Square, the Goodies' next and previous (the movies, the
+Sketchbook, the Epilogue) to the d-pad's Right and Left (the left stick too, which the game turns
+into the d-pad), the hoverboard race's pause dialog and a minigame's Quit? to confirm and back. The
+end of the game's choice and the cheat codes keep retail's buttons. The prompts show the buttons:
+each prompt's glyph is changed where the game looks its text up, the Epilogue's page boxes print
+the d-pad's arms, and the arms (the Executive Edition's codes 0x1B and 0x1D, pentagons pointing at
+the pad's centre as the game's own d-pad prompts are) are drawn into the three menu fonts before
+each is first sent to the GS. Elsewhere than the console the menus keep retail's buttons.
+
+Checked under RPCS3 with each assignment: the Help, Goodies, Options and Load Game pages, Quit
+Game's question both ways, the map (Square plays the Infobot, Triangle does nothing), the movie
+lists, the Sketchbook and Epilogue paging on Right and Left, and their prompts; and Novalis's
+vendor (opened with Triangle, closed with the back button and with Triangle, its store worked with
+the confirm button), with Cross still jumping in play.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.
