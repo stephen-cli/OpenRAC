@@ -1640,6 +1640,43 @@ the tick waits 0.02 ms for it (0.32 and 0.15 blending one channel at a time). Th
 pictures are the same. Kerwan: the game's thread 11.7 and 11.2 ms a tick (11.9 and 11.4), 58.1
 and 58.2 pictures a second (58.0 and 58.5), within the runs' spread.
 
+### A stream's header on its reader's thread (2026-12-26)
+
+Of Kerwan's late ticks, the longest (52 to 304 ms) were the start of a music or speech stream: the
+game's thread read the stream's 48-byte VAG header from the disc image before the reader's thread
+read the body, and that read waited behind the disc's other reads (8 to 363 ms, the file's close up
+to 108 more). The reader's thread reads the header now, before the body (`read_track`, with the
+audio mods' check for a file in its place), and says so (`Track::told`); starting a stream takes
+0.7 to 1 ms of the game's thread. The game asks how much a stream has left through a callback
+(`snd_GetVAGStreamTimeRemaining_CB`, from `music_UpdateStream`), and the IOP's answer came after the
+call had returned: asked before the header is read, the question is answered at a later command
+flush, in the order asked (`lib/snd.c`), with the header's length, which RAC1's crossfade measures
+its fade against. `openrac_stream_remaining_ms` itself still waits for the header (R&C2's batch).
+
+With every header held back 400 ms (a test build), four questions came before their headers, each
+was answered at a flush once the header was in (6,007 and 7,112 ms, the headers' lengths), and no
+answer waited. Kerwan: 57.8 pictures and 58.2 updates a second (57.3 and 57.5 before); the
+captions' pictures are the same.
+
+### Stream-safe disc reads in the background (2026-12-26)
+
+A Gadgetron vendor stood the game still for a noticeable moment before its opening animation. The
+vendor reads its models from the disc as it opens (`snd_StreamSafeCdRead`, 350 KB on Kerwan, into
+the music reader's state, `cd_read_state`) and waits for the read's end across frames
+(`cd_read_active`), as the IOP read while the game went on. The port read at once, on the game's
+thread: 123 ms for a first opening (8 ms once the system had the sectors cached), more with streams
+reading the disc too; decompressing them took 13 ms. R&C1's stream-safe reads run in the background
+now (`lib/disc_reads.cpp`, switched on in `rac1/host/boot.c`): a thread reads into host memory, and
+the game's thread writes the bytes into game memory at the first command flush or
+`snd_StreamSafeCdSync` after the read's end, where the read's callback is owed as before. `sceCdRead`
+waits for such a read first, so the disc's file has one user at a time. The other games read at
+once still: their host code was not checked for reads that end later.
+
+Four vendor openings on Kerwan, none with a long tick (324 ms before on the first). The opening on
+Veldin runs a few frames later than before, its scenes waiting for their reads: the caption and
+world shots are the same pictures at other moments. Kerwan: 55.8 pictures a second (56.0 before,
+within the spread of runs).
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "openrac/disc_reads.h"
 #include "openrac/game_host.h"
 #include "openrac/game_lib.h"
 #include "openrac/guest.h"
@@ -32,18 +33,87 @@ int openrac_lib_snd_StartSoundSystem(void) {
 } /* snd_StartSoundSystem */
 
 /* The disc read of snd_StreamSafeCdRead and the callback the game gave for its end
- * (snd_StreamSafeCdCallback). The read itself is done at once; the callback is
- * called with 1 (done) at the next command flush, as the IOP's answer reaches the
- * EE after the call has returned (the game marks the read as running only once
- * it has). */
+ * (snd_StreamSafeCdCallback). The callback is called with 1 (done) at a command flush after the
+ * read's end, as the IOP's answer reaches the EE after the call has returned (the game marks the
+ * read as running only once it has). Where a game switches it on, the read runs in the
+ * background (openrac/disc_reads.h) and the game goes on meanwhile, as on the PS2; elsewhere it
+ * is done at once. */
 static gaddr cd_callback;
 static int cd_done_pending;
+static int background_reads;
+static gaddr read_into;  /* the background read's destination in game memory */
+static int read_error;   /* its error, for snd_StreamSafeCdGetError */
+
+void openrac_snd_background_reads(int on) {
+    background_reads = on;
+}
+
+/* A background read's bytes into game memory, once it has ended (with `wait`, waiting for that),
+ * and its callback owed. 1 while it is still reading. */
+static int land_read(int wait) {
+    int ok = 0;
+    unsigned int size = 0;
+    const unsigned char* bytes;
+    if (!openrac_disc_read_active() || (!wait && openrac_disc_read_busy())) {
+        return openrac_disc_read_active();
+    }
+    bytes = openrac_disc_read_take(&ok, &size);
+    if (ok) {
+        openrac_guest_import(read_into, bytes, size);
+    }
+    openrac_disc_read_release();
+    read_error = ok ? 0 : 0x32;
+    cd_done_pending = ok;
+    return 0;
+}
+
+void openrac_snd_land_read(void) {
+    land_read(1);
+}
+
+/* The time-remaining questions asked before the stream's header was read
+ * (snd_GetVAGStreamTimeRemaining_CB): answered at a later command flush, in the order asked,
+ * as the IOP's answers reach the EE after the call has returned. The header is read on the
+ * stream's reader thread, and waiting for it on the game's thread was a hitch of up to a third
+ * of a second. */
+typedef struct {
+    int stream;
+    gaddr callback;
+    int argument;
+} RemainingQuestion;
+
+enum { kRemainingQuestions = 128 };
+static RemainingQuestion remaining_questions[kRemainingQuestions];
+static int remaining_asked;
+
+static void answer_remaining(const RemainingQuestion* q) {
+    GFN(void (*)(int, long long), q->callback)(
+        openrac_stream_remaining_ms((uint32_t)q->stream), (long long)q->argument
+    );
+}
+
+/* The questions whose answers are known, from the first on: one that is not yet holds the
+ * ones behind it. */
+static void answer_known_remaining(void) {
+    int answered = 0;
+    while (answered < remaining_asked
+           && openrac_stream_remaining_known((uint32_t)remaining_questions[answered].stream)) {
+        answer_remaining(&remaining_questions[answered]);
+        ++answered;
+    }
+    for (int i = answered; i < remaining_asked; ++i) {
+        remaining_questions[i - answered] = remaining_questions[i];
+    }
+    remaining_asked -= answered;
+}
 
 int openrac_lib_snd_FlushSoundCommands(void) {
+    land_read(0);
     if (cd_done_pending && cd_callback != 0) {
         cd_done_pending = 0;
         GFN(void (*)(int), cd_callback)(1);
     }
+    answer_known_remaining();
     return 0;
 } /* snd_FlushSoundCommands */
 
@@ -239,10 +309,25 @@ void openrac_lib_snd_ContinueVAGStream(int stream) {
 } /* snd_ContinueVAGStream */
 
 /* snd_GetVAGStreamTimeRemaining_CB(handle, callback, argument): milliseconds left in the part
- * playing (the game only compares them with each other). */
+ * playing (the game only compares them with each other). Before the stream's header is read,
+ * at a later flush (remaining_questions); a full list waits for the header here. */
 void openrac_lib_snd_GetVAGStreamTimeRemaining_CB(int a, int b, int c) {
-    if (b != 0) {
-        GFN(void (*)(int, long long), (gaddr)b)(openrac_stream_remaining_ms((uint32_t)a), (long long)c);
+    if (b == 0) {
+        return;
+    }
+    const RemainingQuestion q = {a, (gaddr)b, c};
+
+    if (remaining_asked == 0 && openrac_stream_remaining_known((uint32_t)a)) {
+        answer_remaining(&q);
+    } else if (remaining_asked < kRemainingQuestions) {
+        remaining_questions[remaining_asked++] = q;
+    } else {
+        answer_known_remaining();
+        if (remaining_asked < kRemainingQuestions) {
+            remaining_questions[remaining_asked++] = q;
+        } else {
+            answer_remaining(&q);
+        }
     }
 } /* snd_GetVAGStreamTimeRemaining_CB */
 
@@ -258,21 +343,39 @@ void openrac_lib_snd_StreamSafeCheckCDIdle(int a) {
 } /* snd_StreamSafeCheckCDIdle */
 
 int openrac_lib_snd_StreamSafeCdRead(int sector, int count, int buffer) { /* snd_StreamSafeCdRead */
+    land_read(1);
+    read_error = 0;
+    if (background_reads && openrac_disc_read_start((unsigned int)sector, (unsigned int)count)) {
+        read_into = (gaddr)buffer;
+        return 1;
+    }
     const int ok = openrac_lib_sceCdRead((unsigned int)sector, (unsigned int)count, (gaddr)buffer, 0);
     cd_done_pending = ok != 0;
     return ok;
 }
 
+/* 1 while a read runs (mode 1 asks; mode 0 waits for its end). */
 int openrac_lib_snd_StreamSafeCdSync(int mode) {
+    if (land_read(mode == 0)) {
+        return 1;
+    }
     return openrac_lib_sceCdSync(mode);
 } /* snd_StreamSafeCdSync */
 
+/* A background read broken off: its bytes are not written, and no callback follows. */
 int openrac_lib_snd_StreamSafeCdBreak(void) {
+    if (openrac_disc_read_active()) {
+        int ok = 0;
+        unsigned int size = 0;
+        openrac_disc_read_take(&ok, &size);
+        openrac_disc_read_release();
+        cd_done_pending = 0;
+    }
     return openrac_lib_sceCdBreak();
 } /* snd_StreamSafeCdBreak */
 
 int openrac_lib_snd_StreamSafeCdGetError(void) {
-    return openrac_lib_sceCdGetError();
+    return read_error != 0 ? read_error : openrac_lib_sceCdGetError();
 } /* snd_StreamSafeCdGetError */
 
 int openrac_lib_snd_StreamSafeCdCallback(int callback) {

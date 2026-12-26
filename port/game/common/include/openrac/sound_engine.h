@@ -69,8 +69,12 @@ uint32_t openrac_stream_play_stereo(
 int openrac_stream_live(uint32_t stream);
 int openrac_stream_buffered(uint32_t stream);
 /* Milliseconds left in the part playing (a loop: in this pass), 0 once ended; while the part is
- * still being decoded, its whole length from the VAG header. */
+ * still being decoded, its whole length from the VAG header. The header is read on the track's
+ * reader thread: asked before then, the answer waits for it. */
 int32_t openrac_stream_remaining_ms(uint32_t stream);
+/* Nonzero when openrac_stream_remaining_ms answers without waiting: the part playing has its
+ * header read, or the stream has ended. */
+int openrac_stream_remaining_known(uint32_t stream);
 void openrac_stream_stop(uint32_t stream); /* 0: every stream */
 void openrac_stream_pause(uint32_t stream, int paused);
 void openrac_stream_set_volume(uint32_t stream, int32_t volume);

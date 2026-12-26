@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -37,6 +38,8 @@ namespace {
 using namespace openrac;
 
 std::mutex g_lock;
+// A track's header has been read (Track::told), or its read has ended: notified under g_lock.
+std::condition_variable g_told;
 // openrac_stream_read_at_once: streams read on the caller's thread.
 bool g_read_at_once = false;
 
@@ -196,10 +199,11 @@ struct Track {
     assets::AdpcmStream disc;
     int channels = 1;
     std::uint32_t rate = 44100;
-    // The frames the header announces (28 per 16-byte frame), known when the stream starts: the
-    // time left before the decode has ended (openrac_stream_remaining_ms).
+    // The frames the header announces (28 per 16-byte frame): the time left before the decode has
+    // ended (openrac_stream_remaining_ms). The reader reads the header before the body and sets
+    // `told`; the length is 0 when there is no header.
     std::size_t length = 0;
-    std::filesystem::path replacement;  // a pack's WAV file to play instead; empty for its own
+    bool told = false;
     bool ready = false;
     bool failed = false;
 
@@ -254,6 +258,17 @@ Stream* find_stream(std::uint32_t handle) {
 
     return nullptr;
 }
+
+// What the start of a stream says before its body is read: the frames, rate and channels the game
+// is told, and a pack's WAV file to play in its place (empty for the disc's own).
+struct StreamHeader {
+    std::size_t length = 0;
+    std::uint32_t rate = 44100;
+    int channels = 1;
+    std::filesystem::path replacement;
+};
+
+void apply_stream_replacement(std::FILE* disc, std::uint32_t sector, StreamHeader& header);
 
 // A mono VAG file at `sector`: {"VAGp", version, pad, data size, rate, ...} big-endian, 0x30 bytes.
 constexpr std::size_t kVagHeader = 0x30;
@@ -314,27 +329,53 @@ void read_track(std::uint32_t sector, std::shared_ptr<Track> track) {
 
         if (g_stopping) {
             track->failed = true;
+            g_told.notify_all();
             return;
         }
     }
+    std::FILE* disc =
+        openrac_game_disc_image ? std::fopen(openrac_game_disc_image, "rb") : nullptr;
+    std::uint32_t size = 0;
+    bool vag = false;
+    StreamHeader header;
+
+    // The header first, on this thread: the game asks how long the stream has left from the next
+    // frames on, long before a track of minutes is read, and a header read on the game's thread
+    // waited behind the disc's other reads (up to a third of a second).
+    if (disc != nullptr) {
+        std::uint32_t header_rate = 0;
+        vag = read_vag_header(disc, sector, size, header_rate);
+
+        if (vag && header_rate != 0) {
+            header.length = static_cast<std::size_t>(size / 16) * 28;
+            header.rate = header_rate;
+        }
+
+        apply_stream_replacement(disc, sector, header);
+    }
+
+    {
+        std::lock_guard lock(g_lock);
+        track->length = header.length;
+        track->rate = header.rate;
+        track->channels = header.channels;
+        track->told = true;
+        g_told.notify_all();
+    }
+
     std::vector<std::int16_t> samples;
     std::vector<std::uint8_t> adpcm;
     std::uint32_t rate = 0;
     int channels = 1;
-    const bool replaced = !track->replacement.empty()
-                          && read_replacement(track->replacement, samples, rate, channels);
+    const bool replaced = !header.replacement.empty()
+                          && read_replacement(header.replacement, samples, rate, channels);
 
-    if (std::FILE* disc = replaced || !openrac_game_disc_image
-                              ? nullptr
-                              : std::fopen(openrac_game_disc_image, "rb")) {
+    if (disc != nullptr && !replaced) {
         const std::uint64_t at = static_cast<std::uint64_t>(sector) * 2048;
-        std::uint32_t size = 0;
-        std::uint32_t header_rate = 0;
 
         // The file's bytes become the track's: its body stays where it was read, without the
         // header before it. A track there is no memory for is a track that failed.
-        if (read_vag_header(disc, sector, size, header_rate) && size > 0
-            && size < 64u * 1024 * 1024) {
+        if (vag && size > 0 && size < 64u * 1024 * 1024) {
             try {
                 std::vector<std::uint8_t> file(kVagHeader + size);
 
@@ -352,7 +393,9 @@ void read_track(std::uint32_t sector, std::shared_ptr<Track> track) {
                 log::warn("music: the stream at sector {}: {}", sector, e.what());
             }
         }
+    }
 
+    if (disc != nullptr) {
         std::fclose(disc);
     }
 
@@ -361,6 +404,7 @@ void read_track(std::uint32_t sector, std::shared_ptr<Track> track) {
     if ((samples.empty() && adpcm.size() < assets::kAdpcmFrameBytes) || rate == 0) {
         log::warn("music: no VAG stream at sector {}", sector);
         track->failed = true;
+        g_told.notify_all();
         return;
     }
 
@@ -369,6 +413,7 @@ void read_track(std::uint32_t sector, std::shared_ptr<Track> track) {
     track->channels = channels;
     track->rate = rate;
     track->ready = true;
+    g_told.notify_all();
 }
 
 // Adds the streams to `out`. A part not decoded yet holds its stream silent; an ended part gives
@@ -516,9 +561,9 @@ void mix_mod_voices(std::span<std::int16_t> out) {
     }
 }
 
-// A pack's file in place of the stream at `sector`, into its track: its own length and rate are then
-// the header's answer. read_track reads it whole, or else the disc's.
-void apply_stream_replacement(std::FILE* disc, std::uint32_t sector, Track& track) {
+// A pack's file in place of the stream at `sector`, into its header: its own length and rate are
+// then the header's answer. read_track reads it whole, or else the disc's.
+void apply_stream_replacement(std::FILE* disc, std::uint32_t sector, StreamHeader& header) {
     std::filesystem::path file;
     {
         std::lock_guard lock(g_replacements_lock);
@@ -545,7 +590,7 @@ void apply_stream_replacement(std::FILE* disc, std::uint32_t sector, Track& trac
         return;
     }
 
-    track.replacement = file;
+    header.replacement = file;
     log::info("audio mods: the stream at sector {} plays {}", sector, file.filename().string());
 
     // What the first `most` bytes of it say it is.
@@ -569,9 +614,9 @@ void apply_stream_replacement(std::FILE* disc, std::uint32_t sector, Track& trac
             format = format_in(std::filesystem::file_size(file));
         }
 
-        track.channels = format.channels;
-        track.rate = format.sample_rate;
-        track.length = format.data_bytes / 2 / format.channels;
+        header.channels = format.channels;
+        header.rate = format.sample_rate;
+        header.length = format.data_bytes / 2 / format.channels;
     } catch (const std::exception&) {
         // No sound in it: the disc's answers, and read_track says why.
     }
@@ -979,26 +1024,6 @@ void start_reading(std::uint32_t sector, const std::shared_ptr<Track>& track) {
     );
 }
 
-// The header now, the body on the reader's thread: the game asks how long the stream has left
-// from the next frame on, long before a track of minutes is read and decoded.
-std::shared_ptr<Track> new_track(std::uint32_t sector) {
-    auto track = std::make_shared<Track>();
-    if (std::FILE* disc =
-            openrac_game_disc_image ? std::fopen(openrac_game_disc_image, "rb") : nullptr) {
-        std::uint32_t size = 0;
-        std::uint32_t rate = 0;
-
-        if (read_vag_header(disc, sector, size, rate) && rate != 0) {
-            track->length = static_cast<std::size_t>(size / 16) * 28;
-            track->rate = rate;
-        }
-
-        apply_stream_replacement(disc, sector, *track);
-        std::fclose(disc);
-    }
-    return track;
-}
-
 }  // namespace
 
 uint32_t openrac_stream_play_stereo(
@@ -1012,8 +1037,8 @@ uint32_t openrac_stream_play_stereo(
     if (sector == 0) {
         return 0;
     }
-    auto track = new_track(sector);
-    auto left = left_sector != 0 ? new_track(left_sector) : nullptr;
+    auto track = std::make_shared<Track>();
+    auto left = left_sector != 0 ? std::make_shared<Track>() : nullptr;
     std::uint32_t handle;
     {
         std::lock_guard lock(g_lock);
@@ -1083,8 +1108,28 @@ int openrac_stream_buffered(uint32_t stream) {
     return s != nullptr && !s->parts.empty() && s->parts.front().track->ready;
 }
 
-int32_t openrac_stream_remaining_ms(uint32_t stream) {
+int openrac_stream_remaining_known(uint32_t stream) {
     std::lock_guard lock(g_lock);
+    const Stream* s = find_stream(stream);
+
+    if (s == nullptr || s->parts.empty()) {
+        return 1;
+    }
+
+    const Track& t = *s->parts.front().track;
+    return t.told || t.ready || t.failed;
+}
+
+int32_t openrac_stream_remaining_ms(uint32_t stream) {
+    std::unique_lock lock(g_lock);
+
+    // Asked before the reader has read the header: the answer waits for it (the stream may have
+    // moved on meanwhile, so it is looked up again).
+    if (const Stream* s = find_stream(stream); s != nullptr && !s->parts.empty()) {
+        const std::shared_ptr<Track> first = s->parts.front().track;
+        g_told.wait(lock, [&] { return first->told || first->ready || first->failed; });
+    }
+
     const Stream* s = find_stream(stream);
 
     if (s == nullptr || s->parts.empty()) {

@@ -152,7 +152,7 @@ func_0012EDE0	989snd	snd_ContinueVAGStream	host
 func_0012EE10	989snd	snd_GetVAGStreamTimeRemaining_CB	host
 func_0012EE40	989snd	snd_IsVAGStreamBuffered_CB	host
 func_0012EE70	989snd	snd_StreamSafeCheckCDIdle	host
-func_0012EE98	989snd	snd_StreamSafeCdRead	host	a disc read, through the cdvd replacement
+func_0012EE98	989snd	snd_StreamSafeCdRead	host	a disc read in the background, as the IOP made it (lib/snd.c, openrac/disc_reads.h); the game waits for its callback
 func_0012EF48	989snd	snd_StreamSafeCdSync	host
 func_0012EFE8	989snd	snd_StreamSafeCdBreak	host
 func_0012F030	989snd	snd_StreamSafeCdGetError	host

@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "openrac/disc_reads.h"
 #include "openrac/host_env.h"
 #include "rac1.h"
 
@@ -415,4 +416,8 @@ __attribute__((constructor)) static void install_direct_start(void) {
     openrac_game_front_end = &rac1_front_end;
     openrac_game_play_host = &rac1_play;
     openrac_game_tools_host = &rac1_tools;
+    /* The game waits for its stream-safe reads across frames (the music's reader, the vendor's
+     * models, a cutscene's chunks: snd_StreamSafeCdCallback, cd_read_state's read_state): they
+     * run in the background, as the IOP read on the PS2. */
+    openrac_snd_background_reads(1);
 }

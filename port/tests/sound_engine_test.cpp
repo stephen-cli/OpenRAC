@@ -127,12 +127,14 @@ int main() {
     openrac_game_disc_image = image.c_str();
 
     // Read on its own thread, as in play: the answer the frame it starts is the whole track,
-    // decoded or not (it was a made-up minute while the decode ran).
+    // decoded or not (it was a made-up minute while the decode ran). The header is the reader's
+    // too: the answer waits for it, and from then on it is known without waiting.
     openrac_stream_read_at_once(0);
     const std::uint32_t h = openrac_stream_play(4, 0x400, 1, 0, 0x20);
     CHECK(h != 0);
     const std::int32_t first = openrac_stream_remaining_ms(h);
     CHECK(first == kWholeMs);
+    CHECK(openrac_stream_remaining_known(h));
 
     for (int i = 0; i < 500 && !openrac_stream_buffered(h); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -173,6 +175,7 @@ int main() {
     CHECK(openrac_stream_remaining_ms(h) < before_hold - 100);
     openrac_stream_stop(h);
     CHECK(!openrac_stream_live(h));
+    CHECK(openrac_stream_remaining_known(h));  // ended: 0, at once
 
     // Not decoded (here never: its body is not on the image): still the header's length.
     openrac_stream_read_at_once(1);

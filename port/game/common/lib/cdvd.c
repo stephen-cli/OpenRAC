@@ -5,7 +5,9 @@
  * from the disc (docs/port/RAC1_PAL_SURVEY.md, section 6), so the port reads
  * the same sectors from the player's disc image that the extractor kept
  * (iso_data/<game>/disc.iso). A read completes before the call returns, so the
- * game's polling (sceCdSync) finds it done. */
+ * game's polling (sceCdSync) finds it done. The sound library's stream-safe reads may run in
+ * the background instead (openrac/disc_reads.h): a read here first waits for theirs, so the
+ * disc's file and the tables below have one user at a time. */
 #define _FILE_OFFSET_BITS 64
 #include <stdint.h>
 #include <stdio.h>
@@ -13,6 +15,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "openrac/disc_reads.h"
 #include "openrac/game_host.h"
 #include "openrac/game_lib.h"
 #include "openrac/host_env.h"
@@ -318,9 +321,24 @@ static int read_sectors(FILE* f, unsigned int sector, unsigned int count, unsign
     return 1;
 }
 
+int openrac_cdvd_read_host(unsigned int sector, unsigned int count, unsigned char* out) {
+    FILE* f = open_disc();
+    if (f == NULL) {
+        last_error = 0x01;
+        return 0;
+    }
+    refresh_virtuals();
+    if (!read_sectors(f, sector, count, out)) {
+        return 0;
+    }
+    last_error = 0;
+    return 1;
+}
+
 /* sceCdRead(sector, count, buffer, mode) */
 int openrac_lib_sceCdRead(unsigned int sector, unsigned int count, gaddr buffer, gaddr mode) {
     (void)mode;
+    openrac_snd_land_read();
     FILE* f = open_disc();
     /* OPENRAC_TRACE_CD=1: each read, to see where the game's data lands. */
     if (openrac_env_string("OPENRAC_TRACE_CD") != NULL) {
