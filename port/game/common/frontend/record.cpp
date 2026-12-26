@@ -10,7 +10,9 @@
 //
 // The file is text, a line for each change of the pad and one for each point:
 //
-//   openrac-play 1 rac2-ntsc 4           the game and the level recorded
+//   openrac-play 2 rac2-ntsc 4 retail    the game, the level and the menus' buttons recorded
+//                                        (openrac/console_buttons.h: retail, cross or circle the
+//                                        console's confirm button; a file of version 1 is retail)
 //   f 120 bfff 128 128 128 128           from window frame 120, before control: buttons (active
 //                                        low), right x y, left x y
 //   c 30 ffff 128 128 128 0              the same, 30 frames after control
@@ -40,6 +42,7 @@
 #include "common/log.h"
 #include "frontend.h"
 #include "game/common/frontend/state.h"
+#include "openrac/console_buttons.h"
 #include "openrac/game_host.h"
 
 namespace openrac::frontend {
@@ -111,6 +114,15 @@ constexpr int kJumpAfter = 45;
 constexpr int kGiveUpAfter = 300;
 constexpr std::uint16_t kCross = 0x4000;
 
+// The menus' buttons in a file's first line.
+const char* menus_word(int confirm) {
+    return confirm == OPENRAC_CONFIRM_CROSS ? "cross" : confirm == OPENRAC_CONFIRM_CIRCLE ? "circle" : "retail";
+}
+
+int menus_of(const std::string& word) {
+    return word == "cross" ? OPENRAC_CONFIRM_CROSS : word == "circle" ? OPENRAC_CONFIRM_CIRCLE : OPENRAC_CONFIRM_NONE;
+}
+
 // Reads OPENRAC_REPLAY's or OPENRAC_WALK's file.
 void read_play(const std::string& path, std::vector<Held>* pad, std::vector<Point>* points) {
     std::ifstream in(path);
@@ -127,7 +139,14 @@ void read_play(const std::string& path, std::vector<Held>* pad, std::vector<Poin
         std::string kind;
         row >> kind;
 
-        if ((kind == "f" || kind == "c" || kind == "s") && pad != nullptr) {
+        if (kind == "openrac-play" && pad != nullptr) {
+            // A replay's presses do in the menus what they did when recorded.
+            int version = 0;
+            std::string game, menus;
+            int level = 0;
+            row >> version >> game >> level >> menus;
+            openrac_console_confirm_as_recorded(version >= 2 ? menus_of(menus) : OPENRAC_CONFIRM_NONE);
+        } else if ((kind == "f" || kind == "c" || kind == "s") && pad != nullptr) {
             Held held;
             std::string buttons;
             unsigned a[4]{};
@@ -197,7 +216,13 @@ void record(const PadState& now) {
 
     if (!header && g_route.level >= 0) {
         header = true;
-        write_line(file, std::format("openrac-play 1 {} {}\n", openrac_game.id, g_route.level));
+        write_line(
+            file,
+            std::format(
+                "openrac-play 2 {} {} {}\n", openrac_game.id, g_route.level,
+                menus_word(openrac_console_confirm_button())
+            )
+        );
     }
 
     if (!(now == last)) {

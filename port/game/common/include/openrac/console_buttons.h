@@ -18,8 +18,13 @@ enum {
     OPENRAC_CONFIRM_CIRCLE,
 };
 
-/* The face button that confirms, read from the system once (it cannot change while a game runs). */
+/* The face button that confirms, read from the system once (it cannot change while a game runs),
+ * or the one a replay was recorded with. */
 int openrac_console_confirm_button(void);
+
+/* A replay's (OPENRAC_REPLAY): the menus take the buttons its pad was recorded with, so that its
+ * presses do in them what they did (frontend/record.cpp). */
+void openrac_console_confirm_as_recorded(int confirm);
 
 #ifdef __cplusplus
 }

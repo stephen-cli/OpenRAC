@@ -9,7 +9,20 @@
 #include <sysutil/sysutil.h>
 #endif
 
+namespace {
+bool g_as_recorded = false;
+int g_recorded = OPENRAC_CONFIRM_NONE;
+}  // namespace
+
+void openrac_console_confirm_as_recorded(int confirm) {
+    g_as_recorded = true;
+    g_recorded = confirm;
+}
+
 int openrac_console_confirm_button(void) {
+    if (g_as_recorded) {
+        return g_recorded;
+    }
 #if defined(__lv2ppu__)
     static int button = OPENRAC_CONFIRM_NONE;
     if (button == OPENRAC_CONFIRM_NONE) {
