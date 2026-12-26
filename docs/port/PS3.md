@@ -1256,7 +1256,11 @@ the picture stopped and the landing's sound running on. The log has each step's 
 The files are read ahead during the flight (`preload_level`), as on the other systems, once the
 flight's small world is the one held: two levels do not fit in the console's memory, and by then
 the last one is let go. The read has a thread of its own with 1 MB of stack: a thread of the C++
-library's gets 64 KB there, which the materials' file hash alone fills. Kerwan's read then ends
+library's gets 64 KB there, which the materials' file hash alone fills. The game's load waits for
+the read by a flag the thread raises once the read's value is set, and takes the value only then: a
+timed wait on the C++ library's future while the thread set its value stopped both threads for good
+on the console (a level reached straight from the title, whose files were still being read when the
+game asked for them). Kerwan's read then ends
 before the game's own load does, and the stop after the loading screen is the upload's 6.5 s,
 5.8 s of it the textures. 31 MB of main memory are left in the level, as before (33).
 

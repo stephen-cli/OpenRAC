@@ -23,6 +23,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -104,6 +105,19 @@ struct Preload {
     int level = -1;
     unsigned generation = 0;
     std::future<Read> read;
+    // Raised by the reading thread once `read` has its value. The future is waited on only then:
+    // on the PS3 a timed wait on it while its thread set the value stopped both threads for good
+    // (a level reached straight from the title, its files still being read when it came).
+    std::shared_ptr<std::atomic<bool>> done;
+
+    // Waits until the read has ended, calling `meanwhile` between looks.
+    template <typename F>
+    void wait(F meanwhile) const {
+        while (done != nullptr && !done->load(std::memory_order_acquire)) {
+            meanwhile();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
 };
 
 Preload g_preload;
@@ -140,10 +154,7 @@ bool read_level(int wanted, const LevelSources& sources, std::string& error) {
     if (g_preload.read.valid() && g_preload.level == wanted
         && g_preload.generation == openrac_game_mods_generation) {
         crash::level_breadcrumb("level data wait", wanted);
-        while (g_preload.read.wait_for(std::chrono::milliseconds(50))
-               == std::future_status::timeout) {
-            platform::pump_events();
-        }
+        g_preload.wait([] { platform::pump_events(); });
         Preload::Read read = g_preload.read.get();
         g_preload.level = -1;
         if (read.level.dir == sources.dir) {
@@ -197,6 +208,7 @@ namespace {
 // A level's read on a thread of its own (preload_level), and the thread's body.
 struct AheadJob {
     std::promise<Preload::Read> result;
+    std::shared_ptr<std::atomic<bool>> done;
     LevelSources sources;
 };
 
@@ -218,6 +230,7 @@ void* read_ahead(void* arg) {
         read.error = e.what();
     }
     job->result.set_value(std::move(read));
+    job->done->store(true, std::memory_order_release);
     return nullptr;
 }
 
@@ -246,18 +259,18 @@ void preload_level(int number) {
 #if defined(__lv2ppu__)
     // The read of another level still under way ends first: its thread is not joined by its
     // future here, and two levels' files do not fit.
-    if (g_preload.read.valid()) {
-        g_preload.read.wait();
-    }
+    g_preload.wait([] {});
 #endif
     g_preload.level = number;
     g_preload.generation = openrac_game_mods_generation;
+    g_preload.done = std::make_shared<std::atomic<bool>>(false);
     log::info("reading level {} ahead", number);
 #if defined(__lv2ppu__)
     // A thread of the C++ library's gets 64 KB of stack on the PS3, and a level's read needs more
     // (the materials' file hash alone keeps 64 KB there): one made here, with room.
     auto job = std::make_unique<AheadJob>();
     job->sources = level_sources(number);
+    job->done = g_preload.done;
     g_preload.read = job->result.get_future();
     pthread_attr_t attr;
     pthread_attr_init(&attr);
@@ -268,22 +281,26 @@ void preload_level(int number) {
         pthread_detach(thread);
     } else {
         g_preload.read = {};
+        g_preload.done = nullptr;
         g_preload.level = -1;
     }
     pthread_attr_destroy(&attr);
 #else
-    g_preload.read = std::async(std::launch::async, [sources = level_sources(number)] {
-        Preload::Read read;
-        read.ok = scene::load_level(
-            sources.dir,
-            read.level,
-            read.error,
-            sources.edited,
-            sources.mod_roots,
-            sources.prepare_geometry
-        );
-        return read;
-    });
+    g_preload.read =
+        std::async(std::launch::async, [sources = level_sources(number), done = g_preload.done] {
+            Preload::Read read;
+            read.ok = scene::load_level(
+                sources.dir,
+                read.level,
+                read.error,
+                sources.edited,
+                sources.mod_roots,
+                sources.prepare_geometry
+            );
+            // The value is set as the task returns: the waiter's get() still waits for it.
+            done->store(true, std::memory_order_release);
+            return read;
+        });
 #endif
     crash::level_breadcrumb("level preload queued", number);
 }
