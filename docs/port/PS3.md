@@ -1698,6 +1698,14 @@ Yes plays on with no saved data, No goes back. Quit Game forgets the saved data 
 autosave writes into it (the HD Collection's quit exploit). `--no-card` plays without saves.
 `OPENRAC_SAVE_PICK` scripts the lists (`docs/port/DEBUGGING.md`).
 
+Each save writes the saved data's icon (`ICON0.PNG`, 320 x 176) from the picture the card pages
+showed beside its slot: the planet of its level, read from the player's disc as the pages read it
+(the table of contents' planets table, a WAD-compressed PIF whose 306 x 108 the pages draw). The
+icon is that picture filling the icon's height, its left and right sides cut to the icon's width;
+an autosave on reaching a planet gives the saved data that planet's picture. Checked under RPCS3 (the
+Novalis autosave's icon against one made apart from the port from the same disc, and a Veldin save's
+from the pause menu) and on the console (New Game's Veldin icon, the same bytes as RPCS3's).
+
 Checked under RPCS3 and on the console: a load from the title, the pause menu's Save over a save
 after the system's overwrite question, New Game into new saved data, New Game then Quit Game then
 New Game (the first save not written again), the no-space question both ways (nothing made on

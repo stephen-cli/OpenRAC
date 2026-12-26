@@ -16,6 +16,8 @@
  * reached, a gold bolt, a vendor's purchase) writes the whole save into the saved data in use, and
  * is never turned off: the card's checks, whose failures turned it off until the next save, do not
  * run. The game's saving notice is kept: it shows while saving is on (the card record's +0xFC).
+ * Each save's icon in the XMB is the planet picture the save pages showed beside its slot, read
+ * from the player's disc as the pages read it.
  *
  * Elsewhere than the console none of it: the wraps are the game's functions, and the card is the
  * player's, as it always was. */
@@ -23,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "openrac/disc_reads.h"
 #include "openrac/game_host.h"
 #include "openrac/guest.h"
 #include "openrac/native_saves.h"
@@ -75,6 +78,17 @@ static const uint32_t pad_word[PAD_WORDS] = {0x1A4, 0x1B4, 0x1C4};
 #define SOUND_EFFECTS OPENRAC_DATA(RAC1_ADDR(0x0015EEF0u))
 /* The flag the title reads as a new game started (1) or a save loaded (0). */
 #define START_GAME OPENRAC_DATA(RAC1_ADDR(0x0013E15Au))
+
+/* The save pages' planet pictures: their stream screen (StreamScreen_Update with flag 0x100: the
+ * picture of the slot's level) reads entry `level` of the disc's planets table, a {sector, sectors}
+ * of the table of contents the game keeps (D_00137C80 + 0x788), a WAD-compressed PIF of 512 x 128,
+ * and draws its 306 x 108 from the top left (the screen's +0x38 and +0x3C). */
+#define PLANET_PICTURES OPENRAC_DATA(RAC1_ADDR(0x00138408u))
+#define PLANETS 19
+#define PICTURE_MOST_SECTORS 64u
+#define PICTURE_SHOWN_WIDTH 306u
+#define PICTURE_SHOWN_HEIGHT 108u
+#define SECTOR_BYTES 2048u
 
 enum { CHOICE_NONE, CHOICE_SAVE, CHOICE_LOAD, CHOICE_NEW, CHOICE_CHALLENGE };
 
@@ -150,6 +164,39 @@ static uint32_t whole_save(const uint8_t** out) {
     return size;
 }
 
+/* The planet picture of `level` from the disc, as the save pages read it; NULL for none. Valid
+ * until the next call. */
+static const openrac_native_picture* planet_picture(int level) {
+    static uint8_t* bytes;
+    static uint32_t bytes_size;
+    static openrac_native_picture picture;
+    if (level < 0 || level >= PLANETS) {
+        return NULL;
+    }
+    const gaddr entry = PLANET_PICTURES + 8u * (gaddr)level;
+    const uint32_t sector = GREF(uint32_t, entry);
+    const uint32_t sectors = GREF(uint32_t, entry + 4);
+    if (sector == 0 || sectors == 0 || sectors > PICTURE_MOST_SECTORS) {
+        return NULL;
+    }
+    const uint32_t size = sectors * SECTOR_BYTES;
+    if (size > bytes_size) {
+        free(bytes);
+        bytes = malloc(size);
+        bytes_size = bytes != NULL ? size : 0;
+    }
+    /* A read in the background lands first: the disc is read by one thread at a time. */
+    openrac_snd_land_read();
+    if (bytes == NULL || !openrac_cdvd_read_host(sector, sectors, bytes)) {
+        return NULL;
+    }
+    picture.lump = bytes;
+    picture.size = size;
+    picture.width = PICTURE_SHOWN_WIDTH;
+    picture.height = PICTURE_SHOWN_HEIGHT;
+    return &picture;
+}
+
 /* The save chosen, built as its page built it, for the saved data's thread. */
 static void hand_save(int kind) {
     if (kind == CHOICE_NEW) {
@@ -163,7 +210,7 @@ static void hand_save(int kind) {
     }
     const uint8_t* bytes = NULL;
     const uint32_t size = whole_save(&bytes);
-    openrac_native_save_bytes(bytes, size);
+    openrac_native_save_bytes(bytes, size, planet_picture(GREF(int, LEVEL)));
 }
 
 /* A new game (or Challenge Mode's) played, as its page started it. */
@@ -317,7 +364,7 @@ int func_0020BFC8(int slot, int level) {
         GREF(uint8_t, VISITED + (gaddr)level) = visited;
         GREF(int, LEVEL) = here;
     }
-    openrac_native_autosave(bytes, size);
+    openrac_native_autosave(bytes, size, planet_picture(level >= 0 ? level : here));
     return r;
 }
 

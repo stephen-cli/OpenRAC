@@ -12,23 +12,28 @@
 // chosen first and written second: once the player has picked the saved data, its thread waits in
 // the status call for the bytes the game's host then builds (openrac_native_save_bytes), so a new
 // game starts only once the player has chosen. The game's later saves (a gold bolt, a planet
-// reached) go to the same saved data without a dialog (openrac_native_autosave).
+// reached) go to the same saved data without a dialog (openrac_native_autosave). Each save writes
+// the saved data's icon too, from the picture the game's save pages showed for it (its planet).
 
 #include "openrac/native_saves.h"
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <exception>
 #include <mutex>
 #include <string>
 #include <system_error>
 #include <thread>
 #include <vector>
 
+#include "assets/disc/wad.h"
+#include "assets/image.h"
 #include "common/env.h"
 #include "common/log.h"
 #include "openrac/game_host.h"
@@ -42,6 +47,9 @@
 #include <sys/memory.h>
 #include <sysutil/msg.h>
 #include <sysutil/save.h>
+#ifdef OPENRAC_FRONTEND
+#include <stb_image_write.h>
+#endif
 #endif
 
 namespace {
@@ -62,6 +70,25 @@ constexpr const char* kIconFile = "/dev_hdd0/game/ORAC00001/ICON0.PNG";
 constexpr auto kWriteWait = std::chrono::seconds(20);
 // The save utility's own memory: none of the game's, or 3 MB of a container when it asks for one.
 constexpr sys_mem_container_t kNoContainer = 0xFFFFFFFFu;
+// The saved data's icon (ICON0.PNG), as the XMB shows it.
+constexpr int kIconWidth = 320;
+constexpr int kIconHeight = 176;
+// A save's picture as the game gave it (openrac_native_picture), copied.
+struct Picture {
+    std::vector<std::uint8_t> lump;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+};
+
+Picture copy_picture(const openrac_native_picture* picture) {
+    Picture out;
+    if (picture != nullptr && picture->lump != nullptr) {
+        out.lump.assign(picture->lump, picture->lump + picture->size);
+        out.width = picture->width;
+        out.height = picture->height;
+    }
+    return out;
+}
 
 enum class Job { none, save, new_game, load, write };
 
@@ -72,7 +99,9 @@ struct Shared {
     std::condition_variable changed;
     std::string current;
     std::vector<std::uint8_t> written;
+    Picture written_picture;
     std::vector<std::uint8_t> pending;
+    Picture pending_picture;
     std::string pending_dir;
     std::vector<std::uint8_t> loaded;
     std::string pick;
@@ -91,10 +120,12 @@ std::thread g_worker;
 std::string& g_current = g_shared.current;
 // The bytes for the save chosen (openrac_native_save_bytes), and whether they have come.
 std::vector<std::uint8_t>& g_written = g_shared.written;
+Picture& g_written_picture = g_shared.written_picture;
 bool g_have_written = false;
 // A later save of the game's into the current saved data, the latest only, and that saved data as
 // it was when the game saved (a quit after it does not take the save away).
 std::vector<std::uint8_t>& g_pending = g_shared.pending;
+Picture& g_pending_picture = g_shared.pending_picture;
 std::string& g_pending_dir = g_shared.pending_dir;
 bool g_have_pending = false;
 // The program is ending: the worker finishes what it has and returns (stop_worker).
@@ -158,6 +189,84 @@ const std::vector<std::uint8_t>& icon() {
     return bytes;
 }
 
+std::uint32_t le32(const std::vector<std::uint8_t>& b, std::size_t at) {
+    return b[at] | b[at + 1] << 8 | b[at + 2] << 16 | static_cast<std::uint32_t>(b[at + 3]) << 24;
+}
+
+// A save's icon from its picture: the part the game shows, scaled to the icon's height, its sides
+// cut evenly to the icon's width, as a PNG; none when the picture is not a PIF this can read. The
+// picture is a PIF (assets/world/pif.h): "2FIP", its width and height at +8 and +0xC, its format
+// at +0x10 (0x13: 8-bit indices), its palette at +0x20, its indices at +0x420.
+std::vector<std::uint8_t> make_icon(const Picture& picture) {
+    using namespace openrac::assets;
+    std::vector<std::uint8_t> png;
+#ifdef OPENRAC_FRONTEND
+    if (picture.lump.empty() || picture.width == 0 || picture.height == 0) {
+        return png;
+    }
+    std::vector<std::uint8_t> pif;
+    try {
+        pif = disc::wad_decompress(ByteView(picture.lump.data(), picture.lump.size()));
+    } catch (const std::exception& e) {
+        log::warn("saved data: the save's picture did not unpack: {}", e.what());
+        return png;
+    }
+    constexpr std::size_t kPalette = 0x20;
+    constexpr std::size_t kIndices = 0x420;
+    if (pif.size() < kIndices || std::memcmp(pif.data(), "2FIP", 4) != 0 || le32(pif, 0x10) != 0x13) {
+        log::warn("saved data: the save's picture is no 8-bit PIF");
+        return png;
+    }
+    const std::uint32_t width = le32(pif, 8);
+    const std::uint32_t height = le32(pif, 0xC);
+    if (width == 0 || height == 0 || pif.size() < kIndices + std::size_t{width} * height
+        || picture.width > width || picture.height > height) {
+        log::warn("saved data: the save's picture is {}x{}, smaller than its shown part", width, height);
+        return png;
+    }
+    const RgbaImage image = decode_indexed8(
+        ByteView(pif.data() + kIndices, std::size_t{width} * height), width, height,
+        ByteView(pif.data() + kPalette, kIndices - kPalette)
+    );
+    // The shown part filling the icon's height; the icon's width of it from its middle.
+    const float scale = static_cast<float>(kIconHeight) / static_cast<float>(picture.height);
+    const float left = (static_cast<float>(picture.width) - kIconWidth / scale) / 2.0f;
+    const auto texel = [&](int x, int y, int c) {
+        x = std::clamp(x, 0, static_cast<int>(picture.width) - 1);
+        y = std::clamp(y, 0, static_cast<int>(picture.height) - 1);
+        return static_cast<float>(image.rgba[(static_cast<std::size_t>(y) * width + x) * 4 + c]);
+    };
+    std::vector<std::uint8_t> rgb(static_cast<std::size_t>(kIconWidth) * kIconHeight * 3);
+    for (int y = 0; y < kIconHeight; ++y) {
+        const float sy = (static_cast<float>(y) + 0.5f) / scale - 0.5f;
+        const int y0 = static_cast<int>(std::floor(sy));
+        const float fy = sy - static_cast<float>(y0);
+        for (int x = 0; x < kIconWidth; ++x) {
+            const float sx = left + (static_cast<float>(x) + 0.5f) / scale - 0.5f;
+            const int x0 = static_cast<int>(std::floor(sx));
+            const float fx = sx - static_cast<float>(x0);
+            for (int c = 0; c < 3; ++c) {
+                const float top = texel(x0, y0, c) * (1 - fx) + texel(x0 + 1, y0, c) * fx;
+                const float bottom = texel(x0, y0 + 1, c) * (1 - fx) + texel(x0 + 1, y0 + 1, c) * fx;
+                rgb[(static_cast<std::size_t>(y) * kIconWidth + x) * 3 + c] =
+                    static_cast<std::uint8_t>(top * (1 - fy) + bottom * fy + 0.5f);
+            }
+        }
+    }
+    stbi_write_png_to_func(
+        [](void* context, void* data, int size) {
+            auto* out = static_cast<std::vector<std::uint8_t>*>(context);
+            const auto* bytes = static_cast<const std::uint8_t*>(data);
+            out->insert(out->end(), bytes, bytes + size);
+        },
+        &png, kIconWidth, kIconHeight, 3, rgb.data(), kIconWidth * 3
+    );
+#else
+    (void)picture;
+#endif
+    return png;
+}
+
 // The XMB's lines for a save: the game, the level, and the progress (English).
 void describe(const std::vector<std::uint8_t>& save, sysSaveSystemFileParam& param) {
     std::memset(&param, 0, sizeof param);
@@ -193,6 +302,8 @@ void describe(const std::vector<std::uint8_t>& save, sysSaveSystemFileParam& par
 struct Call {
     bool save = false;
     std::vector<std::uint8_t> bytes;  // a save's, given before the files are written
+    Picture picture;                  // the save's picture, given with its bytes
+    std::vector<std::uint8_t> icon;   // the icon made of it (none: the icon as it is)
     sysSaveSystemFileParam param{};
     std::string dir;
     std::string new_dir;  // a save's name for new saved data
@@ -269,11 +380,13 @@ bool bytes_for_save(Call& call) {
         return false;
     }
     call.bytes = std::move(g_written);
+    call.picture = std::move(g_written_picture);
     log::verbose("saved data: the save's bytes, {} of them", call.bytes.size());
     if (call.bytes.empty()) {
         return false;
     }
     g_written.clear();
+    g_written_picture = Picture{};
     g_have_written = false;
     return true;
 }
@@ -310,11 +423,14 @@ void on_status(sysSaveCallbackResult* result, sysSaveStatusIn* in, sysSaveStatus
         result->result = SYS_SAVE_CALLBACK_RESULT_ERROR;
         return;
     }
-    // The room it takes: the file, the icon if new, and the system's own files.
+    // The icon: the save's own picture, else the game's icon for saved data that has none.
     call.have_icon = has_file(in, "ICON0.PNG", nullptr);
-    const std::int64_t need_kb =
-        static_cast<std::int64_t>((call.bytes.size() + (call.have_icon ? 0 : icon().size())) / 1024)
-        + 1 + (in->isNew ? 100 : 0);
+    call.icon = make_icon(call.picture);
+    const std::size_t icon_size =
+        !call.icon.empty() ? call.icon.size() : (call.have_icon ? 0 : icon().size());
+    // The room it takes: the file, the icon, and the system's own files.
+    const std::int64_t need_kb = static_cast<std::int64_t>((call.bytes.size() + icon_size) / 1024)
+                                 + 1 + (in->isNew ? 100 : 0);
     const std::int64_t room_kb =
         g_pick == kPickFull ? 0 : static_cast<std::int64_t>(in->freeSpaceKB) + in->sizeKB;
     if (need_kb > room_kb) {
@@ -359,12 +475,15 @@ void on_file(sysSaveCallbackResult* result, sysSaveFileIn*, sysSaveFileOut* out)
         result->result = SYS_SAVE_CALLBACK_RESULT_CONTINUE;
         return;
     }
-    if (step == 1 && !call.have_icon && !icon().empty()) {
+    // The save's icon, else the game's for saved data that has no icon yet.
+    const std::vector<std::uint8_t>& written_icon =
+        !call.icon.empty() || call.have_icon ? call.icon : icon();
+    if (step == 1 && !written_icon.empty()) {
         out->fileOperation = SYS_SAVE_FILE_OPERATION_WRITE;
         out->fileType = SYS_SAVE_FILETYPE_CONTENT_ICON0;
-        out->size = static_cast<u32>(icon().size());
-        out->bufferSize = static_cast<u32>(icon().size());
-        out->buffer = const_cast<std::uint8_t*>(icon().data());
+        out->size = static_cast<u32>(written_icon.size());
+        out->bufferSize = static_cast<u32>(written_icon.size());
+        out->buffer = const_cast<std::uint8_t*>(written_icon.data());
         result->result = SYS_SAVE_CALLBACK_RESULT_CONTINUE;
         return;
     }
@@ -521,6 +640,7 @@ void work() {
     for (;;) {
         Job job;
         std::vector<std::uint8_t> pending;
+        Picture pending_picture;
         std::string dir;
         {
             std::unique_lock lock(g_lock);
@@ -533,6 +653,8 @@ void work() {
                 job = Job::write;
                 pending = std::move(g_pending);
                 g_pending.clear();
+                pending_picture = std::move(g_pending_picture);
+                g_pending_picture = Picture{};
                 g_have_pending = false;
                 dir = std::move(g_pending_dir);
                 g_pending_dir.clear();
@@ -571,6 +693,7 @@ void work() {
         } else if (!dir.empty()) {
             call.save = true;
             call.bytes = std::move(pending);
+            call.picture = std::move(pending_picture);
             const s32 r = run_write(call, dir);
             if (r != SYS_SAVE_RETURN_DONE) {
                 log::warn("saved data: the save into {} failed: {:#x}", dir, static_cast<u32>(r));
@@ -665,17 +788,22 @@ int openrac_native_state(void) {
     return g_state;
 }
 
-void openrac_native_save_bytes(const uint8_t* bytes, uint32_t size) {
+void openrac_native_save_bytes(
+    const uint8_t* bytes, uint32_t size, const openrac_native_picture* picture
+) {
     std::lock_guard lock(g_lock);
     if (g_state != OPENRAC_NATIVE_CHOSEN || g_have_written) {
         return;
     }
     g_written.assign(bytes, bytes + (bytes != nullptr ? size : 0));
+    g_written_picture = copy_picture(picture);
     g_have_written = true;
     g_changed.notify_all();
 }
 
-void openrac_native_autosave(const uint8_t* bytes, uint32_t size) {
+void openrac_native_autosave(
+    const uint8_t* bytes, uint32_t size, const openrac_native_picture* picture
+) {
     if (bytes == nullptr || size == 0 || size > kMaxSaveBytes) {
         return;
     }
@@ -684,6 +812,7 @@ void openrac_native_autosave(const uint8_t* bytes, uint32_t size) {
         return;
     }
     g_pending.assign(bytes, bytes + size);
+    g_pending_picture = copy_picture(picture);
     g_pending_dir = g_current;
     g_have_pending = true;
     g_changed.notify_all();
@@ -768,8 +897,8 @@ void openrac_native_load_choose(void) {}
 int openrac_native_state(void) {
     return OPENRAC_NATIVE_IDLE;
 }
-void openrac_native_save_bytes(const uint8_t*, uint32_t) {}
-void openrac_native_autosave(const uint8_t*, uint32_t) {}
+void openrac_native_save_bytes(const uint8_t*, uint32_t, const openrac_native_picture*) {}
+void openrac_native_autosave(const uint8_t*, uint32_t, const openrac_native_picture*) {}
 int openrac_native_in_use(void) {
     return 0;
 }
