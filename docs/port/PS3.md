@@ -1677,6 +1677,33 @@ Veldin runs a few frames later than before, its scenes waiting for their reads: 
 world shots are the same pictures at other moments. Kerwan: 55.8 pictures a second (56.0 before,
 within the spread of runs).
 
+### The console's saved data (2026-12-27)
+
+On the console the game saves into the system's saved data, as a PS3 game does, with no memory card
+(`game/common/program/native_saves.cpp`, R&C1's side in `rac1/host/native_saves.c`). New Game, Load
+Game, the pause menu's Save and Challenge Mode's start open the system's list where the game opened
+its card's dialog on the way to a card page (`Freeze_Enter`); the card pages never show. What the
+list chose is done in the menus' frame (`Pause_Update` at the title, the level's `PauseMenu_Update`
+in a level) with the game's own functions: a save is `memcard_MakeWholeSave`'s bytes, written as the
+saved data's `SAVE.BIN` (the card file's layout, so a save copied off the console is still a card
+file); a load gives the file to `memcard_RestoreGame` and starts its level as the Load page did; a
+new game is the game's start, saved, then played. The game's autosave (`memcard_Save`) writes the
+whole save into the saved data in use, in the background, and is never turned off: the card's
+checks, whose failures turned it off on a PS2, do not run. The game's saving notice keeps its first
+sentence; its second is the game's own less the Memory Card (PS2), in the game's five languages.
+
+Backing out of the list leaves the menu as it was (Tools of Destruction and A Crack in Time do the
+same). A new game with no room on the drive gets the system's message, then "Play without saving?":
+Yes plays on with no saved data, No goes back. Quit Game forgets the saved data in use, so no later
+autosave writes into it (the HD Collection's quit exploit). `--no-card` plays without saves.
+`OPENRAC_SAVE_PICK` scripts the lists (`docs/port/DEBUGGING.md`).
+
+Checked under RPCS3 and on the console: a load from the title, the pause menu's Save over a save
+after the system's overwrite question, New Game into new saved data, New Game then Quit Game then
+New Game (the first save not written again), the no-space question both ways (nothing made on
+Yes), and the arrival autosave on Novalis with the notice. A program that ends with a list still
+up stays until the list is closed; only test runs that end on a frame count have met it.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

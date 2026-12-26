@@ -62,6 +62,9 @@ static inline unsigned rac1_moby_vtbl_address(int level) {
 #define RAC1_OMIT_func_00204340 1
 /* The executable's sky tile cull (sky_bsphere_check, SkyBsphereCheck's twin): its candidate is the function. */
 #define RAC1_OMIT_func_0022D7E0 1
+/* The console's saved data (native_saves.c): the menus and the card's dialog are wrapped
+ * on PAL v2.00 only, the version the console builds take. */
+#define RAC1_OMIT_func_0021A1A0 1
 
 /* Where this version's decompilation declares a function otherwise: the type in its prototypes. */
 /* ParseBin's result, the loaded level's entry. */

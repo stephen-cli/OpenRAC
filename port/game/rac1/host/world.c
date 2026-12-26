@@ -970,7 +970,7 @@ static void run_world_under_menu(int pause_menu) {
 
 void func_L00_00277A88(void) {
     run_world_under_menu(1);
-    func_L00_00277A88__game();
+    rac1_native_saves_menus(func_L00_00277A88__game);
 }
 
 void func_001FD3E8(void) {

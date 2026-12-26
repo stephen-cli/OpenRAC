@@ -83,4 +83,8 @@ static inline unsigned rac1_moby_vtbl_address(int level) {
  * D_0018CC20 (scene_actors.c). */
 #define RAC1_TRANSFER_PAD08 0x46
 
+/* The text id of the saving notice the game shows before its first autosave (options.c): its
+ * sentence of the Memory Card (PS2) is the port's on the console, whose saves are its saved data. */
+#define RAC1_SAVE_NOTICE_TEXT 0x4E2B
+
 #endif /* OPENRAC_RAC1_VERSION_H */

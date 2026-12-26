@@ -164,6 +164,7 @@ enum class Var : std::uint16_t {
     RoundNearest,
     RsxPasses,
     RsxSpu,
+    SavePick,
     SceneryLog,
     ScriptBudgetMs,
     ScrollingShadows,

@@ -70,10 +70,10 @@ static const openrac_rac1_save_block openrac_rac1_save_level_blocks[OPENRAC_RAC1
     {3007, 8}, {3008, 0x10},  {4000, 4}, {4001, 4},    {4002, 4},
 };
 
+/* A word of the save: the game's, little-endian whatever the host's order. */
 static inline int32_t openrac_rac1_save_word_(const uint8_t* at) {
-    int32_t v;
-    memcpy(&v, at, sizeof v);
-    return v;
+    return (int32_t)((uint32_t)at[0] | (uint32_t)at[1] << 8 | (uint32_t)at[2] << 16
+                     | (uint32_t)at[3] << 24);
 }
 
 /* The game's checksum of a part (memcard_Checksum), 0 past the most it takes. */

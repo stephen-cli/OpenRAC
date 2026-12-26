@@ -7,6 +7,7 @@
 
 #include "openrac/disc_reads.h"
 #include "openrac/host_env.h"
+#include "openrac/native_saves.h"
 #include "rac1.h"
 
 /* The level being played, or -1 (docs/port/RAC1_PAL_SURVEY.md). */
@@ -167,6 +168,10 @@ RAC1_TYPE_func_0012DA38_result func_0012DA38(void) {
      * was loaded: every pointer of its data at its own functions again. */
     if (openrac_game_loaded_overlay() == OPENRAC_OVERLAY_EXE) {
         openrac_guest_restore_executable(RAC1_ADDR(0x0015F000u), 0x250000u);
+        /* The game played has ended: its autosaves go to no saved data any more, until New Game
+         * or Load chooses again (the HD Collection's later games kept a "no save" mark through a
+         * quit wrongly, and the next save wrote outside its slot). */
+        openrac_native_forget();
     }
     return entry;
 }
@@ -211,9 +216,10 @@ void func_001F4630(int arg0) {
 }
 
 /* The startup loop only displays a notice when this check returns nonzero.
- * Bypass that loop without changing the memory card service used by saves. */
+ * Bypass that loop without changing the memory card service used by saves; on the console there is
+ * no card to tell of: its saves are its saved data (native_saves.c). */
 int func_00209BB8(void) {
-    if (openrac_env_string("OPENRAC_DIRECT") != NULL) {
+    if (openrac_env_string("OPENRAC_DIRECT") != NULL || openrac_native_saves_on()) {
         return 0;
     }
     return func_00209BB8__game();

@@ -576,16 +576,22 @@ static void figure_remove(gaddr moby) {
     rac1_world_moby_kill(moby);
 }
 
-/* A save's {id, size, value} block `index` of the game part, its value; 0 and *ok cleared for a
- * block that is not there as memcard_RestoreInfo reads it. */
+/* A save's words are the game's, little-endian on any host. Its {id, size, value} block `index` of
+ * the game part, its value; 0 and *ok cleared for a block that is not there as memcard_RestoreInfo
+ * reads it. */
+static int32_t save_int(const uint8_t* at) {
+    uint32_t word;
+    memcpy(&word, at, sizeof word);
+    return (int32_t)openrac_le32(word);
+}
+
 static int32_t save_word(const uint8_t* save, unsigned index, int* ok) {
-    int32_t block[3];
-    memcpy(block, save + SAVE_HEADER + 8u + 12u * index, sizeof block);
-    if (block[0] != (int32_t)index || block[1] != 4) {
+    const uint8_t* block = save + SAVE_HEADER + 8u + 12u * index;
+    if (save_int(block) != (int32_t)index || save_int(block + 4) != 4) {
         *ok = 0;
         return 0;
     }
-    return block[2];
+    return save_int(block + 8);
 }
 
 static int save_info(
@@ -596,11 +602,10 @@ static int save_info(
     int32_t* gold_bolts,
     int32_t* seconds
 ) {
-    int32_t parts[2];
     if (save == NULL || size < SAVE_HEADER + 8u + 12u * 4u) {
         return 0;
     }
-    memcpy(parts, save, sizeof parts);
+    const int32_t parts[2] = {save_int(save), save_int(save + 4)};
     /* The sizes add up to the file's: the game part and twenty level parts. */
     if (parts[0] <= 0 || parts[1] <= 0
         || (uint64_t)SAVE_HEADER + (uint64_t)parts[0] + SAVE_LEVEL_PARTS * (uint64_t)parts[1]

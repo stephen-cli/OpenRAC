@@ -41,6 +41,10 @@ void rac1_start_level(int level);
 /* options.c: once a frame, the game's options the port remembers between runs. */
 void rac1_options_frame(void);
 
+/* native_saves.c: a frame of the menus (`menus`, the title's or a level's pause menu's), with what
+ * the system's list of saved data chose done in it. */
+void rac1_native_saves_menus(void (*menus)(void));
+
 /* moby_pool.c: a WAD decompressed to `to` (hand.c's WadDecompress, after it wrote it): the gameplay
  * header's spare moby count raised while the level loader runs. */
 void rac1_wad_decompressed(gaddr to);
