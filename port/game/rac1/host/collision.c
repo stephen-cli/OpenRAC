@@ -1062,13 +1062,15 @@ PER_TRIANGLE int line_tri(
     const float dn = dot(d, n);
     const float s0 = dot(vsub(v0, a_rel), n);
     const float s1 = dot(vsub(v0, b_rel), n);
-    const float q = fdiv(s0, dn);
     if ((fl & 0x10) == 0 && (!neg(s0) || !gtz(s1))) {
         return 0;
     }
     if (neg(s0) == neg(s1)) {
         return 0;
     }
+    /* Divided only for a triangle the segment crosses: on the PS3 a division moves both numbers
+     * through memory (openrac_fdiv), and most triangles past the outcodes end at the tests above. */
+    const float q = fdiv(s0, dn);
     const V3 p = vmadds(vsub(a_rel, v0), d, q);
     const float c0 = dot(cross(p, e1), n);
     const float c1 = dot(cross(e2, p), n);
@@ -1150,11 +1152,11 @@ PER_TRIANGLE int sphere_tri(
     const V3 n = cross(e2, e1);
     const float s = dot(w, n);
     const float nn = dot(n, n);
-    const float q = fdiv(s, nn);
     g_r7 = 0;
     if ((fl & 0x10) == 0 && neg(s)) {
         return 0;
     }
+    const float q = fdiv(s, nn); /* after the test, as line_tri's */
     const V3 nq = vmuls(n, q);
     const V3 p = vmadds(w, vsub(vzero(), n), q);
     const V3 sq = vmul(nq, nq);
@@ -1208,7 +1210,6 @@ PER_TRIANGLE int capsule_tri(
         pz = 0.0f; /* a vertical face: the height of v0 */
         from_pz = 1;
     } else {
-        const float q = fdiv(sb, fmul(h, n.v[2]));
         const float b1z = fsub(bot.v[2], e1.v[2]);
         const float b2z = fsub(bot.v[2], e2.v[2]);
         const float t1z = fsub(top.v[2], e1.v[2]);
@@ -1221,6 +1222,7 @@ PER_TRIANGLE int capsule_tri(
             nq = vmuls(n, fdiv(st, nn));
         } else {
             /* The axis meets the plane at X = (base.xy, base.z - h Q). */
+            const float q = fdiv(sb, fmul(h, n.v[2]));
             const V3 x = v3(bot.v[0], bot.v[1], fsub(bot.v[2], fmul(h, q)));
             const float c0 = dot(cross(x, e1), n);
             const float c1 = dot(cross(e2, x), n);

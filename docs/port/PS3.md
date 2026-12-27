@@ -1627,6 +1627,10 @@ arithmetic is the same (`-ffp-contract=off`). Over Kerwan's benchmark the querie
 ms a ten seconds (953 and 957), a line 52.8 microseconds (58.7); the captions' pictures and the
 benchmark's 200, 1200 and 1400 are the same to the pixel. A cache of the world's decoded vertices
 was tried too: exact, but a cell's decode is some 2 microseconds and the cache saved nothing.
+The line's, sphere's and capsule's triangle tests divide only once a triangle has passed their
+sign tests (a division moves both numbers through memory, `openrac_fdiv`); the results are the
+same, and Kerwan's benchmark measured no difference past the console's noise (game's thread 11.65
+and 11.23 ms, 11.19 and 11.48 before).
 
 ### The shrubs' draws on an SPU (2026-12-25)
 
