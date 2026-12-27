@@ -359,23 +359,27 @@ void LevelScene::drop_draw_records(Layer layer) {
     }
 }
 
-void LevelScene::build_groups(Layer layer, const std::vector<Instance>& instances, bool live) {
-    m_backend_tests[static_cast<std::size_t>(layer)].stale = true;
-    if (backend_culls(layer) || layer == Layer::Terrain) {
-        drop_draw_records(layer);
-    }
-    // Instances grouped by class model and blend (Instance::blend), in first-seen order. The lists
-    // are kept between calls (a live layer is grouped again every frame).
+// Instances grouped by class model and blend (Instance::blend), in first-seen order. The lists
+// are kept between calls (a live layer is grouped again every frame).
+void LevelScene::clear_group_lists() {
     for (auto& group : m_grouping) {
         group.instances.clear();
         group.floating_ids.clear();
         group.spheres.clear();
         group.occlusion.clear();
+        group.sources.clear();
     }
-    const bool sphere_off = moby_sphere_culling_off();
+}
+
+void LevelScene::build_groups(Layer layer, const std::vector<Instance>& instances, bool live) {
+    m_backend_tests[static_cast<std::size_t>(layer)].stale = true;
+    if (backend_culls(layer) || layer == Layer::Terrain) {
+        drop_draw_records(layer);
+    }
+    clear_group_lists();
     std::size_t used = 0;
     m_group_of_key.clear();
-    std::optional<stats::Scope> part(std::in_place, "group lists");
+    const stats::Scope part("group lists");
 
     // Each instance into the list of its key, a new list for a key not seen yet (first-seen order).
     for (const Instance& instance : instances) {
@@ -398,9 +402,53 @@ void LevelScene::build_groups(Layer layer, const std::vector<Instance>& instance
         m_grouping[at].spheres.push_back(instance.world_sphere);
         m_grouping[at].occlusion.push_back(instance.occlusion);
     }
+    make_groups(layer, used, live, nullptr);
+}
+
+// A scenery layer is grouped again whenever one of its instances passes its draw distance
+// (choose_scenery): Kerwan's ties are some 5,000 in some 150 groups, of which one or two change.
+// Listed by number, an instance is neither copied (resident_scenery) nor made into its attributes
+// unless its group is made again, and a group of the numbers it held is kept without comparing
+// its instances.
+void LevelScene::build_scenery_groups(Layer layer, std::size_t k) {
+    const Scenery& scenery = m_scenery[k];
+    const MovedScenery& moved = m_moved[k];
+    m_backend_tests[static_cast<std::size_t>(layer)].stale = true;
+    if (backend_culls(layer)) {
+        drop_draw_records(layer);
+    }
+    clear_group_lists();
+    std::size_t used = 0;
+    {
+        const stats::Scope part("group lists");
+        m_list_of_key.assign(scenery.keys.size(), -1);
+        // resident_scenery's instances, in its order.
+        for (std::size_t i = 0; i < scenery.source.size(); ++i) {
+            if ((!scenery.drawn.empty() && scenery.drawn[i] == 0)
+                || (i < moved.state.size() && moved.state[i] != 0)) {
+                continue;
+            }
+            std::int32_t& at = m_list_of_key[scenery.key_of[i]];
+            if (at < 0) {
+                if (used == m_grouping.size()) {
+                    m_grouping.emplace_back();
+                }
+                m_grouping[used].key = scenery.keys[scenery.key_of[i]];
+                at = static_cast<std::int32_t>(used++);
+            }
+            m_grouping[static_cast<std::size_t>(at)].sources.push_back(
+                static_cast<std::uint32_t>(i)
+            );
+        }
+    }
+    make_groups(layer, used, false, &scenery);
+}
+
+void LevelScene::make_groups(Layer layer, std::size_t used, bool live, const Scenery* scenery) {
+    const bool sphere_off = moby_sphere_culling_off();
     auto& groups = m_groups[static_cast<std::size_t>(layer)];
     auto& idle = m_idle[static_cast<std::size_t>(layer)];
-    part.emplace("group buffers and bounds");
+    const stats::Scope part("group buffers and bounds");
     for (std::size_t i = 0; i < used; ++i) {
         const std::uint32_t model = m_grouping[i].key >> 6;
         // A live layer draws the same classes frame after frame: each keeps its vertex array and
@@ -428,23 +476,49 @@ void LevelScene::build_groups(Layer layer, const std::vector<Instance>& instance
         // too: the mobys are grouped again whenever one comes or goes, and the groups of the
         // ones that stand still (crates, lamps, a vendor) are what they were. (Vulkan's groups
         // are registered with their bounds below and are made again.)
-        const auto& listed = m_grouping[i];
+        auto& listed = m_grouping[i];
+        // A scenery group built of the same numbers of the same source holds these instances;
+        // otherwise its lists are made of them, as build_groups' are.
+        const bool same_sources = scenery != nullptr && g.built_serial == scenery->serial
+                                  && g.built_sources == listed.sources;
+        const auto list_sources = [&] {
+            for (const std::uint32_t n : listed.sources) {
+                const Instance& instance = scenery->source[n];
+                listed.instances.push_back(instance_data(instance));
+                if (instance.floats_on_water) {
+                    listed.floating_ids.push_back(instance.temporal_id);
+                }
+                listed.spheres.push_back(instance.world_sphere);
+                listed.occlusion.push_back(instance.occlusion);
+            }
+        };
+        if (scenery != nullptr && !same_sources) {
+            list_sources();
+        }
         const bool as_it_was =
             layer != Layer::Animated && !gl::is_vulkan() && g.count > 0
             && g.blend == blend && g.hero_shadow_caster == hero_shadow_caster
             && g.gameplay_essential == gameplay_essential && g.floats_on_water == floats_on_water
             && g.built_sphere_off == sphere_off
-            && g.cpu_instances.size() == listed.instances.size()
-            && std::memcmp(
-                   g.cpu_instances.data(),
-                   listed.instances.data(),
-                   listed.instances.size() * sizeof(InstanceData)
-               ) == 0
-            && g.floating_ids == listed.floating_ids && g.occlusion == listed.occlusion
-            && g.built_spheres == listed.spheres;
+            && (same_sources
+                || (g.cpu_instances.size() == listed.instances.size()
+                    && std::memcmp(
+                           g.cpu_instances.data(),
+                           listed.instances.data(),
+                           listed.instances.size() * sizeof(InstanceData)
+                       ) == 0
+                    && g.floating_ids == listed.floating_ids && g.occlusion == listed.occlusion
+                    && g.built_spheres == listed.spheres));
+        g.built_serial = scenery != nullptr ? scenery->serial : 0;
+        if (scenery != nullptr && !same_sources) {
+            g.built_sources = listed.sources;
+        }
         if (as_it_was) {
             groups.push_back(std::move(g));
             continue;
+        }
+        if (same_sources) {
+            list_sources();  // the same instances, made again for another reason
         }
         // Rigid meshes keep their tighter native boxes. Animated meshes use the
         // game's current world sphere, never their bind-pose box. Missing or
@@ -603,6 +677,23 @@ void LevelScene::set_variant(int number) {
 }
 
 void LevelScene::set_instances(Layer layer, const std::vector<Instance>& source) {
+    set_layer(layer, source, nullptr);
+}
+
+void LevelScene::set_scenery(std::size_t k) {
+#ifdef OPENRAC_LIGHT_AUTHORING
+    // The lighting tools are handed the instances themselves.
+    set_instances(kSceneryLayers[k], resident_scenery(k));
+#else
+    static const std::vector<Instance> kListedByNumber;
+    set_layer(kSceneryLayers[k], kListedByNumber, &m_scenery[k]);
+#endif
+}
+
+// `scenery`: the layer's instances are its resident ones (build_scenery_groups), not `source`.
+void LevelScene::set_layer(
+    Layer layer, const std::vector<Instance>& source, const Scenery* scenery
+) {
 #ifdef OPENRAC_LIGHT_AUTHORING
     if (m_lighting) {
         m_lighting->prepare_instances(layer, source);
@@ -622,8 +713,18 @@ void LevelScene::set_instances(Layer layer, const std::vector<Instance>& source)
     // The animated-scenery pass submits an empty layer even in levels without
     // animated scenery. No casters changed when that layer was already empty.
     // Removing a nonempty layer must still rebuild it and invalidate cached depth.
-    if (layer != Layer::Mobys && instances.empty()
-        && m_groups[static_cast<std::size_t>(layer)].empty()) {
+    const auto none_resident = [&] {
+        const std::size_t k = static_cast<std::size_t>(scenery - m_scenery.data());
+        for (std::size_t i = 0; i < scenery->source.size(); ++i) {
+            if ((scenery->drawn.empty() || scenery->drawn[i] != 0)
+                && (i >= m_moved[k].state.size() || m_moved[k].state[i] == 0)) {
+                return false;
+            }
+        }
+        return true;
+    };
+    if (layer != Layer::Mobys && m_groups[static_cast<std::size_t>(layer)].empty()
+        && (scenery != nullptr ? none_resident() : instances.empty())) {
         return;
     }
     // The CPU time of handing the scene a layer's instances (the moby layer's, every frame).
@@ -682,7 +783,11 @@ void LevelScene::set_instances(Layer layer, const std::vector<Instance>& source)
     );
     groups.clear();
     // A static layer set again (choose_scenery) keeps its bounds and resident instances.
-    build_groups(layer, instances, layer == Layer::Mobys);
+    if (scenery != nullptr) {
+        build_scenery_groups(layer, static_cast<std::size_t>(scenery - m_scenery.data()));
+    } else {
+        build_groups(layer, instances, layer == Layer::Mobys);
+    }
 
     // The moby groups as build_groups made them: where each instance went, for the next call.
     if (layer == Layer::Mobys) {
@@ -714,7 +819,7 @@ void LevelScene::choose_scenery(
             }
             if (!scenery.drawn.empty()) {
                 scenery.drawn.clear();
-                set_instances(layer, resident_scenery(k));
+                set_scenery(k);
             }
             continue;
         }
@@ -732,7 +837,7 @@ void LevelScene::choose_scenery(
             if (!m_shrubs_hidden_in_place || first) {
                 std::fill(scenery.drawn.begin(), scenery.drawn.end(), std::uint8_t{1});
                 m_shrubs_hidden_in_place = true;
-                set_instances(layer, resident_scenery(k));
+                set_scenery(k);
                 rebuilt = true;
             }
             if (m_shrub_places_stale) {
@@ -830,7 +935,7 @@ void LevelScene::choose_scenery(
         if (!changed) {
             continue;
         }
-        set_instances(layer, resident_scenery(k));
+        set_scenery(k);
         rebuilt = true;
     }
     // How often the layers are grouped again (a frame's average: the share of frames).
@@ -1114,7 +1219,7 @@ void LevelScene::move_scenery(const GameScenery& game) {
             moved.lit_points[i] = key;
         }
         if (changed) {
-            set_instances(kSceneryLayers[k], resident_scenery(k));
+            set_scenery(k);
         }
     }
 }

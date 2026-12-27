@@ -1462,6 +1462,17 @@ Two things off it since, each with RPCS3's pictures of Kerwan the same in every 
   is (`build_groups`): 1.46 to 0.82 ms a picture for the layers' instances in the heavy
   stretch, 14.7 to 14.2 ms a job over the benchmark, 30.1 pictures a second.
 
+- Setting the layer again still copied every resident tie (`resident_scenery`), made each into
+  its attributes and compared every group's instances byte for byte: 10 to 13 ms of the render
+  job for Kerwan's 5,000 ties in 150 groups, of which one or two had changed, on several frames
+  running as the hero walks (the render thread's 25-27 ms stalls). The ties are listed by
+  their numbers in the level's own list (`build_scenery_groups`, each tie's group key worked out
+  once at load), a group of the numbers it held is kept without a comparison, and only a group
+  made again is filled from them: 10-13 to about 2 ms, render jobs over 25 ms in the benchmark
+  30 to none, over 20 ms 48 to 7. A check that made every group the old way beside it found
+  them the same over the benchmark, and caught a list left one tie in nine short at every
+  setting.
+
 - A static layer's translucent pass drew every instance the PVS leaves (680 ties in Kerwan's
   heavy stretch) where its opaque passes draw the camera's (130): 550 instances a frame the
   camera does not see, each a draw to the RSX. The pass takes the camera's list: 1,930 to 950

@@ -461,6 +461,10 @@ private:
         // with the same, the group is kept as it is.
         std::vector<std::array<float, 4>> built_spheres;
         bool built_sphere_off = false;
+        // A scenery group's instances as numbers of its layer's Scenery::source, and that
+        // source's serial (0: built of other instances).
+        std::vector<std::uint32_t> built_sources;
+        std::uint64_t built_serial = 0;
         std::vector<std::uint64_t> floating_ids;  // CPU only, independent of GPU instance layout.
         std::vector<CasterBounds> caster_bounds;
         std::vector<renderer::GpuCullBounds> gpu_bounds;
@@ -595,6 +599,17 @@ private:
     void sync_position_stream();
     void fill_group(Group& g, const std::vector<InstanceData>& list, unsigned usage);
     void build_groups(Layer layer, const std::vector<Instance>& instances, bool live);
+    struct Scenery;
+    // A scenery layer's groups of its resident instances (resident_scenery), listed from the
+    // level's own instances by their numbers (Scenery::key_of): as build_groups of
+    // resident_scenery(k) makes them, without copying the instances.
+    void build_scenery_groups(Layer layer, std::size_t k);
+    // build_groups' lists cleared, and its groups made of the first `used` of them.
+    void clear_group_lists();
+    void make_groups(Layer layer, std::size_t used, bool live, const Scenery* scenery);
+    // set_instances for a scenery layer's resident instances (resident_scenery).
+    void set_scenery(std::size_t k);
+    void set_layer(Layer layer, const std::vector<Instance>& source, const Scenery* scenery);
     // build_groups' parts, also for set_instances' in-place path (level_renderer.cpp says more).
     static std::uint32_t group_key(const Instance& instance);
     static InstanceData instance_data(const Instance& instance);
@@ -638,6 +653,12 @@ private:
         std::vector<float> distances;
         std::vector<renderer::Vec3> centres;
         std::vector<std::uint8_t> drawn;
+        // Each instance's group key (group_key) as a number of the layer's keys (`keys`), and
+        // which level's instances these are (m_scenery_serial when `source` was set): a group
+        // built of the same numbers of the same source holds the same instances.
+        std::vector<std::uint32_t> key_of;
+        std::vector<std::uint32_t> keys;
+        std::uint64_t serial = 0;
         // When each instance's distance is to be tested again: how far the eye has to have gone
         // in all (`travelled`) before its answer can be another, as a float's bits (none is
         // negative, so the bits compare as the floats do). The eye, the scale and the reach
@@ -832,9 +853,15 @@ private:
         std::vector<std::uint64_t> floating_ids;
         std::vector<std::array<float, 4>> spheres;  // CPU only: no extra GPU instance attributes
         std::vector<std::uint16_t> occlusion;
+        // Listed by build_scenery_groups: the numbers of its instances in Scenery::source,
+        // the lists above made of them only when the group is made again (make_groups).
+        std::vector<std::uint32_t> sources;
     };
 
     std::vector<InstanceGroup> m_grouping;
+    // build_scenery_groups: each of the layer's keys' list in m_grouping (-1 none yet).
+    std::vector<std::int32_t> m_list_of_key;
+    std::uint64_t m_scenery_serial = 0;
     // Each key's list in m_grouping during a build_groups call, for a lookup by hash.
     std::unordered_map<std::uint32_t, std::size_t> m_group_of_key;
 

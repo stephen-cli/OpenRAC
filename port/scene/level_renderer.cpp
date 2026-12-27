@@ -362,6 +362,20 @@ bool LevelScene::upload(
             );
         }
         scenery.drawn.clear();
+        // Each instance's group key as a number (build_scenery_groups), for this source.
+        scenery.key_of.clear();
+        scenery.keys.clear();
+        std::unordered_map<std::uint32_t, std::uint32_t> number_of;
+        for (const Instance& instance : scenery.source) {
+            const auto [found, fresh] = number_of.try_emplace(
+                group_key(instance), static_cast<std::uint32_t>(scenery.keys.size())
+            );
+            if (fresh) {
+                scenery.keys.push_back(found->first);
+            }
+            scenery.key_of.push_back(found->second);
+        }
+        scenery.serial = ++m_scenery_serial;
         m_moved[k] = {};
     }
     // The shrubs' billboards and, for those that have one, their colour: their 24 lit colours'
