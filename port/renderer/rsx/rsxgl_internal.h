@@ -80,7 +80,7 @@ struct Buffer {
     u32 drawn = 0;    // State::frame when a draw last read it
     u32 written = 0;  // counts its writes: what the layer worked out of its bytes holds until one
     // A pass's table reads it (rsxgl_draw.cpp, "Passes written by the SPU"): a write of it is
-    // never in place, and ends every record (records_ended).
+    // never in place, and has the tables made again (pass_sources_changed).
     bool in_pass = false;
     // Its bytes in the program's memory too, once a draw has read it for values an instance,
     // and written with it from then on: the RSX's memory is slow for the processor to read.
@@ -416,7 +416,10 @@ void hand_over_to(u32* word);
 void side_words(u32*& first, u32& bytes, u32& io_base);
 // rsxgl_draw.cpp: a frame's commands are all handed over and the SPU's queue is done (present).
 void passes_frame_ended();
-// What a pass's table read was changed: every record ends.
+// What a pass's table read was changed: the tables are made again, of the records that still
+// hold (their own buffers and vertex arrays as they were).
+void pass_sources_changed();
+// What a pass's table read is gone: every record ends.
 void records_ended();
 
 // Waits until the SPU has written the instances it was given (rsxgl_spu.h), and writes the ones

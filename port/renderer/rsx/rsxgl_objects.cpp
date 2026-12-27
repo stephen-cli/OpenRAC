@@ -1011,7 +1011,7 @@ void bind_buffer(GLenum target, GLuint buffer) {
         if (array.elements != buffer) {
             array.changed ^= state_number(0x100, array.elements) ^ state_number(0x100, buffer);
             if (array.in_pass) {
-                records_ended();
+                pass_sources_changed();
             }
         }
         array.elements = buffer;
@@ -1064,7 +1064,7 @@ void buffer_data(GLenum target, GLsizeiptr size, const void* data, GLenum) {
     into.lent = nullptr;
     const auto bytes = static_cast<u32>(size);
     if (into.in_pass) {
-        records_ended();
+        pass_sources_changed();
     }
     if (into.memory.address == nullptr || into.size != bytes || !frame_done(into.drawn)
         || into.in_pass) {
@@ -1097,7 +1097,7 @@ void buffer_sub_data(GLenum target, GLintptr offset, GLsizeiptr size, const void
     }
     into.lent = nullptr;
     if (into.in_pass) {
-        records_ended();
+        pass_sources_changed();
     }
     if (!frame_done(into.drawn) || into.in_pass) {
         new_store(into, into.size, true);
@@ -1142,7 +1142,7 @@ void enable_attribute(GLuint index) {
         if (!array.attributes[index].enabled) {
             array.changed ^= state_number(0x200 + index, 0) ^ state_number(0x200 + index, 1);
             if (array.in_pass) {
-                records_ended();
+                pass_sources_changed();
             }
         }
         array.attributes[index].enabled = true;
@@ -1180,7 +1180,7 @@ void attribute_pointer(
         now.buffer = g.array_buffer;
         array.changed ^= of(attribute) ^ of(now);
         if (array.in_pass) {
-            records_ended();
+            pass_sources_changed();
         }
     }
     attribute.size = size;
@@ -1205,7 +1205,7 @@ void attribute_divisor(GLuint index, GLuint divisor) {
             array.changed ^= state_number(0x300 + index, array.attributes[index].divisor)
                              ^ state_number(0x300 + index, divisor);
             if (array.in_pass) {
-                records_ended();
+                pass_sources_changed();
             }
         }
         array.attributes[index].divisor = divisor;

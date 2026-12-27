@@ -391,10 +391,13 @@ What holds a table together:
   has up to 16 groups without a record drawn into theirs each frame, seen
   or not (`glPassMissingOPENRAC`). A record of no draw (a group without a
   primitive of the pass) holds for good.
-- **Validity.** A buffer or a vertex array a table reads ends every
-  record when it changes (`records_ended`), and such a buffer is never
-  written in place: nothing is looked at group by group when a pass is
-  handed over.
+- **Validity.** A buffer or a vertex array a table reads has the tables
+  made again when it changes (`pass_sources_changed`), and such a buffer
+  is never written in place: nothing is looked at group by group when a
+  pass is handed over. Making a table again keeps each record whose own
+  buffers and vertex array are as they were: a group's instances given
+  again (scenery come into or gone out of its distance) end no record;
+  a buffer or vertex array deleted ends them all (`records_ended`).
 - **Textures.** A draw's texture is where it is now: its words in the
   table are written again when the texture has other memory, as the
   game's animated textures have every frame.

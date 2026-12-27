@@ -2132,6 +2132,9 @@ std::vector<std::unique_ptr<Kept>> g_kept;
 // Counts the records made, ended and forgotten: what was made of several of them (a pass's
 // table) is made again after one.
 u32 g_records_changed = 1;
+// Counts the changes of what the tables read (pass_sources_changed): a table is made again after
+// one.
+u32 g_pass_sources = 1;
 // The records the passes' tables were made of or asked for: from the first to one past the last.
 // The others' coming and going (the terrain's at every cell of the baked visibility, the
 // mobys' with every moby) changes no table.
@@ -2770,10 +2773,14 @@ void write_instances(
 // them in words outside the command buffer (the ring), which the buffer calls. The layer writes
 // a line of nothing where the call goes, and goes on.
 //
-// A table holds while the records it was made of do: what a record's words came from ends every
-// record when it changes (records_ended: a buffer or a vertex array a table reads), so that no
-// group is looked at when the pass is handed over. A texture is where it is now: its words are
-// written again when it has other memory (the game's animated textures, every frame).
+// A table holds while what it was made of does: a buffer or a vertex array a table reads has the
+// tables made again when it changes (pass_sources_changed), so that no group is looked at when
+// the pass is handed over. Making a table again looks at each record's own buffers and vertex
+// array (as kept_holds does), and a record whose are as they were is kept: a group's instances
+// given again (scenery come into or gone out of its distance) are in none of its record's words,
+// and end no record. One that is gone ends every record (records_ended). A texture is where it
+// is now: its words are written again when it has other memory (the game's animated textures,
+// every frame).
 
 // Memory at a multiple of 128 bytes and whole 128s, as the SPU's transfers take it.
 template <typename Of>
@@ -2843,6 +2850,7 @@ struct PassTable {
         // What it was made of, or could not be made of.
         u32 epoch = 0;
         u32 records = 0;
+        u32 sources = 0;
         u32 named = 0;
         GLuint first_record = 0;
         GLuint program = 0;
@@ -3062,6 +3070,7 @@ bool build_pass(PassTable& t, PassTable::OfPass& p, GLuint first_record) {
     p.built = false;
     p.epoch = g_kept_epoch;
     p.records = g_records_changed;
+    p.sources = g_pass_sources;
     g_pass_records[0] = std::min(g_pass_records[0], first_record);
     g_pass_records[1] =
         std::max(g_pass_records[1], first_record + static_cast<GLuint>(t.groups.size()));
@@ -3370,6 +3379,10 @@ void finish_pass(const Queued& queued, bool answered) {
 }
 
 }  // namespace
+
+void pass_sources_changed() {
+    ++g_pass_sources;
+}
 
 void records_ended() {
     ++g_kept_epoch;
@@ -3930,8 +3943,8 @@ GLboolean replay_pass(GLuint table, GLuint pass, GLuint first_record, const unsi
     PassTable& t = g_pass_tables[table];
     PassTable::OfPass& p = t.passes[pass];
     const bool current = p.epoch == g_kept_epoch && p.records == g_records_changed
-                         && p.named == t.named && p.first_record == first_record
-                         && p.program == g.program;
+                         && p.sources == g_pass_sources && p.named == t.named
+                         && p.first_record == first_record && p.program == g.program;
     if (current ? !p.built : !build_pass(t, p, first_record)) {
         return GL_FALSE;
     }
