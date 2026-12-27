@@ -1473,6 +1473,16 @@ Two things off it since, each with RPCS3's pictures of Kerwan the same in every 
   them the same over the benchmark, and caught a list left one tie in nine short at every
   setting.
 
+- Each setting still forgot every record of the layer's draws, as a record was numbered by its
+  group's place among the groups, which a setting changes: the next four frames or so made some
+  160 records again, 1-2 ms more each. A scenery group's records are numbered by its key's
+  number in the level (`record_place`, the pass tables given each group's), so a setting drops
+  only the records of the groups it made again. Frames shown on time over the Kerwan benchmark
+  92.2-92.6 to 94.5-94.8 %, 57.6 to 58.6-58.8 ticks a second (the earlier commit built and run
+  beside it the same day; the console ran 0.2 ms a job slower than in the morning's runs). A
+  record replays only on the vertex array and buffers it was made with, so a record at the wrong
+  place is made again rather than drawn; the pictures over the run show every tie.
+
 - A static layer's translucent pass drew every instance the PVS leaves (680 ties in Kerwan's
   heavy stretch) where its opaque passes draw the camera's (130): 550 instances a frame the
   camera does not see, each a draw to the RSX. The pass takes the camera's list: 1,930 to 950

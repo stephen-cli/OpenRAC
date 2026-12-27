@@ -390,7 +390,10 @@ What holds a table together:
   record that holds; until then the renderer draws it group by group, and
   has up to 16 groups without a record drawn into theirs each frame, seen
   or not (`glPassMissingOPENRAC`). A record of no draw (a group without a
-  primitive of the pass) holds for good.
+  primitive of the pass) holds for good. A group's records are at its
+  place among the pass's, which the table names: a scenery group's is its
+  key's number in the level, so a regroup moves no record, and the
+  renderer drops the records of the groups it made again alone.
 - **Validity.** A buffer or a vertex array a table reads has the tables
   made again when it changes (`pass_sources_changed`), and such a buffer
   is never written in place: nothing is looked at group by group when a

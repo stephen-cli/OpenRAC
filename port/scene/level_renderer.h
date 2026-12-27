@@ -465,6 +465,10 @@ private:
         // source's serial (0: built of other instances).
         std::vector<std::uint32_t> built_sources;
         std::uint64_t built_serial = 0;
+        // Where its backend records are among its layer's, a pass's from the pass's first
+        // (m_record_stride): a scenery group's is its key's number, which a regroup keeps, and
+        // another group's its place among the groups.
+        std::uint32_t record_place = 0;
         std::vector<std::uint64_t> floating_ids;  // CPU only, independent of GPU instance layout.
         std::vector<CasterBounds> caster_bounds;
         std::vector<renderer::GpuCullBounds> gpu_bounds;
@@ -764,6 +768,7 @@ private:
         // (glPassTableOPENRAC).
         std::vector<std::uint32_t> arrays;
         std::vector<std::int32_t> counts;
+        std::vector<std::uint32_t> places;  // each group's record_place
         std::vector<std::uint8_t> room;    // the bytes' memory
         std::uint8_t* seen = nullptr;      // the bytes, at a multiple of 128
         bool stale = true;                 // the groups were built again
@@ -773,14 +778,21 @@ private:
     };
     std::array<BackendTest, kLayerCount> m_backend_tests;
     // The backend's records of a layer's draws (glRecordDrawsOPENRAC), where it keeps them: a
-    // layer has kDrawRecordsALayer numbers from its first, a pass's groups one each. They are of
-    // the layer's groups and of what chooses a material's texture and colour (the texture filter,
-    // the registered lighting's mode, m_draw_records_chosen_by): build_groups of the layer forgets
-    // its records, a change of those every layer's.
+    // layer has kDrawRecordsALayer numbers from its first, a pass's m_record_stride of them from
+    // pass * stride on, a group's at its record_place. They are of the layer's groups and of what
+    // chooses a material's texture and colour (the texture filter, the registered lighting's mode,
+    // m_draw_records_chosen_by): a group made again forgets its records (a scenery layer's,
+    // whose places stand while its level's do), build_groups of another layer all of the
+    // layer's, a change of those every layer's.
     static constexpr std::uint32_t kDrawRecordsALayer = 8192;
     static constexpr std::uint32_t first_draw_record(Layer layer) {
         return 1 + static_cast<std::uint32_t>(layer) * kDrawRecordsALayer;
     }
+    std::array<std::uint32_t, kLayerCount> m_record_stride{};
+    // The Scenery::serial a layer's records are numbered by key of (0: by place among groups).
+    std::array<std::uint64_t, kLayerCount> m_records_serial{};
+    // Forgets the records of a group made again, at each pass.
+    void drop_group_records(Layer layer, std::uint32_t place);
     int m_draw_records_chosen_by = -1;
     // The mobys' records are numbered by what a group is (its key: model, blend and the rest),
     // not by where it is among the groups, which changes whenever a moby comes or goes: a key's
@@ -849,6 +861,7 @@ private:
     // build_groups' lists, by model, kept for their storage.
     struct InstanceGroup {
         std::uint32_t key = 0;
+        std::uint32_t key_number = 0;  // build_scenery_groups': its key's in Scenery::keys
         std::vector<InstanceData> instances;
         std::vector<std::uint64_t> floating_ids;
         std::vector<std::array<float, 4>> spheres;  // CPU only: no extra GPU instance attributes

@@ -398,12 +398,12 @@ inline constexpr GLenum GL_FRAMEBUFFER_COMPLETE = 0x8CD5;
 // And these, which hand a whole pass of such groups to the SPU (rsxgl_draw.cpp, "Passes written
 // by the SPU"): the caller neither joins the test nor reads its bytes.
 //   glPassTableOPENRAC: the groups of table `table` (0 to 7) are these `groups`: each one's
-//     vertex array, instances and first byte among a test's.
+//     vertex array, instances, first byte among a test's and place among a pass's records.
 //   glReplayPassOPENRAC: the draws of every group of `table` in pass `pass` (0 to 2), whose
-//     records are `first_record` on, a group each, with the bound program and the state set as
-//     for the pass's draws; `seen` is the bytes of a test asked for and not joined. False when
-//     the pass cannot be handed over whole (a group without a record that holds): the caller
-//     makes its draws group by group.
+//     records are `first_record` plus each one's place, with the bound program and the state
+//     set as for the pass's draws; `seen` is the bytes of a test asked for and not joined. False
+//     when the pass cannot be handed over whole (a group without a record that holds): the
+//     caller makes its draws group by group.
 //   glPassMissingOPENRAC: up to `most` groups of that pass without a record that holds, into
 //     `groups`; how many.
 // And this, for a picture the game asks back (the pause menu's): reading a whole frame out of the
@@ -430,7 +430,8 @@ inline constexpr GLenum GL_FRAMEBUFFER_COMPLETE = 0x8CD5;
                                         GLsizei instances))                                        \
     X(void, glDropDrawRecordsOPENRAC, (GLuint first, GLuint count))                                \
     X(void, glPassTableOPENRAC, (GLuint table, GLsizei groups, const GLuint *arrays,               \
-                                 const GLsizei *counts, const GLuint *first_seen))                 \
+                                 const GLsizei *counts, const GLuint *first_seen,                  \
+                                 const GLuint *places))                                            \
     X(GLboolean, glReplayPassOPENRAC, (GLuint table, GLuint pass, GLuint first_record,             \
                                        const unsigned char *seen))                                 \
     X(GLsizei, glPassMissingOPENRAC, (GLuint table, GLuint pass, GLuint first_record,              \

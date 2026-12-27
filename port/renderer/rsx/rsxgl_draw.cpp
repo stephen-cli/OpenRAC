@@ -2818,11 +2818,13 @@ struct PassTable {
         GLuint array = 0;
         u32 count = 0;
         u32 first_seen = 0;
+        u32 place = 0;  // its record's, from a pass's first
     };
 
     std::vector<Source> groups;
     u32 instances = 0;
-    u32 named = 0;  // counts glPassTableOPENRAC
+    u32 places = 0;  // one past the last group's place
+    u32 named = 0;   // counts glPassTableOPENRAC
 
     // A draw of a group: its texture, as its words have it, and the light slots of its vertices.
     struct Draw {
@@ -3072,8 +3074,7 @@ bool build_pass(PassTable& t, PassTable::OfPass& p, GLuint first_record) {
     p.records = g_records_changed;
     p.sources = g_pass_sources;
     g_pass_records[0] = std::min(g_pass_records[0], first_record);
-    g_pass_records[1] =
-        std::max(g_pass_records[1], first_record + static_cast<GLuint>(t.groups.size()));
+    g_pass_records[1] = std::max(g_pass_records[1], first_record + t.places);
     p.named = t.named;
     p.first_record = first_record;
     p.program = g.program;
@@ -3094,7 +3095,7 @@ bool build_pass(PassTable& t, PassTable::OfPass& p, GLuint first_record) {
     for (std::size_t gi = 0; gi < t.groups.size(); ++gi) {
         const PassTable::Source& source = t.groups[gi];
         SpuGroup& out = p.table.data[gi];
-        const std::size_t record = std::size_t{first_record} + gi;
+        const std::size_t record = std::size_t{first_record} + source.place;
         if (record >= g_kept.size() || g_kept[record] == nullptr) {
             return false;
         }
@@ -3869,7 +3870,8 @@ void pass_table(
     GLsizei groups,
     const GLuint* arrays,
     const GLsizei* counts,
-    const GLuint* first_seen
+    const GLuint* first_seen,
+    const GLuint* places
 ) {
     if (table >= kPassTables) {
         return;
@@ -3878,11 +3880,13 @@ void pass_table(
     PassTable& t = g_pass_tables[table];
     t.groups.clear();
     t.instances = 0;
+    t.places = 0;
     ++t.named;
     for (GLsizei i = 0; i < groups; ++i) {
         const u32 count = counts[i] > 0 ? static_cast<u32>(counts[i]) : 0;
-        t.groups.push_back({arrays[i], count, first_seen[i]});
+        t.groups.push_back({arrays[i], count, first_seen[i], places[i]});
         t.instances = std::max(t.instances, first_seen[i] + count);
+        t.places = std::max(t.places, places[i] + 1);
     }
 }
 
@@ -3899,7 +3903,7 @@ GLsizei pass_missing(GLuint table, GLuint, GLuint first_record, GLuint* groups, 
     const PassTable& t = g_pass_tables[table];
     GLsizei missing = 0;
     for (std::size_t gi = 0; gi < t.groups.size() && missing < most; ++gi) {
-        if (!pass_record_there(first_record + static_cast<GLuint>(gi))) {
+        if (!pass_record_there(first_record + t.groups[gi].place)) {
             groups[missing++] = static_cast<GLuint>(gi);
         }
     }

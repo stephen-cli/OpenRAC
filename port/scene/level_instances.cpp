@@ -312,12 +312,14 @@ void LevelScene::test_by_backend(Layer layer, const renderer::GpuCullView& view)
         test.first.clear();
         test.arrays.clear();
         test.counts.clear();
+        test.places.clear();
         test.usable = true;
         for (const Group& g : m_groups[static_cast<std::size_t>(layer)]) {
             test.usable = test.usable && g.gpu_bounds.size() == static_cast<std::size_t>(g.count);
             test.first.push_back(static_cast<std::uint32_t>(test.bounds.size()));
             test.arrays.push_back(g.vao);
             test.counts.push_back(g.count);
+            test.places.push_back(g.record_place);
             test.bounds.insert(test.bounds.end(), g.gpu_bounds.begin(), g.gpu_bounds.end());
         }
         if (glPassTableOPENRAC != nullptr && backend_culls(layer)) {
@@ -326,7 +328,8 @@ void LevelScene::test_by_backend(Layer layer, const renderer::GpuCullView& view)
                 test.usable ? static_cast<GLsizei>(test.first.size()) : 0,
                 test.arrays.data(),
                 test.counts.data(),
-                test.first.data()
+                test.first.data(),
+                test.places.data()
             );
         }
         // The bytes from a multiple of 128, with room to the next multiple of 16 after them.
@@ -359,6 +362,20 @@ void LevelScene::drop_draw_records(Layer layer) {
     }
 }
 
+void LevelScene::drop_group_records(Layer layer, std::uint32_t place) {
+    auto& drawless = m_drawless[static_cast<std::size_t>(layer)];
+    const std::uint32_t stride = m_record_stride[static_cast<std::size_t>(layer)];
+    for (std::uint32_t pass = 0; pass < 3; ++pass) {
+        const std::uint32_t at = pass * stride + place;
+        if (at < drawless.size()) {
+            drawless[at] = 0;
+        }
+        if (glDropDrawRecordsOPENRAC != nullptr && at < kDrawRecordsALayer) {
+            glDropDrawRecordsOPENRAC(first_draw_record(layer) + at, 1);
+        }
+    }
+}
+
 // Instances grouped by class model and blend (Instance::blend), in first-seen order. The lists
 // are kept between calls (a live layer is grouped again every frame).
 void LevelScene::clear_group_lists() {
@@ -376,6 +393,7 @@ void LevelScene::build_groups(Layer layer, const std::vector<Instance>& instance
     if (backend_culls(layer) || layer == Layer::Terrain) {
         drop_draw_records(layer);
     }
+    m_records_serial[static_cast<std::size_t>(layer)] = 0;
     clear_group_lists();
     std::size_t used = 0;
     m_group_of_key.clear();
@@ -409,13 +427,16 @@ void LevelScene::build_groups(Layer layer, const std::vector<Instance>& instance
 // (choose_scenery): Kerwan's ties are some 5,000 in some 150 groups, of which one or two change.
 // Listed by number, an instance is neither copied (resident_scenery) nor made into its attributes
 // unless its group is made again, and a group of the numbers it held is kept without comparing
-// its instances.
+// its instances. Its records are numbered by its key and kept with it (make_groups): those of
+// the whole layer were made again over the next four frames, 1-2 ms more each.
 void LevelScene::build_scenery_groups(Layer layer, std::size_t k) {
     const Scenery& scenery = m_scenery[k];
     const MovedScenery& moved = m_moved[k];
     m_backend_tests[static_cast<std::size_t>(layer)].stale = true;
-    if (backend_culls(layer)) {
+    auto& records_serial = m_records_serial[static_cast<std::size_t>(layer)];
+    if (backend_culls(layer) && records_serial != scenery.serial) {
         drop_draw_records(layer);
+        records_serial = scenery.serial;
     }
     clear_group_lists();
     std::size_t used = 0;
@@ -434,6 +455,7 @@ void LevelScene::build_scenery_groups(Layer layer, std::size_t k) {
                     m_grouping.emplace_back();
                 }
                 m_grouping[used].key = scenery.keys[scenery.key_of[i]];
+                m_grouping[used].key_number = scenery.key_of[i];
                 at = static_cast<std::int32_t>(used++);
             }
             m_grouping[static_cast<std::size_t>(at)].sources.push_back(
@@ -449,6 +471,11 @@ void LevelScene::make_groups(Layer layer, std::size_t used, bool live, const Sce
     auto& groups = m_groups[static_cast<std::size_t>(layer)];
     auto& idle = m_idle[static_cast<std::size_t>(layer)];
     const stats::Scope part("group buffers and bounds");
+    const bool records_by_key = scenery != nullptr
+                                && m_records_serial[static_cast<std::size_t>(layer)]
+                                       == scenery->serial;
+    m_record_stride[static_cast<std::size_t>(layer)] =
+        static_cast<std::uint32_t>(records_by_key ? scenery->keys.size() : used);
     for (std::size_t i = 0; i < used; ++i) {
         const std::uint32_t model = m_grouping[i].key >> 6;
         // A live layer draws the same classes frame after frame: each keeps its vertex array and
@@ -513,9 +540,13 @@ void LevelScene::make_groups(Layer layer, std::size_t used, bool live, const Sce
         if (scenery != nullptr && !same_sources) {
             g.built_sources = listed.sources;
         }
+        g.record_place = static_cast<std::uint32_t>(records_by_key ? listed.key_number : i);
         if (as_it_was) {
             groups.push_back(std::move(g));
             continue;
+        }
+        if (records_by_key) {
+            drop_group_records(layer, g.record_place);
         }
         if (same_sources) {
             list_sources();  // the same instances, made again for another reason

@@ -1123,6 +1123,8 @@ void LevelScene::draw_layer(
     const bool by_backend =
         backend_tests(layer) && !inspection && (!camera_culling_off || hides);
     BackendTest& backend_test = m_backend_tests[static_cast<std::size_t>(layer)];
+    // A pass's records from pass * stride on, a group's at its record_place.
+    const std::uint32_t record_stride = m_record_stride[static_cast<std::size_t>(layer)];
     const bool cache_visibility =
         gpu && (state.depth_prepass || state.reuse_prepass_depth)
         && renderer::render_opt::enabled(renderer::render_opt::Opt::CameraVisibilityReuse);
@@ -1161,7 +1163,7 @@ void LevelScene::draw_layer(
                          && glReplayPassOPENRAC != nullptr
                          && glPassMissingOPENRAC != nullptr && !state.depth_prepass
                          && !state.reuse_prepass_depth && !colour_batch
-                         && 3 * groups.size() <= kDrawRecordsALayer;
+                         && 3 * record_stride <= kDrawRecordsALayer;
     if (!reuse_camera && by_backend) {
         test_by_backend(Layer::Ties, gpu_view);
         test_by_backend(Layer::Shrubs, gpu_view);
@@ -1686,7 +1688,7 @@ void LevelScene::draw_layer(
         if (by_pass && tested) {
             const GLuint first_record =
                 first_draw_record(layer)
-                + static_cast<GLuint>(static_cast<std::size_t>(pass) * groups.size());
+                + static_cast<GLuint>(pass) * record_stride;
             if (glReplayPassOPENRAC(
                     static_cast<GLuint>(layer),
                     static_cast<GLuint>(pass),
@@ -1854,7 +1856,7 @@ void LevelScene::draw_layer(
             if (((tested && culled && backend_culls(layer)) || terrain_kept || mobys_kept)
                 && glReplayDrawsOPENRAC != nullptr && !state.depth_prepass
                 && !state.reuse_prepass_depth && !colour_batch
-                && 3 * groups.size() <= kDrawRecordsALayer) {
+                && 3 * record_stride <= kDrawRecordsALayer) {
                 // What a material's texture and colour are chosen by, besides the group's model:
                 // the filter and the registered lighting's way with materials.
                 int chosen_by = static_cast<int>(input.texture_filter);
@@ -1871,8 +1873,8 @@ void LevelScene::draw_layer(
                     m_moby_record_places.clear();
                     m_draw_records_chosen_by = chosen_by;
                 }
-                record = first_draw_record(layer)
-                         + static_cast<std::uint32_t>(static_cast<std::size_t>(pass) * groups.size() + gi);
+                record = first_draw_record(layer) + static_cast<std::uint32_t>(pass) * record_stride
+                         + g.record_place;
                 if (mobys_kept) {
                     const std::uint32_t key =
                         g.model << 6 | (g.floats_on_water ? 32u : 0u)
