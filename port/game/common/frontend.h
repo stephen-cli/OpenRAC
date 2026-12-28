@@ -201,6 +201,13 @@ std::int64_t since_control();
 // How far OPENRAC_WALK has come, as a JSON value (null with no walk): for OPENRAC_STATE_DUMP.
 std::string walk_state();
 
+// The game's frame clock asks whether to make up an update (`clock_owes`): the answer a replay
+// takes, the recording's (record.cpp). update_made_up notes one in OPENRAC_RECORD's file.
+bool make_up_update(bool clock_owes);
+void update_made_up();
+// A recording, or a replay of a file that holds its made-up updates.
+bool run_is_scripted();
+
 // The pad of a port as the game's pad library reads it: buttons active low, then the right and
 // left sticks (x, y each).
 bool pad(int port, std::uint16_t* buttons, std::uint8_t analog[4]);

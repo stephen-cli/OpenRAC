@@ -10,7 +10,7 @@
 //
 // The file is text, a line for each change of the pad and one for each point:
 //
-//   openrac-play 2 rac2-ntsc 4 retail    the game, the level and the menus' buttons recorded
+//   openrac-play 3 rac2-ntsc 4 retail    the game, the level and the menus' buttons recorded
 //                                        (openrac/console_buttons.h: retail, cross or circle the
 //                                        console's confirm button; a file of version 1 is retail)
 //   f 120 bfff 128 128 128 128           from window frame 120, before control: buttons (active
@@ -19,11 +19,21 @@
 //   p 45 12.50 80.25 31.00               at 45 frames after control the hero was at x y z
 //
 //   s 40 fff7 128 128 128 128            the same, 40 window frames into a stretch without updates
+//   u 210                                after 210 frames after control the game made up an update
+//                                        (its frame skip, openrac_game_make_up_update)
 //
 // A frame after control is one update of the game (openrac_game_updates) where the game counts
 // them: a late tick runs two, and the pad of a run falls on the same updates at any speed. While
 // the game runs no update (the pause menu) the pad is kept by the window's frames since the last
 // one, after every line before it.
+//
+// Which ticks make up an update (the game's own frame skip, a tick a field late) is a matter of the
+// console's timing, and a run's path changes with it: the camera the hero steers by is the draw's,
+// and two updates in one tick see the same one. A replay of a version 3 file makes up the updates
+// its u lines name and no others, so the game runs the recording's updates however late its own
+// ticks are; one of an older file makes up those its own clock asks for. Both make up none before
+// control, and the game's random numbers start from its own seed at the level's first update
+// (openrac_game_run_is_scripted), not from wherever the loading left them.
 
 #include <algorithm>
 #include <cmath>
@@ -72,19 +82,30 @@ struct Point {
     std::int64_t frame = 0;
 };
 
+// The game's updates when the pad was first read after control: -1 before.
+std::int64_t g_updates_at_control = -1;
+
 // The frames after control a run is kept by: the game's updates where it counts them, the
 // window's frames where it does not. -1 before control.
 std::int64_t frames_of_run() {
-    static std::int64_t at_control = -1;
     const std::int64_t since = since_control();
     const auto updates = static_cast<std::int64_t>(openrac_game_updates());
     if (since < 0 || updates == 0) {
         return since;
     }
-    if (at_control < 0) {
-        at_control = updates;
+    if (g_updates_at_control < 0) {
+        g_updates_at_control = updates;
     }
-    return updates - at_control;
+    return updates - g_updates_at_control;
+}
+
+// The game's updates after control, from the tick's own clock and not the pad's: -1 until the pad
+// has been read after control, so a made-up update counts from where the pad's lines count.
+std::int64_t updates_of_run() {
+    if (since_control() < 0 || g_updates_at_control < 0) {
+        return -1;
+    }
+    return static_cast<std::int64_t>(openrac_game_updates()) - g_updates_at_control;
 }
 
 // The window's frames since the run's frame last changed: 0 while the game updates every tick,
@@ -124,7 +145,10 @@ int menus_of(const std::string& word) {
 }
 
 // Reads OPENRAC_REPLAY's or OPENRAC_WALK's file.
-void read_play(const std::string& path, std::vector<Held>* pad, std::vector<Point>* points) {
+void read_play(
+    const std::string& path, std::vector<Held>* pad, std::vector<Point>* points,
+    std::vector<std::int64_t>* made_up = nullptr, int* file_version = nullptr
+) {
     std::ifstream in(path);
 
     if (!in) {
@@ -145,6 +169,9 @@ void read_play(const std::string& path, std::vector<Held>* pad, std::vector<Poin
             std::string game, menus;
             int level = 0;
             row >> version >> game >> level >> menus;
+            if (file_version != nullptr) {
+                *file_version = version;
+            }
             openrac_console_confirm_as_recorded(version >= 2 ? menus_of(menus) : OPENRAC_CONFIRM_NONE);
         } else if ((kind == "f" || kind == "c" || kind == "s") && pad != nullptr) {
             Held held;
@@ -161,6 +188,10 @@ void read_play(const std::string& path, std::vector<Held>* pad, std::vector<Poin
             }
 
             pad->push_back(held);
+        } else if (kind == "u" && made_up != nullptr) {
+            std::int64_t frame = 0;
+            row >> frame;
+            made_up->push_back(frame);
         } else if (kind == "p" && points != nullptr) {
             std::int64_t frame = 0;
             Point p{};
@@ -180,19 +211,13 @@ void write_line(std::FILE* file, const std::string& line) {
     std::fwrite(line.data(), 1, line.size(), file);
 }
 
-void record(const PadState& now) {
+// OPENRAC_RECORD's file, opened at the first call: null without one.
+std::FILE* record_file() {
     static const std::optional<std::string> path = env_string(env::Var::Record);
     static std::FILE* file = nullptr;
-    static PadState last;
-    static std::int64_t written_frame = -1;
-    static std::uint64_t written_index = ~std::uint64_t{0};
     static bool first = true;
 
-    if (!path) {
-        return;
-    }
-
-    if (first) {
+    if (path && first) {
         first = false;
         file = std::fopen(path->c_str(), "w");
 
@@ -201,12 +226,24 @@ void record(const PadState& now) {
         }
     }
 
+    return file;
+}
+
+void record(const PadState& now) {
+    static PadState last;
+    static std::int64_t written_frame = -1;
+    static std::uint64_t written_index = ~std::uint64_t{0};
+    std::FILE* file = record_file();
+
+    if (file == nullptr) {
+        return;
+    }
+
     // Once a frame: before control the window's, after it the run's, and the window's again
     // through a stretch without updates.
     const std::int64_t since = frames_of_run();
     const std::int64_t stalled = since >= 0 ? frames_stalled(since) : 0;
-    if (file == nullptr
-        || (since >= 0 && stalled == 0 ? written_frame == since : written_index == g->index)) {
+    if (since >= 0 && stalled == 0 ? written_frame == since : written_index == g->index) {
         return;
     }
 
@@ -219,7 +256,7 @@ void record(const PadState& now) {
         write_line(
             file,
             std::format(
-                "openrac-play 2 {} {} {}\n", openrac_game.id, g_route.level,
+                "openrac-play 3 {} {} {}\n", openrac_game.id, g_route.level,
                 menus_word(openrac_console_confirm_button())
             )
         );
@@ -253,25 +290,45 @@ void record(const PadState& now) {
     std::fflush(file);  // a crash keeps every frame before it
 }
 
-// OPENRAC_REPLAY: overrides the pad with the file's, frame by frame.
-bool replay(PadState* pad) {
+// OPENRAC_REPLAY's file, read at the first call.
+struct Replay {
+    std::vector<Held> held;
+    std::vector<Point> points;
+    std::vector<std::int64_t> made_up;  // the u lines' frames, in order
+    int version = 0;
+};
+
+const Replay* replay_file() {
     static const std::optional<std::string> path = env_string(env::Var::Replay);
-    static std::vector<Held> held;
-    static std::size_t next = 0;
-    static std::vector<Point> points;
-    static std::size_t next_point = 0;
-    static float apart_said = 1.0f;
-    static PadState now;
+    static Replay file;
     static bool read = false;
 
     if (!path) {
-        return false;
+        return nullptr;
     }
 
     if (!read) {
         read = true;
-        read_play(*path, &held, &points);
+        read_play(*path, &file.held, &file.points, &file.made_up, &file.version);
     }
+
+    return &file;
+}
+
+// OPENRAC_REPLAY: overrides the pad with the file's, frame by frame.
+bool replay(PadState* pad) {
+    static std::size_t next = 0;
+    static std::size_t next_point = 0;
+    static float apart_said = 1.0f;
+    static PadState now;
+    const Replay* file = replay_file();
+
+    if (file == nullptr) {
+        return false;
+    }
+
+    const std::vector<Held>& held = file->held;
+    const std::vector<Point>& points = file->points;
 
     const std::int64_t since = frames_of_run();
 
@@ -396,6 +453,42 @@ void walk(PadState* pad) {
 }
 
 }  // namespace
+
+// A recording, or a replay of a version 3 file: its updates are the recording's.
+bool run_is_scripted() {
+    const Replay* file = replay_file();
+    return record_file() != nullptr || (file != nullptr && file->version >= 3);
+}
+
+bool make_up_update(bool clock_owes) {
+    const Replay* file = replay_file();
+
+    if (!run_is_scripted()) {
+        return clock_owes;
+    }
+
+    // Before control (the level's arrival) none is made up, so it runs the same updates each time.
+    const std::int64_t since = updates_of_run();
+
+    if (since < 0) {
+        return false;
+    }
+
+    if (file == nullptr || file->version < 3) {
+        return clock_owes;
+    }
+
+    return std::binary_search(file->made_up.begin(), file->made_up.end(), since);
+}
+
+void update_made_up() {
+    std::FILE* file = record_file();
+    const std::int64_t since = updates_of_run();
+
+    if (file != nullptr && since >= 0) {
+        write_line(file, std::format("u {}\n", since));
+    }
+}
 
 void scripted_pad(std::uint16_t& buttons, std::uint8_t analog[4]) {
     PadState now;

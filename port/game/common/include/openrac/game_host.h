@@ -1053,6 +1053,17 @@ uint32_t openrac_game_tick_late(uint32_t period_units);
  * next tick runs ahead of its own in the time the wait would have taken. */
 void openrac_game_next_tick_now(void);
 
+/* Whether the game makes up an update, given its frame clock's answer (`clock_owes`): a replay
+ * (OPENRAC_REPLAY) makes up those its recording did and no others, so it runs the recording's
+ * updates however late its own ticks are. openrac_game_update_made_up is called as the made-up
+ * update runs, for a recording (OPENRAC_RECORD) to note it. */
+int openrac_game_make_up_update(int clock_owes);
+void openrac_game_update_made_up(void);
+
+/* A recording, or a replay of a file that holds its made-up updates: the game's random numbers
+ * start from a seed of its own at the level's first update, the same in every such run. */
+int openrac_game_run_is_scripted(void);
+
 /* Plays a PSS movie from the disc in the window, blocking as the game's own player does: `bytes`
  * bytes at sector `lsn`, the ADPCM channel `channel` (the language; channel 0 when the file has no
  * such channel). Start skips it when `start_skips` (the console's readMpeg rule for the caller).

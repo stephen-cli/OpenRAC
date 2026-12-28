@@ -242,7 +242,11 @@ OPENRAC_TELEPORT=30:120:85:40 OPENRAC_SKIP_SCENES=1 OPENRAC_STATE_DUMP=state.jso
   `OPENRAC_REPLAY=FILE` plays the same pad at the same frames, which repeats where the run repeats
   (`OPENRAC_AUDIO_TICKED`), and warns when the hero leaves the recorded path. A frame after control
   is one update of the game where the game counts them (Ratchet & Clank PAL): a late tick runs two,
-  and a run's pad falls on the same updates at any speed. `OPENRAC_WALK=FILE` walks through the file's points instead, steering
+  and a run's pad falls on the same updates at any speed. The recording also notes which ticks made
+  up an update (the game's own frame skip), and its replay makes up those and no others, so the
+  game runs the recorded updates however late the replay's own ticks are; both make up none
+  before control, and the game's random numbers start from its own seed at the level's first
+  update. Replays of such a recording on the PS3 keep to one path. `OPENRAC_WALK=FILE` walks through the file's points instead, steering
   at each in turn, jumping when he stops getting nearer and giving a point up after 300 frames, so
   a path survives a change of timing. The file's format is at the top of
   [record.cpp](../../port/game/common/frontend/record.cpp); a walk needs only its `p` lines.

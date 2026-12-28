@@ -717,6 +717,28 @@ uint32_t openrac_game_updates(void) {
     return g_updates_run;
 }
 
+int openrac_game_make_up_update(int clock_owes) {
+#ifdef OPENRAC_FRONTEND
+    return frontend::make_up_update(clock_owes != 0) ? 1 : 0;
+#else
+    return clock_owes;
+#endif
+}
+
+void openrac_game_update_made_up(void) {
+#ifdef OPENRAC_FRONTEND
+    frontend::update_made_up();
+#endif
+}
+
+int openrac_game_run_is_scripted(void) {
+#ifdef OPENRAC_FRONTEND
+    return frontend::run_is_scripted() ? 1 : 0;
+#else
+    return 0;
+#endif
+}
+
 void openrac_game_moby_chain(gaddr moby, gaddr marks) {
     c_boundary::call("openrac_game_moby_chain", [&] {
 #ifdef OPENRAC_FRONTEND

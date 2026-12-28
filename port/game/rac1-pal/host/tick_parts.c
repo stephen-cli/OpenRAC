@@ -47,17 +47,31 @@
  * used it, so an update between the two left every moby an update ahead of the camera: the hero,
  * whom the camera follows, shook against the screen on every late tick. The game's calls are in
  * the same order either way (func_00218908, then the update, each time).
+ *
+ * Which ticks make up an update is the console's timing, and a run's path depends on it: a recorded
+ * or replayed run makes up none before control, and a replay after it those its recording did
+ * (openrac_game_make_up_update, frontend/record.cpp).
  */
 static int g_update_owed;
 
 static void feed_frame_clock(void) {
 #ifdef __lv2ppu__
     const uint32_t field = GREF(int, 0x0015EE80u) ? 11520u : 9600u;
-    g_update_owed = openrac_game_tick_late(field) > field;
+    g_update_owed = openrac_game_make_up_update(openrac_game_tick_late(field) > field);
     if (g_update_owed) {
         openrac_game_next_tick_now();
     }
 #endif
+}
+
+/* A recorded or replayed run's random numbers (rand, func_001160D8: the state at 88 in the C
+ * library's reent, 0x0012F86C) from the seed the level's loading gives them (srand(1234),
+ * level_gameplay_loading), at the level's first update: the loading's own ticks follow real
+ * time, and how many numbers they draw with them. */
+static void seed_scripted_run(void) {
+    if (openrac_game_run_is_scripted()) {
+        GREF(uint32_t, GREF(uint32_t, 0x0012F86Cu) + 88u) = 1234u;
+    }
 }
 
 /* The update the last tick's clock asked for, with the loop's own conditions for it. */
@@ -70,7 +84,13 @@ static int take_owed_update(void) {
 
 /* handle_pause_input: the update of a tick in play. */
 void func_L00_00299250(void) {
+    static int seeded;
+    if (!seeded) {
+        seeded = 1;
+        seed_scripted_run();
+    }
     if (take_owed_update()) {
+        openrac_game_update_made_up();
         openrac_game_update_ran();
         TIMED("update", func_L00_00299250__game());
         func_00218908();
@@ -82,6 +102,7 @@ void func_L00_00299250(void) {
 /* update_cutscene_playback: the update of a tick in a cutscene. */
 void func_L00_0029A300(void) {
     if (take_owed_update() && GREF(int16_t, OPENRAC_LDATA(0, 0x0016C9B0u)) == 0) {
+        openrac_game_update_made_up();
         openrac_game_update_ran();
         TIMED("update", func_L00_0029A300__game());
         func_00218908();
