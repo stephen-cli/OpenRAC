@@ -2,7 +2,7 @@
 /* Copyright (c) 2026 the OpenRAC contributors */
 
 /*
- * Ratchet & Clank (PAL): three of the game's math routines whose C reads a float's bits.
+ * Ratchet & Clank (PAL): four of the game's math routines whose C reads a float's bits.
  *
  * FastArcTan (func_001FA058), its level copy fast_atan2 (func_L00_001FF860) and euler_to_matrix
  * (func_001FA218) take a sign or an exponent from a float's bits through a union, as the console's
@@ -21,6 +21,7 @@
 #include "game_protos.h"
 #include "openrac/game_host.h"
 #include "openrac/guest.h"
+#include "openrac/ps2float.h"
 
 #if defined(__lv2ppu__)
 #define FAST_SCALAR __attribute__((optimize("no-tree-vectorize")))
@@ -249,4 +250,12 @@ FAST_SCALAR void func_001FA218(gaddr out, gaddr in) {
     GREF(float, out + 52) = 0.0f;
     GREF(float, out + 56) = 0.0f;
     GREF(float, out + 60) = 1.0f;
+}
+
+/* FastTweenColor(from, to, t): the game's C computes in the EE's arithmetic (hostgen.json
+ * "ps2_float"), each operation a call that moves its floats' bits through memory; the same
+ * operations in their order, on integers (openrac_ps2_tween_rgba). Rilgar's sea and its lights
+ * tween some 320 colours a tick. */
+unsigned long long func_001FA8A8(unsigned int from, unsigned int to, float t) {
+    return openrac_ps2_tween_rgba(from, to, t);
 }

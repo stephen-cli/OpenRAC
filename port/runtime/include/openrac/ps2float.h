@@ -54,6 +54,11 @@ int openrac_ps2_eq(float a, float b);
 float openrac_ps2_itof(int32_t i);
 int32_t openrac_ps2_ftoi(float x);
 
+/* FastTweenColor: each byte of `from` and `to` as a float, from * (1 - t) + to * t, cut back to a
+   byte, in the operations above and their order. The values stay integers between them: on the
+   PS3 a float's bits reach an integer register only through memory, some fifty cycles a move. */
+uint64_t openrac_ps2_tween_rgba(uint32_t from, uint32_t to, float t);
+
 #ifdef __cplusplus
 }
 #endif

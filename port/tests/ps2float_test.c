@@ -176,7 +176,37 @@ static void comparisons(void) {
     CHECK(!openrac_ps2_eq(1.0f, f(0x3F800001u)));
 }
 
+/* FastTweenColor as the game's C computes it (hostgen's "ps2_float" lowering), one call an
+   operation, against openrac_ps2_tween_rgba's integers: every byte the same. */
+static uint64_t tween_by_calls(uint32_t from, uint32_t to, float t) {
+    const float keep = openrac_ps2_sub(1.0f, t);
+    uint64_t mixed = 0;
+    for (int i = 0; i < 4; i++) {
+        const float a = openrac_ps2_itof((int32_t)((from >> (8 * i)) & 255u));
+        const float b = openrac_ps2_itof((int32_t)((to >> (8 * i)) & 255u));
+        float sum = openrac_ps2_mul(a, keep);
+        sum = openrac_ps2_add(sum, openrac_ps2_mul(b, t));
+        mixed |= (uint64_t)((uint32_t)openrac_ps2_ftoi(sum) & 255u) << (8 * i);
+    }
+    return mixed;
+}
+
+static void tween(void) {
+    static const float edges[] = {0.0f, 1.0f, 0.5f, 0.1f, 0.9f, 1.0e-30f, 2.0f, -0.5f, 0.99999994f};
+    for (int n = 0; n < 200000; n++) {
+        state = state * 1103515245u + 12345u;
+        const uint32_t from = state;
+        state = state * 1103515245u + 12345u;
+        const uint32_t to = state;
+        state = state * 1103515245u + 12345u;
+        const float t = n < 9 * 64 ? edges[n % 9] : (float)(state >> 8) / 16777216.0f;
+        CHECK(openrac_ps2_tween_rgba(from, to, t) == tween_by_calls(from, to, t));
+    }
+    CHECK(openrac_ps2_tween_rgba(0x000000FFu, 0x0000FF00u, 0.5f) == 0x00007F7Fu);
+}
+
 int main(void) {
+    tween();
     saturation();
     cut_toward_zero();
     adder();

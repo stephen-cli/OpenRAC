@@ -91,4 +91,18 @@ std::int32_t openrac_ps2_ftoi(float x) {
     return ps2::ftoi(bits(x), 0);
 }
 
+std::uint64_t openrac_ps2_tween_rgba(std::uint32_t from, std::uint32_t to, float t) {
+    const std::uint32_t at = bits(t);
+    const std::uint32_t keep = ps2::sub(ps2::kOne, at);
+    std::uint64_t mixed = 0;
+    for (int i = 0; i < 4; ++i) {
+        const std::uint32_t a = ps2::itof0(static_cast<std::int32_t>((from >> (8 * i)) & 0xFF));
+        const std::uint32_t b = ps2::itof0(static_cast<std::int32_t>((to >> (8 * i)) & 0xFF));
+        const std::uint32_t sum = ps2::add(ps2::mul(a, keep), ps2::mul(b, at));
+        mixed |= static_cast<std::uint64_t>(static_cast<std::uint32_t>(ps2::ftoi(sum, 0)) & 0xFF)
+                 << (8 * i);
+    }
+    return mixed;
+}
+
 }  // extern "C"
