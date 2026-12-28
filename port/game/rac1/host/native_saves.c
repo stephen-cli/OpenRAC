@@ -4,14 +4,17 @@
  * Ratchet & Clank's saves as the console's saved data (openrac/native_saves.h), with no memory card.
  * New Game, Load Game, the pause menu's Save and Challenge Mode's start each open the system's list
  * where the game opened its card's page: the card's dialog, which led to the page, is not entered
- * (Freeze_Enter), so the menu the player chose from stays up under the list. What the list chooses
- * is done in the menus' own frame (Pause_Update at the title, the level's PauseMenu_Update in a
- * level: rac1_native_saves_menus), with the game's own functions, as its pages did:
+ * (Freeze_Enter), so the menu the player chose from stays where it was under the list. What the
+ * list chooses is done in the menus' own frame (Pause_Update at the title, the level's
+ * PauseMenu_Update in a level: rac1_native_saves_menus), with the game's own functions, as its
+ * pages did:
  *   - a save is the game's whole save (memcard_MakeWholeSave, the card file's layout) written as the
  *     saved data's file;
  *   - a new game, or Challenge Mode's start, is the game's start (NewGameInit, or
  *     ResetGameKeepingProgress), saved so, then played;
  *   - a load is the file given to memcard_RestoreGame, then the level started as the Load page did.
+ * While the list is up the menus' panels are not drawn (rac1_native_saves_draw_panels), so the list
+ * stands over the picture behind them: the title's scene, or the level under the pause menu.
  * Backing out of the list leaves the menu as it was. The game's autosave (memcard_Save: a planet
  * reached, a gold bolt, a vendor's purchase) writes the whole save into the saved data in use, and
  * is never turned off: the card's checks, whose failures turned it off until the next save, do not
@@ -44,6 +47,12 @@
 #define UPDATE_SAVE 0x00224040u
 #define UPDATE_LOAD 0x002243E8u
 #define UPDATE_NEW 0x00224728u
+
+/* The menus' panels: whether each of the 14 is up, the title's (Menu_DrawPanels, D_001CE640) and
+ * the pause menu's pages' (draw_pause_menu_pages, level 0's D_001B2740). */
+#define MENU_PANELS 14
+#define PANELS_SHOWN OPENRAC_DATA(RAC1_ADDR(0x001CE640u))
+#define PAGES_SHOWN OPENRAC_LDATA(0, RAC1_LADDR(00, 0x001B2740u))
 
 /* The pad as the menus read it: pressed, pressed as is, and pressed with nothing masked. */
 #define PAD OPENRAC_DATA(RAC1_ADDR(0x0013CA40u))
@@ -259,6 +268,34 @@ static void menus_without_pad(void (*menus)(void)) {
     }
 }
 
+/* Whether the system's list is up over the menus (or the save it chose is being made). */
+static int list_up(void) {
+    if (choice.kind == CHOICE_NONE) {
+        return 0;
+    }
+    const int state = openrac_native_state();
+    return state == OPENRAC_NATIVE_BUSY || state == OPENRAC_NATIVE_CHOSEN;
+}
+
+void rac1_native_saves_draw_panels(void (*draw)(int), int argument, int level) {
+    if (!list_up()) {
+        draw(argument);
+        return;
+    }
+    /* Each panel's word of whether it is up, which every step of the draw reads: off for the draw,
+     * which then draws only what is under the panels (the title's scene). */
+    const gaddr shown = level ? PAGES_SHOWN : PANELS_SHOWN;
+    int kept[MENU_PANELS];
+    for (int i = 0; i < MENU_PANELS; ++i) {
+        kept[i] = GREF(int, shown + (gaddr)i * 4u);
+        GREF(int, shown + (gaddr)i * 4u) = 0;
+    }
+    draw(argument);
+    for (int i = 0; i < MENU_PANELS; ++i) {
+        GREF(int, shown + (gaddr)i * 4u) = kept[i];
+    }
+}
+
 void rac1_native_saves_menus(void (*menus)(void)) {
     if (choice.kind == CHOICE_NONE) {
         menus();
@@ -371,6 +408,11 @@ int func_0020BFC8(int slot, int level) {
 }
 
 #else
+
+void rac1_native_saves_draw_panels(void (*draw)(int), int argument, int level) {
+    (void)level;
+    draw(argument);
+}
 
 void rac1_native_saves_menus(void (*menus)(void)) {
     menus();

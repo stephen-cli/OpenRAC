@@ -1721,6 +1721,9 @@ whole save into the saved data in use, in the background, and is never turned of
 checks, whose failures turned it off on a PS2, do not run. The game's saving notice keeps its first
 sentence; its second is the game's own less the Memory Card (PS2), in the game's five languages.
 
+While the list is up the menus' panels are not drawn, so the list stands over the picture behind
+them, the title's scene or the level under the pause menu, not over the menu it came from (each
+panel's word of whether it is up is off for the menus' draw, `rac1_native_saves_draw_panels`).
 Backing out of the list leaves the menu as it was (Tools of Destruction and A Crack in Time do the
 same). A new game with no room on the drive gets the system's message, then "Play without saving?":
 Yes plays on with no saved data, No goes back. Quit Game forgets the saved data in use, so no later

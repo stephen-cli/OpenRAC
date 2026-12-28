@@ -191,23 +191,31 @@ static void screen_marker(unsigned long long kind, int on) {
     GREF(gaddr, cursor) = at + 48;
 }
 
+static void draw_menu_panels(int unused) {
+    (void)unused;
+    func_0021A610__game();
+}
+
+/* Menu_DrawPanels: the title's menus (and a transition's), and the title's scene under them; its
+ * panels are not drawn under the system's list of saved data (rac1_native_saves_draw_panels). */
 void func_0021A610(void) {
     const int side = openrac_game_hud_side();
     if (side != 0) {
         screen_marker(PICTURE_MARKER, 1);
     }
-    func_0021A610__game();
+    rac1_native_saves_draw_panels(draw_menu_panels, 0, 0);
     if (side != 0) {
         screen_marker(PICTURE_MARKER, 0);
     }
 }
 
+/* The pause menu's pages, likewise not drawn under the system's list. */
 void func_L00_002781D8(int transfer_only) {
     const int side = openrac_game_hud_side();
     if (side != 0) {
         screen_marker(PICTURE_MARKER, 1);
     }
-    func_L00_002781D8__game(transfer_only);
+    rac1_native_saves_draw_panels(func_L00_002781D8__game, transfer_only, 1);
     if (side != 0) {
         screen_marker(PICTURE_MARKER, 0);
     }

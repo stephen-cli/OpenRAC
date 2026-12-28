@@ -45,6 +45,11 @@ void rac1_options_frame(void);
  * the system's list of saved data chose done in it. */
 void rac1_native_saves_menus(void (*menus)(void));
 
+/* native_saves.c: a draw of the menus' panels (`draw`: the title's, `level` 0, or the pause
+ * menu's pages, `level` 1), with no panel in it while the system's list of saved data is up: the
+ * list stands over the picture behind them (hud.c). */
+void rac1_native_saves_draw_panels(void (*draw)(int), int argument, int level);
+
 /* menu_buttons.c: the menus' buttons on the console, the console's confirm button's. A frame of
  * the menus (the title's or a level's pause menu, a freeze dialog: _freeze_begin) runs between
  * begin and end; text is a prompt's text (the game's, of the id), with its button glyphs as the
