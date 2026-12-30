@@ -18,7 +18,8 @@
  *
  * The values travel as floats holding the console's bit patterns: a pattern the host reads as a
  * NaN or an infinity (a divide by zero's 0x7FFFFFFF) is an ordinary number here, so code built
- * this way compares and converts floats only through these functions. */
+ * this way compares and converts floats only through these functions, or
+ * openrac_ps2_mul_in_ee_mode's checks. */
 #ifndef OPENRAC_PS2FLOAT_H
 #define OPENRAC_PS2FLOAT_H
 
@@ -34,6 +35,33 @@ float openrac_ps2_add(float a, float b);
 float openrac_ps2_sub(float a, float b);
 float openrac_ps2_mul(float a, float b);
 float openrac_ps2_div(float a, float b);
+
+/* mul.s without moving the floats' bits, for a thread rounding toward zero
+   (openrac_ee_float_mode, ee.h): there the host's product of two normal numbers is the EE's
+   whenever it is a normal number below the largest float, and an operand that is a true zero
+   gives the zero of the signs' XOR on both. Any other case is openrac_ps2_mul's: a denormal
+   operand (the EE reads it as zero; the PS3's processor multiplies it, non-IEEE mode or not), an
+   operand the host reads as an infinity or a NaN, a product below the smallest normal or at the
+   largest float or past it. On the PS3 a float's bits reach an integer register only through
+   memory, some fifty cycles a move. */
+static inline float openrac_ps2_mul_in_ee_mode(float a, float b) {
+    const float smallest_normal = 1.17549435e-38f;
+    const float largest = 3.40282347e38f;
+    const float fa = __builtin_fabsf(a);
+    const float fb = __builtin_fabsf(b);
+    if (fa <= largest && fb <= largest) {
+        const float p = a * b;
+        if (fa == 0.0f || fb == 0.0f) {
+            return p;
+        }
+        const float fp = __builtin_fabsf(p);
+        if (fa >= smallest_normal && fb >= smallest_normal && fp >= smallest_normal
+            && fp < largest) {
+            return p;
+        }
+    }
+    return openrac_ps2_mul(a, b);
+}
 
 /* sqrt.s: the root of |x|, cut (a zero for an exponent of 0). rsqrt.s: a over the cut root of
    |b|, cut again; b with exponent 0 gives +-0x7FFFFFFF by a's sign. */

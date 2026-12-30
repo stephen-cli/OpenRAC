@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "openrac/ee.h"
 #include "openrac/ps2float.h"
 
 static int failures;
@@ -205,6 +206,40 @@ static void tween(void) {
     CHECK(openrac_ps2_tween_rgba(0x000000FFu, 0x0000FF00u, 0.5f) == 0x00007F7Fu);
 }
 
+/* openrac_ps2_mul_in_ee_mode is openrac_ps2_mul's bits on a thread rounding toward zero, with
+ * denormals kept (as the PS3's processor keeps them) and then made zero: random patterns of every
+ * exponent (zeros, denormals and the host's infinities and NaNs among them), products near the
+ * largest float and below the smallest normal, and zeros of both signs. Run last: the mode
+ * stays. */
+static void multiply_in_ee_mode(int keep_denormals) {
+    static const uint32_t edges[] = {0x00000000u, 0x80000000u, 0x00000001u, 0x807FFFFFu,
+                                     0x00800000u, 0x80800001u, 0x3F800000u, 0xBF800000u,
+                                     0x7F7FFFFFu, 0xFF7FFFFFu, 0x7F800000u, 0xFFFFFFFFu,
+                                     0x1F800000u, 0x5F800000u, 0x5F7FFFFFu, 0x20000000u};
+    const int n_edges = (int)(sizeof edges / sizeof edges[0]);
+    openrac_ee_float_mode(0, keep_denormals);
+    for (int i = 0; i < n_edges; i++) {
+        for (int j = 0; j < n_edges; j++) {
+            const float a = f(edges[i]);
+            const float b = f(edges[j]);
+            CHECK(u(openrac_ps2_mul_in_ee_mode(a, b)) == u(openrac_ps2_mul(a, b)));
+        }
+    }
+    for (int n = 0; n < 1000000; n++) {
+        state = state * 1103515245u + 12345u;
+        const uint32_t x = state;
+        state = state * 1103515245u + 12345u;
+        uint32_t y = state;
+        if (n % 4 == 1) {  /* exponents that sum near the largest float or the smallest normal */
+            y = (y & 0x807FFFFFu) | (uint32_t)((n % 8 == 1 ? 254 : 1) + 127 - (int)((x >> 23) & 255)
+                                               + (int)(n % 3) - 1) << 23 & 0x7F800000u;
+        }
+        const float a = f(x);
+        const float b = f(y);
+        CHECK(u(openrac_ps2_mul_in_ee_mode(a, b)) == u(openrac_ps2_mul(a, b)));
+    }
+}
+
 int main(void) {
     tween();
     saturation();
@@ -213,6 +248,8 @@ int main(void) {
     denormals_are_zero();
     divide_and_roots();
     comparisons();
+    multiply_in_ee_mode(1);
+    multiply_in_ee_mode(0);
     if (failures != 0) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;

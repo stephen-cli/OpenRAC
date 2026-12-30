@@ -2,7 +2,7 @@
 /* Copyright (c) 2026 the OpenRAC contributors */
 
 /*
- * Ratchet & Clank (PAL): four of the game's math routines whose C reads a float's bits.
+ * Ratchet & Clank (PAL): six of the game's math routines whose C reads a float's bits.
  *
  * FastArcTan (func_001FA058), its level copy fast_atan2 (func_L00_001FF860) and euler_to_matrix
  * (func_001FA218) take a sign or an exponent from a float's bits through a union, as the console's
@@ -258,4 +258,41 @@ FAST_SCALAR void func_001FA218(gaddr out, gaddr in) {
  * tween some 320 colours a tick. */
 unsigned long long func_001FA8A8(unsigned int from, unsigned int to, float t) {
     return openrac_ps2_tween_rgba(from, to, t);
+}
+
+/* The hand C's vu_times (hand/game_fastfunc.c): a product with an exponent-0 factor is the zero
+ * of the signs' XOR, else the EE's product (that file's static helpers compute as the EE does,
+ * hostgen's "ps2_float" for FastTweenColor beside them). Translated, each call stored both floats
+ * in game memory and read their bits back; Rilgar makes some 8,000 a tick, nearly all here. */
+static inline float vu_times(float a, float b) {
+    return openrac_ps2_mul_in_ee_mode(a, b);
+}
+
+/* out = m * v for four columns and all of v (func_001F9EE8), or for three columns and the
+ * column (0, 0, 0, 1) (func_001F9EC0): the hand C's products and sums in its order. */
+static inline void times_columns(gaddr out, gaddr v, gaddr m, int last_column_unit) {
+    const float x = GREF(float, v);
+    const float y = GREF(float, v + 4);
+    const float z = GREF(float, v + 8);
+    const float w = GREF(float, v + 12);
+    float r[4];
+    for (int i = 0; i < 4; i++) {
+        const gaddr c = m + 4u * (gaddr)i;
+        float sum = vu_times(GREF(float, c), x);
+        sum = sum + vu_times(GREF(float, c + 16), y);
+        sum = sum + vu_times(GREF(float, c + 32), z);
+        const float last = last_column_unit ? (i == 3 ? 1.0f : 0.0f) : GREF(float, c + 48);
+        r[i] = sum + vu_times(last, w);
+    }
+    for (int i = 0; i < 4; i++) {
+        GREF(float, out + 4u * (gaddr)i) = r[i];
+    }
+}
+
+FAST_SCALAR void func_001F9EE8(gaddr out, gaddr v, gaddr m) {
+    times_columns(out, v, m, 0);
+}
+
+FAST_SCALAR void func_001F9EC0(gaddr out, gaddr v, gaddr m) {
+    times_columns(out, v, m, 1);
 }
