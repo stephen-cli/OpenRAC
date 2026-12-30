@@ -12,6 +12,8 @@ uint32_t rac1_effect_quad_id;
 
 static int skip_ocean_quad;
 
+void rac1_effect_quad_give(openrac_game_quad* q, const float* m);
+
 void openrac_skip_ocean_quad(int skip) {
     skip_ocean_quad = skip;
 }
@@ -40,16 +42,10 @@ void func_001F7EF8(gaddr a0, int a1, int a2) {
     }
     (void)a2;
     openrac_game_quad q;
+    float m[16];
     openrac_guest_read_words(q.corner, a0, sizeof(q.corner) / 4);
     if (a1 != 0) {
-        float m[16];
         openrac_guest_read_words(m, (gaddr)a1, sizeof(m) / 4);
-        for (int k = 0; k < 4; ++k) {
-            const float x = q.corner[k][0], y = q.corner[k][1], z = q.corner[k][2], w = q.corner[k][3];
-            for (int i = 0; i < 4; ++i) {
-                q.corner[k][i] = x * m[i] + y * m[4 + i] + z * m[8 + i] + w * m[12 + i];
-            }
-        }
     }
     openrac_guest_read_words(q.rgba, a0 + 0x40u, sizeof(q.rgba) / 4);
     openrac_guest_read_words(q.st, a0 + 0x50u, sizeof(q.st) / 4);
@@ -57,13 +53,31 @@ void func_001F7EF8(gaddr a0, int a1, int a2) {
     q.tex0 = GREF(uint64_t, a0 + 0x78u);
     q.tex1 = GREF(uint64_t, a0 + 0x80u);
     q.alpha = GREF(uint64_t, a0 + 0x88u);
-    q.pixels = 0;
-    q.clut = 0;
-    q.id = rac1_effect_quad_id != 0 ? rac1_effect_quad_id++ : 0;
-    q.parent = 0;
-    q.attachment = 0;
-    q.source = effect_texture_source(q.tex0, &q.pixels, &q.clut);
-    openrac_game_effect_quad(&q);
+    rac1_effect_quad_give(&q, a1 != 0 ? m : NULL);
+}
+
+/* The rest of func_001F7EF8 for a quad record already in the host's memory (a draw callback the
+ * port runs as host code): the corners through `m` when given, then the quad to the window. */
+void rac1_effect_quad_give(openrac_game_quad* q, const float* m) {
+    if (skip_ocean_quad) {
+        return;
+    }
+    if (m != NULL) {
+        for (int k = 0; k < 4; ++k) {
+            const float x = q->corner[k][0], y = q->corner[k][1], z = q->corner[k][2];
+            const float w = q->corner[k][3];
+            for (int i = 0; i < 4; ++i) {
+                q->corner[k][i] = x * m[i] + y * m[4 + i] + z * m[8 + i] + w * m[12 + i];
+            }
+        }
+    }
+    q->pixels = 0;
+    q->clut = 0;
+    q->id = rac1_effect_quad_id != 0 ? rac1_effect_quad_id++ : 0;
+    q->parent = 0;
+    q->attachment = 0;
+    q->source = effect_texture_source(q->tex0, &q->pixels, &q->clut);
+    openrac_game_effect_quad(q);
 }
 
 /* PAL 001FD1D8 and executable 001F7EF8 read the same 0x90-byte
