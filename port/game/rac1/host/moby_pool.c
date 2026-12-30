@@ -294,15 +294,13 @@ static gaddr target_add(
     return tgt;
 }
 
-/* Whether moby `m` is within `reach2` (its update distance, squared) of one of the mods' eyes
- * (world.c). */
-static int near_an_eye(gaddr m, float reach2) {
-    const float* eyes;
-    const int count = rac1_moby_eyes(&eyes);
+/* Whether the point (x, y, z) is within `reach2` (a moby's update distance, squared) of one of
+ * the mods' eyes (world.c). */
+static int near_an_eye(const float* eyes, int count, float x, float y, float z, float reach2) {
     for (int i = 0; i < count; ++i) {
-        const float dx = GREF(float, m + MOBY_POS) - eyes[3 * i];
-        const float dy = GREF(float, m + MOBY_POS + 4) - eyes[3 * i + 1];
-        const float dz = GREF(float, m + MOBY_POS + 8) - eyes[3 * i + 2];
+        const float dx = x - eyes[3 * i];
+        const float dy = y - eyes[3 * i + 1];
+        const float dz = z - eyes[3 * i + 2];
         if (dx * dx + dy * dy + dz * dz <= reach2) {
             return 1;
         }
@@ -370,6 +368,13 @@ gaddr func_0020E6B8(void) {
 
     const gaddr base = (gaddr)GREF(int, OPENRAC_DATA(MOBY_ARRAY));
     const gaddr cam = OPENRAC_DATA(CAMERA_BLOCK) + 0x140;
+    /* The camera and the mods' eyes stay put while the list is built: read once, not a moby at a
+     * time (a float read from game memory goes through memory to be byte-swapped). */
+    const float cam_x = GREF(float, cam);
+    const float cam_y = GREF(float, cam + 4);
+    const float cam_z = GREF(float, cam + 8);
+    const float* eyes;
+    const int eye_count = rac1_moby_eyes(&eyes);
     gaddr tgt = TARGET_LIST;
     const int expanded = openrac_guest_ram_size > GUEST_RAM_SIZE;
     const gaddr expanded_targets = expanded ? OPENRAC_TARGET_TABLE(OPENRAC_DATA(TARGETS)) : 0;
@@ -401,9 +406,12 @@ gaddr func_0020E6B8(void) {
         int8_t how = drawn != 0 ? 1 : 2; /* OPENRAC_MOBY_RUN_DRAWN, _ALWAYS */
         /* Not drawn last tick and with an update distance (0xFF: always): run only within it. */
         if (drawn == 0 && dist != 0xFF) {
-            const float dx = GREF(float, m + MOBY_POS) - GREF(float, cam);
-            const float dy = GREF(float, m + MOBY_POS + 4) - GREF(float, cam + 4);
-            const float dz = GREF(float, m + MOBY_POS + 8) - GREF(float, cam + 8);
+            const float x = GREF(float, m + MOBY_POS);
+            const float y = GREF(float, m + MOBY_POS + 4);
+            const float z = GREF(float, m + MOBY_POS + 8);
+            const float dx = x - cam_x;
+            const float dy = y - cam_y;
+            const float dz = z - cam_z;
             const float d = (float)dist;
             float t = d * d;
             t = t - dx * dx;
@@ -411,7 +419,7 @@ gaddr func_0020E6B8(void) {
             t = t - dz * dz;
             /* Farther than its update distance from the camera, and from every eye a mod set
              * (world.c: other players, in the game that runs the world). */
-            if (t < 0.0f && !near_an_eye(m, d * d)) {
+            if (t < 0.0f && !near_an_eye(eyes, eye_count, x, y, z, d * d)) {
                 run_note(idx, 0); /* OPENRAC_MOBY_RUN_FAR */
                 continue;
             }
