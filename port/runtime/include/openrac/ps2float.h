@@ -87,6 +87,33 @@ int32_t openrac_ps2_ftoi(float x);
    PS3 a float's bits reach an integer register only through memory, some fifty cycles a move. */
 uint64_t openrac_ps2_tween_rgba(uint32_t from, uint32_t to, float t);
 
+/* openrac_ps2_tween_rgba in the host's floats, for a thread rounding toward zero
+   (openrac_ee_float_mode, ee.h) and a build that fuses no multiply and add, when t is 0 or a
+   normal number up to 1; any other t is openrac_ps2_tween_rgba's. Then the bytes are the same:
+   - 1 - t: the EE's adder drops t's bits below 2^-24 first, which (t + 0.5) - 0.5 does for t
+     below 0.5 (above it t has none); 1 less what is left is exact.
+   - the products are zeros or normal numbers below 256, where the host's product cut toward zero
+     is the EE's (openrac_ps2_mul_in_ee_mode).
+   - two sums of the same sign: the larger is a whole number of its last place, so cutting the
+     smaller one's bits below half that place first leaves the cut sum the same.
+   - the cast cuts toward zero as cvt.w.s does. */
+static inline uint64_t openrac_ps2_tween_rgba_in_ee_mode(uint32_t from, uint32_t to, float t) {
+    const float smallest_normal = 1.17549435e-38f;
+    if (!(t <= 1.0f && (t == 0.0f || t >= smallest_normal))) {
+        return openrac_ps2_tween_rgba(from, to, t);
+    }
+    const float t_kept = t < 0.5f ? (t + 0.5f) - 0.5f : t;
+    const float keep = 1.0f - t_kept;
+    uint64_t mixed = 0;
+    for (int i = 0; i < 4; i++) {
+        const float a = (float)(int32_t)((from >> (8 * i)) & 0xFFu);
+        const float b = (float)(int32_t)((to >> (8 * i)) & 0xFFu);
+        const float sum = a * keep + b * t;
+        mixed |= (uint64_t)((uint32_t)(int32_t)sum & 0xFFu) << (8 * i);
+    }
+    return mixed;
+}
+
 #ifdef __cplusplus
 }
 #endif

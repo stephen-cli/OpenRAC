@@ -254,10 +254,11 @@ FAST_SCALAR void func_001FA218(gaddr out, gaddr in) {
 
 /* FastTweenColor(from, to, t): the game's C computes in the EE's arithmetic (hostgen.json
  * "ps2_float"), each operation a call that moves its floats' bits through memory; the same
- * operations in their order, on integers (openrac_ps2_tween_rgba). Rilgar's sea and its lights
- * tween some 320 colours a tick. */
+ * results in the host's floats for every t from 0 to 1, on integers for any other
+ * (openrac_ps2_tween_rgba_in_ee_mode). Rilgar's sea and its lights tween some 400 colours a
+ * tick. */
 unsigned long long func_001FA8A8(unsigned int from, unsigned int to, float t) {
-    return openrac_ps2_tween_rgba(from, to, t);
+    return openrac_ps2_tween_rgba_in_ee_mode(from, to, t);
 }
 
 /* The hand C's vu_times (hand/game_fastfunc.c): a product with an exponent-0 factor is the zero

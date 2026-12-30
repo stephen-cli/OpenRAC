@@ -231,12 +231,43 @@ static void multiply_in_ee_mode(int keep_denormals) {
         state = state * 1103515245u + 12345u;
         uint32_t y = state;
         if (n % 4 == 1) {  /* exponents that sum near the largest float or the smallest normal */
-            y = (y & 0x807FFFFFu) | (uint32_t)((n % 8 == 1 ? 254 : 1) + 127 - (int)((x >> 23) & 255)
-                                               + (int)(n % 3) - 1) << 23 & 0x7F800000u;
+            const int sum = (n % 8 == 1 ? 254 : 1) + 127 - (int)((x >> 23) & 255) + n % 3 - 1;
+            y = (y & 0x807FFFFFu) | ((uint32_t)sum << 23 & 0x7F800000u);
         }
         const float a = f(x);
         const float b = f(y);
         CHECK(u(openrac_ps2_mul_in_ee_mode(a, b)) == u(openrac_ps2_mul(a, b)));
+    }
+}
+
+/* openrac_ps2_tween_rgba_in_ee_mode is openrac_ps2_tween_rgba's bytes on a thread rounding toward
+ * zero, denormals kept or not: t from 0 to 1 at every exponent and on either side of 0.5, the
+ * edges, and random patterns (the integer path's). Run after multiply_in_ee_mode: the mode
+ * stays. */
+static void tween_in_ee_mode(int keep_denormals) {
+    static const uint32_t edges[] = {0x00000000u, 0x80000000u, 0x00000001u, 0x007FFFFFu,
+                                     0x00800000u, 0x3F800000u, 0x3F7FFFFFu, 0x3F000000u,
+                                     0x3EFFFFFFu, 0x3F000001u, 0x33800000u, 0x337FFFFFu,
+                                     0x33FFFFFFu, 0x3F800001u, 0xBF800000u, 0x7F800000u,
+                                     0xFFFFFFFFu, 0x3DCCCCCDu};
+    const int n_edges = (int)(sizeof edges / sizeof edges[0]);
+    openrac_ee_float_mode(0, keep_denormals);
+    for (int n = 0; n < 2000000; n++) {
+        state = state * 1103515245u + 12345u;
+        const uint32_t from = state;
+        state = state * 1103515245u + 12345u;
+        const uint32_t to = state;
+        state = state * 1103515245u + 12345u;
+        uint32_t bits = state;
+        if (n < n_edges * 64) {
+            bits = edges[n % n_edges];
+        } else if (n % 4 != 0) {  /* 0 < t < 1: exponents 0-126, a quarter of them near 0.5 */
+            const uint32_t exponent = n % 4 == 1 ? 125u + (bits >> 30) % 2u : (bits >> 23) % 127u;
+            bits = (exponent << 23) | (bits & 0x7FFFFFu);
+        }
+        const float t = f(bits);
+        const uint64_t ee = openrac_ps2_tween_rgba(from, to, t);
+        CHECK(openrac_ps2_tween_rgba_in_ee_mode(from, to, t) == ee);
     }
 }
 
@@ -250,6 +281,8 @@ int main(void) {
     comparisons();
     multiply_in_ee_mode(1);
     multiply_in_ee_mode(0);
+    tween_in_ee_mode(1);
+    tween_in_ee_mode(0);
     if (failures != 0) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return 1;
