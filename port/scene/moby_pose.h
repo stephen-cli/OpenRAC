@@ -91,6 +91,16 @@ std::vector<assets::rac1::JointMatrix> moby_pose_matrices(
 );
 
 /**
+ * moby_pose_matrices for the game's own reads of its joints (MobyAnimEvalChain), where a moby is
+ * often asked for again in a tick unchanged: the matrices of the last call on the moby when every
+ * byte of the game's memory they were worked out from is as it was then, else worked out anew
+ * and kept. The same matrices as moby_pose_matrices.
+ */
+std::vector<assets::rac1::JointMatrix> moby_pose_matrices_kept(
+    std::span<const std::uint8_t> ram, std::uint32_t moby
+);
+
+/**
  * How far apart two frames of a class pose its joints: the largest turn of any joint (radians) and
  * the largest move of any joint's translation (packed model units). A joint a frame does not
  * translate stands at its rest translation, as the evaluator leaves it.

@@ -44,6 +44,29 @@ std::uint32_t ram_address(std::uint32_t address, std::size_t size) {
     return address & 0x01FFFFFFu;
 }
 
+// The game's memory a pose read, as whole 16-byte rows (whatever the memory's layout, a row's bytes
+// lie together: common/guest_memory.h), for moby_pose_matrices_kept. Rows past the memory's end
+// are left out: nothing was read there.
+struct ReadRows {
+    std::uint32_t first = 0;
+    std::uint32_t end = 0;
+};
+
+// The rows the pose being worked out on this thread has read, while one is being kept.
+thread_local std::vector<ReadRows>* t_reads = nullptr;
+
+void note_read(std::span<const std::uint8_t> ram, std::uint32_t address, std::size_t bytes) {
+    if (t_reads == nullptr) {
+        return;
+    }
+    const std::uint64_t first = ram_address(address, ram.size()) & ~std::uint64_t{15};
+    const std::uint64_t last = first + (address & 15u) + bytes;
+    const std::uint64_t end = std::min<std::uint64_t>(ram.size(), (last + 15) & ~std::uint64_t{15});
+    if (first < end) {
+        t_reads->push_back({static_cast<std::uint32_t>(first), static_cast<std::uint32_t>(end)});
+    }
+}
+
 template <typename T>
 T at(std::span<const std::uint8_t> ram, std::uint32_t address) {
     T value{};
@@ -118,6 +141,7 @@ const rac1::MobyFrame* key_at(
     // The header's quaternion bytes (+8) tell a frame from what is not one before any of it is
     // copied.
     const std::uint32_t frame = ram_address(address, ram.size());
+    note_read(ram, frame, 0x10);
     const auto quat_bytes = guest_memory::read<std::uint16_t>(ram, frame + 8);
     if (quat_bytes == 0 || quat_bytes > 8 * kMaxJoints || joints == 0) {
         return nullptr;
@@ -129,6 +153,7 @@ const rac1::MobyFrame* key_at(
         0x10 + 16 * std::size_t{guest_memory::read<std::uint16_t>(ram, frame + 6)},
         ram.size() - frame
     );
+    note_read(ram, frame, bytes);
     scratch.bytes.resize(bytes);
     guest_memory::read_bytes(scratch.bytes.data(), ram, frame, bytes);
     rac1::MobyFrame& into = scratch.frames[scratch.used];
@@ -221,6 +246,71 @@ std::vector<rac1::JointMatrix> moby_pose_matrices(
     return evaluate_moby(ram, moby, false, &keys);
 }
 
+namespace {
+
+// A pose kept by moby_pose_matrices_kept: the moby, the rows it was worked out from and their
+// bytes then, and the matrices.
+struct KeptPose {
+    std::uint32_t moby = 0;
+    std::vector<ReadRows> reads;
+    std::vector<std::uint8_t> bytes;
+    std::vector<rac1::JointMatrix> pose;
+};
+
+std::mutex g_kept_lock;
+std::array<KeptPose, 16> g_kept;
+std::size_t g_kept_next = 0;
+
+bool rows_as_kept(std::span<const std::uint8_t> ram, const KeptPose& kept) {
+    std::size_t at_byte = 0;
+    for (const ReadRows& r : kept.reads) {
+        const std::size_t size = r.end - r.first;
+        if (std::memcmp(ram.data() + r.first, kept.bytes.data() + at_byte, size) != 0) {
+            return false;
+        }
+        at_byte += size;
+    }
+    return true;
+}
+
+}  // namespace
+
+std::vector<rac1::JointMatrix> moby_pose_matrices_kept(
+    std::span<const std::uint8_t> ram, std::uint32_t moby
+) {
+    {
+        const std::lock_guard<std::mutex> lock(g_extra_lock);
+        if (g_extra_moby != 0 && g_extra_moby == moby) {
+            return moby_pose_matrices(ram, moby);
+        }
+    }
+    const std::lock_guard<std::mutex> lock(g_kept_lock);
+    KeptPose* slot = nullptr;
+    for (KeptPose& k : g_kept) {
+        if (k.moby == moby && !k.pose.empty()) {
+            if (rows_as_kept(ram, k)) {
+                return k.pose;
+            }
+            slot = &k;
+            break;
+        }
+    }
+    if (slot == nullptr) {
+        slot = &g_kept[g_kept_next];
+        g_kept_next = (g_kept_next + 1) % g_kept.size();
+    }
+    slot->moby = moby;
+    slot->reads.clear();
+    t_reads = &slot->reads;
+    slot->pose = evaluate_moby(ram, moby, false, nullptr);
+    t_reads = nullptr;
+    slot->bytes.clear();
+    for (const ReadRows& r : slot->reads) {
+        slot->bytes.insert(slot->bytes.end(), ram.data() + r.first, ram.data() + r.end);
+    }
+    return slot->pose;
+}
+
 std::optional<KeyGap> key_gap(
     std::span<const std::uint8_t> ram, std::uint32_t cls, std::uint32_t a, std::uint32_t b
 ) {
@@ -297,10 +387,12 @@ namespace {
 std::vector<rac1::JointMatrix> evaluate_moby(
     std::span<const std::uint8_t> ram, std::uint32_t moby, bool bind, const AnimKeys* keys
 ) {
+    note_read(ram, moby + 0x24, 4);
     const auto cls = at<std::uint32_t>(ram, moby + 0x24);
     if (!inside(ram, cls, 0x48)) {
         return {};
     }
+    note_read(ram, cls, 0x20);
     const std::size_t joints = at<std::uint8_t>(ram, cls + 0x08);
     const auto skeleton = at<std::uint32_t>(ram, cls + 0x14);
     const auto common_trans = at<std::uint32_t>(ram, cls + 0x18);
@@ -311,6 +403,11 @@ std::vector<rac1::JointMatrix> evaluate_moby(
 
     // The keys and the blend (moby +0x50..+0x6c, as Ratchet & Clank keeps them).
     const std::uint32_t fields = moby + g_anim_fields;
+    note_read(ram, fields, 0x20);
+    note_read(ram, common_trans, 0x10 * joints);
+    if (bind) {
+        note_read(ram, skeleton, 0x40 * joints);
+    }
     const auto frame_a = at<std::uint8_t>(ram, fields);
     const auto frame_b = at<std::uint8_t>(ram, fields + 1);
     const auto seq_a = at<std::uint8_t>(ram, fields + 2);
@@ -416,6 +513,7 @@ std::vector<rac1::JointMatrix> evaluate_moby(
     for (std::uint32_t node = at<std::uint32_t>(ram, fields + 0x14);
          inside(ram, node, 0x40) && mods.size() < 32;
          node = at<std::uint32_t>(ram, node + 8)) {
+        note_read(ram, node, 0x40);
         const std::uint32_t record = at<std::uint32_t>(ram, node + 4);
         if (record < 0x70000000u || ((record - 0x70000000u) & 0x3F) != 0) {
             continue;
@@ -440,11 +538,13 @@ std::vector<rac1::JointMatrix> evaluate_moby(
     for (std::uint32_t node = at<std::uint32_t>(ram, fields + 0x10);
          inside(ram, node, 0x40) && layers.size() < 6;
          node = at<std::uint32_t>(ram, node + 0x1C)) {
+        note_read(ram, node, 0x40);
         const auto count = at<std::uint16_t>(ram, node + 2);
         const auto list = at<std::uint32_t>(ram, node + 0x0C);
         if (count == 0 || count > kMaxJoints || !inside(ram, list, count)) {
             continue;
         }
+        note_read(ram, list, count);
         rac1::PoseLayer l;
         l.joints.resize(count);
         guest_memory::read_bytes(l.joints.data(), ram, ram_address(list, ram.size()), count);
@@ -454,6 +554,7 @@ std::vector<rac1::JointMatrix> evaluate_moby(
             if (!inside(ram, buffer, 0x30u * count)) {
                 continue;
             }
+            note_read(ram, buffer, 0x30u * count);
             l.records.resize(count);
             for (std::uint32_t i = 0; i < count; ++i) {
                 rac1::PoseRecord& r = l.records[i];
