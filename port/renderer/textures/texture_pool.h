@@ -322,6 +322,7 @@ private:
     bool repeat_upload(const ImageUpload& upload);
     // The CLUT at tex0.cbp as it is in memory now; false when nothing was put there.
     bool clut_in_memory(const gs::Tex0& tex0, Clut& out) const;
+    static std::uint64_t clut_identity(const Stored& stored, std::uint32_t offset);
 
     struct Entry {
         bool live = false;
@@ -388,6 +389,8 @@ private:
     // The CLUT an indexed texture reads: the one loaded from its block, else memory's (into `now`).
     // Null when there is none (drawn transparent).
     const Clut* palette_clut(const gs::Tex0& tex0, Clut& now);
+    // Whether palette_clut finds a CLUT for this texture, and its hash, without its colours.
+    bool palette_identity(const gs::Tex0& tex0, std::uint64_t& hash) const;
     // Adds a distance field of `source` (whose content hashes to `hash`, sampled as `sample`) and
     // remembers it by both.
     TextureHandle add_field(

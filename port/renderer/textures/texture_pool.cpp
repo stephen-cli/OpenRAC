@@ -443,6 +443,15 @@ std::vector<TexturePool::CropBlock> TexturePool::crop_border(
     return border;
 }
 
+// A CLUT's identity: the upload it is read from, and where in it (a CLUT inside a larger upload).
+std::uint64_t TexturePool::clut_identity(const Stored& stored, std::uint32_t offset) {
+    const ImageUpload& up = stored.upload;
+    if (offset == 0 && up.x == 0 && up.y == 0) {
+        return stored.hash;
+    }
+    return stored.hash ^ (static_cast<std::uint64_t>(offset) * 0x9E3779B97F4A7C15ull);
+}
+
 bool TexturePool::clut_in_memory(const gs::Tex0& tex0, Clut& out) const {
     const int entries = palette_entries(tex0.psm);
     std::uint32_t offset = 0;
@@ -457,7 +466,7 @@ bool TexturePool::clut_in_memory(const gs::Tex0& tex0, Clut& out) const {
         out.data = up.data;
         out.cpsm = up.dpsm;
         out.width = std::max<int>(static_cast<int>(up.width), 1);
-        out.hash = stored->hash;
+        out.hash = clut_identity(*stored, offset);
         return true;
     }
     // Inside a larger transfer: the CLUT's own rectangle (16 x 16 for 256 entries, 8 x 2 for 16),
@@ -467,7 +476,7 @@ bool TexturePool::clut_in_memory(const gs::Tex0& tex0, Clut& out) const {
     out.data = reinterpret_at(up.data, up.dpsm, static_cast<int>(up.x), static_cast<int>(up.y),
                               static_cast<int>(up.width), static_cast<int>(up.height), up.dbw, offset, tex0.cpsm,
                               out.width, height, 1);
-    out.hash = stored->hash ^ (static_cast<std::uint64_t>(offset) * 0x9E3779B97F4A7C15ull);
+    out.hash = clut_identity(*stored, offset);
     return true;
 }
 
@@ -481,13 +490,29 @@ void TexturePool::load_clut(const gs::Tex0& tex0) {
     }
 }
 
-const TexturePool::Clut* TexturePool::palette_clut(const gs::Tex0& tex0, Clut& now) {
+bool TexturePool::palette_identity(const gs::Tex0& tex0, std::uint64_t& hash) const {
+    // palette_clut's choice, and the hash its CLUT would have, without reading the colours.
     const int entries = palette_entries(tex0.psm);
     if (tex0.csm) {
-        // CSM2 (a CLUT as one row of a larger image, placed by TEXCLUT) is
-        // not used by the games read so far.
         log::debug("CSM2 CLUT at block {:#x} read as CSM1", tex0.cbp);
     }
+    if (auto it = m_cluts.find(tex0.cbp); it != m_cluts.end() && it->second.entries >= entries) {
+        hash = it->second.hash;
+        return true;
+    }
+    std::uint32_t offset = 0;
+    const Stored* stored = entries == 0 ? nullptr : upload_at(tex0.cbp, offset);
+    if (stored == nullptr) {
+        return false;
+    }
+    hash = clut_identity(*stored, offset);
+    return true;
+}
+
+const TexturePool::Clut* TexturePool::palette_clut(const gs::Tex0& tex0, Clut& now) {
+    const int entries = palette_entries(tex0.psm);
+    // CSM2 (a CLUT as one row of a larger image, placed by TEXCLUT) is not used by the games read
+    // so far: palette_identity, which every lookup asks first, says when one is read as CSM1.
     // The CLUT as last loaded from this block, else as memory holds it now.
     if (auto it = m_cluts.find(tex0.cbp); it != m_cluts.end() && it->second.entries >= entries) {
         return &it->second;
@@ -525,14 +550,25 @@ TextureHandle TexturePool::convert_upload(
     // The palette's identity is part of the key; its colours are worked out only for a conversion.
     const int entries = palette_entries(tex0.psm);
     const bool indexed = entries != 0;
+    // Its colours (palette_clut) only when they are read: a texture converted before is found by
+    // the palette's identity alone, and the colours of a palette inside a larger upload are read
+    // out through the chip's layout, a copy of that upload, for every 2D draw that named it.
+    std::uint64_t clut_hash = 0;
+    const bool has_clut = indexed && palette_identity(tex0, clut_hash);
     Clut now;
-    const Clut* clut = indexed ? palette_clut(tex0, now) : nullptr;
-    const std::uint64_t clut_hash = clut != nullptr ? clut->hash : 0;
+    // None found: palette_clut finds none either, and says so in the log.
+    const Clut* clut = indexed && !has_clut ? palette_clut(tex0, now) : nullptr;
+    const auto colours_of_clut = [&] {
+        if (clut == nullptr && has_clut) {
+            clut = palette_clut(tex0, now);
+        }
+        return clut;
+    };
     std::vector<std::uint32_t> colours;
     std::array<int, 2> extent{};
     std::vector<CropBlock> border;
     std::uint64_t border_hash = 0;
-    if (clut != nullptr && pcsx2_pack::may_have_crops(tex0)) {
+    if (has_clut && pcsx2_pack::may_have_crops(tex0) && colours_of_clut() != nullptr) {
         colours = clut_csm1(clut->data, clut->cpsm, clut->width, entries, texa);
         extent = pcsx2_pack::crop_extent(tex0, colours);
         if (extent[0] > tex0.width() || extent[1] > tex0.height()) {
@@ -571,7 +607,7 @@ TextureHandle TexturePool::convert_upload(
         return found->second;
     }
     if (indexed && colours.empty()) {
-        colours = clut != nullptr
+        colours = colours_of_clut() != nullptr
                       ? clut_csm1(clut->data, clut->cpsm, clut->width, entries, texa)
                       : std::vector<std::uint32_t>(static_cast<std::size_t>(entries), 0);
     }
