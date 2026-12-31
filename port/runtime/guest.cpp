@@ -627,19 +627,55 @@ void openrac_guest_register(int overlay, const openrac_fn_entry* entries, size_t
     }
 }
 
+#if defined(__lv2ppu__)
+namespace {
+
+// The thunks kept by their functions, as openrac_function_known keeps GFN's answers (guest.h): an
+// entry is the function in its high half and its thunk in its low half, one word read and written
+// whole; 0 is no entry. Rilgar's docks make some 300 to 1,500 register calls a tick, each of which
+// looked its address up in two or three tables and its function in g_thunks.
+constexpr unsigned kThunkKnownBits = 11;
+std::uint64_t g_thunk_known[1u << kThunkKnownBits] = {};
+
+}  // namespace
+#endif
+
 void openrac_guest_register_thunks(const openrac_thunk_entry* entries, size_t count) {
     for (size_t i = 0; i < count; i++) {
         g_thunks.emplace(entries[i].fn, entries[i].thunk);
     }
+#if defined(__lv2ppu__)
+    for (std::uint64_t& known : g_thunk_known) {
+        known = 0;
+    }
+#endif
 }
 
 uint64_t openrac_guest_call_regs(gaddr address, const uint64_t* ints, const float* floats, float* result,
                                  int float_result) {
+#if defined(__lv2ppu__)
+    const openrac_host_fn fn = openrac_guest_function_known(address);
+    *result = 0.0f;
+    const auto key = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(fn));
+    std::uint64_t& known = g_thunk_known[(key * 0x9E3779B1u) >> (32 - kThunkKnownBits)];
+    if (static_cast<std::uint32_t>(known >> 32) == key && known != 0) {
+        const auto thunk = reinterpret_cast<openrac_regs_thunk>(
+            static_cast<std::uintptr_t>(static_cast<std::uint32_t>(known))
+        );
+        return thunk(ints, floats, result);
+    }
+    if (auto it = g_thunks.find(fn); it != g_thunks.end()) {
+        known = std::uint64_t{key} << 32
+                | static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(it->second));
+        return it->second(ints, floats, result);
+    }
+#else
     const openrac_host_fn fn = openrac_guest_function(address);
     *result = 0.0f;
     if (auto it = g_thunks.find(fn); it != g_thunks.end()) {
         return it->second(ints, floats, result);
     }
+#endif
     // The port's own function (a library replacement, a stub): by the cast, as on System V.
     using F8 = float;
     using U8 = uint64_t;
