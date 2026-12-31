@@ -158,6 +158,7 @@ TextureHandle TexturePool::add(Rgba8Image image, AlphaScale scale, std::string n
     e = Entry{};
     e.live = true;
     e.image = std::move(image);
+    e.contents = ++m_contents;
     e.scale = scale;
     e.name = std::move(name);
     e.mipmaps = mipmaps;
@@ -292,6 +293,7 @@ void TexturePool::set_picture(
         e.image = Rgba8Image(width, height);
     }
     std::copy_n(rgba.begin(), e.image.pixels.size(), e.image.pixels.begin());
+    e.contents = ++m_contents;
     e.stale = e.gl != 0;
     // What the game uploaded there before is not what the memory holds now.
     m_uploads.erase(block);
@@ -1380,7 +1382,11 @@ void TexturePool::end_frame() {
                 m_resting_fields.erase(m_resting_fields.begin());
             }
             m_resting_fields.push_back({e.field_hash, std::move(e.image), std::move(e.name)});
-            std::erase_if(m_field_of_handle, [&](const auto& seen) { return seen.second.second == handle; });
+            for (auto& [source, found] : m_field_of_handle) {
+                if (found.field == handle) {
+                    found.field = 0;
+                }
+            }
         }
         // The handle goes to the next conversion, and the field found by it (distance_field) with
         // it: a glyph page of the same size, whose sparse texels sampled the same, was drawn with
@@ -1617,27 +1623,34 @@ TextureHandle TexturePool::distance_field(TextureHandle source) {
     if (src.width <= 0 || src.height <= 0) {
         return source;
     }
-    // Looked up first by the handle and a sample of its texels (cheap: this runs for every text
-    // draw), then by the source's whole contents: the pool gives the same glyph page a new handle
+    // Looked up first by the handle and the number of its contents (this runs for every text
+    // draw), then by a hash of the contents: the pool gives the same glyph page a new handle
     // whenever it converts the page again, and a field keyed by handle alone was made again each
     // time, about 15 ms of CPU for a 256 x 128 page (the frame drops while running around Veldin,
     // 30 ms where two pages came back at once). The full field is made only for new contents.
-    std::uint64_t sample = static_cast<std::uint64_t>(src.width * 65536 + src.height);
-    const std::size_t step = std::max<std::size_t>(4, src.pixels.size() / 256 / 4 * 4);
-    for (std::size_t i = 0; i < src.pixels.size(); i += step) {
-        std::uint32_t texel_word;
-        std::memcpy(&texel_word, &src.pixels[i], 4);
-        sample = (sample ^ texel_word) * 1099511628211ull;
+    // A sample of 256 texels stood where the number does: on the PS3 each was a wait for memory,
+    // 36 us a glyph.
+    const std::uint64_t contents = m_entries[source - 1].contents;
+    const auto seen = m_field_of_handle.find(source);
+    const bool known = seen != m_field_of_handle.end() && seen->second.contents == contents;
+    if (known && seen->second.field != 0) {
+        m_entries[seen->second.field - 1].last_used = m_frame;
+        return seen->second.field;
     }
-    if (auto seen = m_field_of_handle.find(source); seen != m_field_of_handle.end() && seen->second.first == sample) {
-        m_entries[seen->second.second - 1].last_used = m_frame;
-        return seen->second.second;
+    // The hash is taken once for the contents too: while a page has no field yet (the PS3 makes
+    // it on a thread of its own) every glyph drawn from it asks again.
+    std::uint64_t hash = 0;
+    if (known) {
+        hash = seen->second.hash;
+    } else {
+        const std::uint64_t shape = static_cast<std::uint64_t>(src.width) << 32
+                                    | static_cast<std::uint64_t>(src.height) << 1
+                                    | (alpha_scale(source) == AlphaScale::Full ? 1u : 0u);
+        hash = hash_bytes(src.pixels.data(), src.pixels.size()) ^ (shape * 0x9E3779B97F4A7C15ull);
+        m_field_of_handle[source] = {contents, hash, 0};
     }
-    const std::uint64_t shape = static_cast<std::uint64_t>(src.width) << 32 | static_cast<std::uint64_t>(src.height) << 1
-                                | (alpha_scale(source) == AlphaScale::Full ? 1u : 0u);
-    const std::uint64_t hash = hash_bytes(src.pixels.data(), src.pixels.size()) ^ (shape * 0x9E3779B97F4A7C15ull);
     if (auto it = m_distance_fields.find(hash); it != m_distance_fields.end()) {
-        m_field_of_handle[source] = {sample, it->second};
+        m_field_of_handle[source].field = it->second;
         m_entries[it->second - 1].last_used = m_frame;
         return it->second;
     }
@@ -1650,7 +1663,7 @@ TextureHandle TexturePool::distance_field(TextureHandle source) {
     if (resting != m_resting_fields.end()) {
         RestingField field = std::move(*resting);
         m_resting_fields.erase(resting);
-        return add_field(std::move(field.image), std::move(field.name), hash, sample, source);
+        return add_field(std::move(field.image), std::move(field.name), hash, source);
     }
     const bool full_alpha = alpha_scale(source) == AlphaScale::Full;
 #if defined(__lv2ppu__)
@@ -1670,7 +1683,7 @@ TextureHandle TexturePool::distance_field(TextureHandle source) {
         std::string made_name = std::move(pending->name);
         m_pending_fields.erase(pending);
         ++m_fields_made;
-        return add_field(std::move(made), std::move(made_name), hash, sample, source);
+        return add_field(std::move(made), std::move(made_name), hash, source);
     }
     if (m_pending_fields.size() < kMostPendingFields) {
         m_pending_fields.push_back(
@@ -1687,24 +1700,19 @@ TextureHandle TexturePool::distance_field(TextureHandle source) {
     // Timed apart in a capture: the HUD's frame that makes one is a hitch.
     const stats::Scope timing("distance field");
     ++m_fields_made;
-    return add_field(
-        field_of(src, full_alpha), name(source) + " (distance field)", hash, sample, source
-    );
+    return add_field(field_of(src, full_alpha), name(source) + " (distance field)", hash, source);
 #endif
 }
 
 TextureHandle TexturePool::add_field(
-    Rgba8Image image,
-    std::string name,
-    std::uint64_t hash,
-    std::uint64_t sample,
-    TextureHandle source
+    Rgba8Image image, std::string name, std::uint64_t hash, TextureHandle source
 ) {
+    const std::uint64_t contents = m_entries[source - 1].contents;
     const TextureHandle handle = add(std::move(image), AlphaScale::Full, std::move(name));
     m_entries[handle - 1].field = true;
     m_entries[handle - 1].field_hash = hash;
     m_distance_fields.emplace(hash, handle);
-    m_field_of_handle[source] = {sample, handle};
+    m_field_of_handle[source] = {contents, hash, handle};
     return handle;
 }
 

@@ -333,6 +333,9 @@ private:
         bool linear = false;
         std::uint8_t wrap = 0;  // the GL texture's clamp: bit 0 across, bit 1 down (0: repeats)
         Rgba8Image image;
+        // Which texels the image holds: a number of the pool's, new each time texels are put in
+        // it (add, set_picture), so never that of other contents under the same handle.
+        std::uint64_t contents = 0;
         bool cropped_replacement = false;
         bool pack_replacement = false;
         std::array<float, 2> uv_scale{1.0f, 1.0f};
@@ -391,14 +394,10 @@ private:
     const Clut* palette_clut(const gs::Tex0& tex0, Clut& now);
     // Whether palette_clut finds a CLUT for this texture, and its hash, without its colours.
     bool palette_identity(const gs::Tex0& tex0, std::uint64_t& hash) const;
-    // Adds a distance field of `source` (whose content hashes to `hash`, sampled as `sample`) and
-    // remembers it by both.
+    // Adds a distance field of `source` (whose content hashes to `hash`) and remembers it by the
+    // hash and by the source's handle and contents.
     TextureHandle add_field(
-        Rgba8Image image,
-        std::string name,
-        std::uint64_t hash,
-        std::uint64_t sample,
-        TextureHandle source
+        Rgba8Image image, std::string name, std::uint64_t hash, TextureHandle source
     );
 
     // A picture's texture and the buffer width it was put with (set_picture).
@@ -415,6 +414,7 @@ private:
     std::unordered_map<std::uint32_t, Stored> m_uploads;        // by base pointer
     std::unordered_map<std::uint32_t, Picture> m_pictures;      // set_picture's, by block
     std::uint64_t m_sequence = 0;
+    std::uint64_t m_contents = 0;  // the last Entry::contents given
     std::unordered_map<std::uint32_t, Clut> m_cluts;            // loaded, by CBP (load_clut)
     std::unordered_map<std::uint32_t, TextureHandle> m_placed;  // by base pointer
     std::unordered_map<Key, TextureHandle, KeyHash> m_converted;
@@ -438,8 +438,15 @@ private:
     };
     static constexpr std::size_t kMostPendingFields = 2;
     std::vector<PendingField> m_pending_fields;
-    // The field last given for a handle, with a sample of its texels (distance_field).
-    std::unordered_map<TextureHandle, std::pair<std::uint64_t, TextureHandle>> m_field_of_handle;
+    // What distance_field last found for a handle: the contents it was asked about
+    // (Entry::contents), their hash, and their field, 0 while there is none (being made, or
+    // dropped).
+    struct FieldOf {
+        std::uint64_t contents = 0;
+        std::uint64_t hash = 0;
+        TextureHandle field = 0;
+    };
+    std::unordered_map<TextureHandle, FieldOf> m_field_of_handle;
 
     // Dropped fields, the oldest first (kRestingFields).
     struct RestingField {
