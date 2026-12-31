@@ -466,7 +466,7 @@ void use_level(int number) {
     for (std::size_t layer = 0; layer < scene::kLayerCount; ++layer) {
         // The caster is drawn after its shadow, so its proxy cannot darken
         // Ratchet himself. Opaque scenery has already filled the depth buffer.
-        if (g->profile->shadow_directions() != 0
+        if (kStencilShadowsDrawn && g->profile->shadow_directions() != 0
             && layer == static_cast<std::size_t>(scene::Layer::Mobys)) {
             if (g->renderer->add(std::make_unique<renderer::ShadowRenderer>(), error) == nullptr) {
                 log::error("shadow renderer: {}", error);

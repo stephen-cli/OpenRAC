@@ -652,6 +652,15 @@ gaddr occlusion_address();
 // where it was (frontend/world.cpp).
 void use_level(int number);
 
+// Whether the game's own shadows (the volumes ShadowRenderer counts in the stencil) are drawn.
+// The PS3's RSX layer has no stencil yet and leaves their draws out, so there they are neither
+// gathered nor built.
+#if defined(__lv2ppu__)
+inline constexpr bool kStencilShadowsDrawn = false;
+#else
+inline constexpr bool kStencilShadowsDrawn = true;
+#endif
+
 // Configures the level shadow passes on the thread that owns the renderer.
 void configure_level_shadows(State& owner, int level);
 

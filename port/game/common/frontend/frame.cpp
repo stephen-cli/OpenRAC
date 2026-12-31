@@ -1347,6 +1347,7 @@ TickMobys pose_mobys(
     scene::MobyShadowState shadow_state;
     std::vector<renderer::ShadowSet> shadow_sets;
     const bool every_shadow = g->profile->every_moby_casts_shadow();
+    const bool game_shadows = kStencilShadowsDrawn && g->profile->shadow_directions() != 0;
     std::vector<Kept::TargetMoby> target_mobys;
     // The point lights' third light of each moby they reach, where the game lights mobys by them;
     // as many as the shader's moby_point_lights holds (mesh.vert).
@@ -1856,8 +1857,7 @@ TickMobys pose_mobys(
                                       && instance.moby_light[3] < 1.5f && instance.tint[3] > 0;
         instance.gameplay_essential |= owned_by_hero || instance.hero_shadow_anchor;
         live_joints.push_back(instance.palette >= 0 ? joints : 0);
-        if (every_shadow && g->profile->shadow_directions() != 0
-            && openrac_game_has_level(g->loaded) && animate && !extra
+        if (every_shadow && game_shadows && openrac_game_has_level(g->loaded) && animate && !extra
             && instance.moby_light[3] < 1.5f && instance.tint[3] > 0.0f) {
             const auto directions = OPENRAC_DATA(g->profile->shadow_directions());
             const auto cast =
@@ -1894,9 +1894,8 @@ TickMobys pose_mobys(
                 }
             }
         }
-        if (!every_shadow && g->profile->shadow_directions() != 0
-            && openrac_game_has_level(g->loaded) && animate && instance.hero_shadow_anchor
-            && instance.moby_light[3] < 1.5f && instance.tint[3] > 0.0f) {
+        if (!every_shadow && game_shadows && openrac_game_has_level(g->loaded) && animate
+            && instance.hero_shadow_anchor && instance.moby_light[3] < 1.5f && instance.tint[3] > 0.0f) {
             const auto directions = OPENRAC_DATA(g->profile->shadow_directions());
             shadow_state = scene::moby_shadow_state(ram, m.address, directions, state.view());
             if (shadow_state.enabled) {
