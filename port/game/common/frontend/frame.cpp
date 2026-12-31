@@ -49,6 +49,7 @@
 #include "enhanced/lighting/object_lights.h"
 #endif
 #include "frontend.h"
+#include "game/common/frontend/display_list_core.h"
 #include "game/common/frontend/draw_coverage.h"
 #include "game/common/frontend/effects_dump.h"
 #include "game/common/frontend/hero_shadows.h"
@@ -132,10 +133,8 @@ std::uint8_t byte_at(std::span<const std::uint8_t> ram, std::uint32_t at) {
 
 /*
  * The GIF data a frame's display list sends straight to the GS (VIF DIRECT): the 2D path (HUD,
- * menus, text, fades). The chain is followed as the DMA controller follows a source chain (the
- * tag's upper half goes to VIF, as the game's lists are sent with TTE), and the VIF codes that feed
- * VU1 (UNPACK, MPG and the rest) are stepped over by their sizes: what VU1 draws, the world, has
- * renderers of its own.
+ * menus, text, fades), and the effect strips the list's packets unpack. The walk is
+ * display_list_core.h's, here over game memory as the PPU reads it.
  */
 // An effect quad's marker in the DIRECT data (openrac_game_effect_quad_marker) and the first
 // context's TEST and ZBUF in effect there; zbuf_seen when the list had set ZBUF by then.
@@ -145,603 +144,282 @@ struct QuadMark {
     bool zbuf_seen;
 };
 
-std::vector<std::uint8_t> direct_packets(
-    std::span<const std::uint8_t> ram,
-    std::uint32_t chain,
-    std::vector<renderer::EffectVertex>* strip_vertices = nullptr,
-    std::vector<renderer::EffectStrip>* strips = nullptr,
-    std::vector<renderer::ImageUpload>* uploads = nullptr,
-    std::size_t* before_world = nullptr,
-    std::size_t* first_offscreen = nullptr,
-    std::size_t* world_marker = nullptr,
-    std::size_t* moby_marker = nullptr,
-    std::vector<QuadMark>* quad_marks = nullptr,
-    std::vector<State::MarkedMobys>* texture_mobys = nullptr
+static_assert(display_list::kWorldMarker == renderer::GifInterpreter::kWorldMarker);
+static_assert(display_list::kMobyMarker == renderer::GifInterpreter::kMobyMarker);
+static_assert(display_list::kEffectQuadMarker == OPENRAC_EFFECT_QUAD_MARKER);
+static_assert(display_list::kPreviousParentMarker == OPENRAC_PREVIOUS_EFFECT_PARENT_MARKER);
+static_assert(display_list::kWorldMobysMarker == OPENRAC_WORLD_MOBYS_MARKER);
+static_assert(display_list::kWorldShrubsMarker == OPENRAC_WORLD_SHRUBS_MARKER);
+static_assert(sizeof(display_list::Vertex) == sizeof(renderer::EffectVertex));
+
+// Game memory as the walk reads it: the scratchpad's runs through the guest's export.
+struct ListMemory {
+    std::span<const std::uint8_t> ram;
+
+    std::uint32_t size() const { return static_cast<std::uint32_t>(ram.size()); }
+
+    std::uint32_t word(std::uint32_t offset) const {
+        return guest_memory::read<std::uint32_t>(ram, offset);
+    }
+
+    void read(std::uint8_t* to, std::uint32_t address, std::uint32_t bytes) const {
+        if (address >= display_list::kScratchpad) {
+            openrac_guest_export(to, address, bytes);
+        } else {
+            guest_memory::read_bytes(to, ram, address, bytes);
+        }
+    }
+};
+
+// An effect strip of the walk as the effect renderer draws it: its first vertex, its images
+// (FrameInput::effect_uploads[uploads..uploads + count)) and the fog slope made of its bits.
+renderer::EffectStrip effect_strip(
+    const display_list::Strip& s, std::uint32_t first, int uploads, bool fog_off
 ) {
-    // Both lists start with the room the last ones took: grown from nothing they doubled their
-    // way to megabytes each tick, with a copy a doubling.
-    thread_local std::size_t vif_room = 0;
-    thread_local std::size_t gif_room = 0;
-    std::vector<std::uint8_t> vif;
-    vif.reserve(vif_room);
-    std::uint32_t tag_at =
-        openrac_guest_ram_address_for_size(chain, static_cast<std::uint32_t>(ram.size())) & ~0xFu;
-    std::uint32_t stack[2] = {0, 0};
-    int depth = 0;
-    // For OPENRAC_DRAW_COVERAGE, where each run of the VIF data came from in game memory (the
-    // scratchpad's as 0x70000000 on): its offset in `vif`, its address.
-    const bool covering = strips != nullptr && draw_coverage::armed();
-    std::vector<std::pair<std::size_t, std::uint32_t>> origins;
-    auto append = [&](std::uint32_t at, std::uint32_t bytes) {
-        at = openrac_guest_ram_address_for_size(at, static_cast<std::uint32_t>(ram.size()));
-        if (at + bytes <= ram.size()) {
-            if (covering) {
-                origins.emplace_back(vif.size(), at);
-            }
-            const std::size_t end = vif.size();
-            vif.resize(end + bytes);
-            guest_memory::read_bytes(vif.data() + end, ram, at, bytes);
-        }
+    renderer::EffectStrip strip;
+    strip.first = first;
+    strip.count = s.count;
+    strip.tex0 = s.tex0;
+    strip.tex1 = s.tex1;
+    strip.clamp = s.clamp;
+    strip.alpha = s.alpha;
+    strip.test = s.test;
+    strip.z_masked = s.z_masked != 0;
+    strip.z_written = s.z_written != 0;
+    strip.blend_disabled = s.blend_disabled != 0;
+    strip.surface = s.surface;
+    strip.previous_parent = s.previous_parent;
+    strip.uv_motion.enabled = s.uv_enabled != 0;
+    strip.uv_motion.amplitude = std::bit_cast<float>(s.uv_amplitude);
+    strip.uv_motion.phase = s.uv_phase;
+    strip.uv_motion.offset = {
+        std::bit_cast<float>(s.uv_offset[0]), std::bit_cast<float>(s.uv_offset[1])
     };
-    // A tag whose address has bit 31 set sends its data from the scratchpad (16 KB at 0x70000000
-    // in game memory), where the game builds some packets (the page menus' 2D setup among them).
-    auto append_scratchpad = [&](std::uint32_t at, std::uint32_t bytes) {
-        at &= 0x3FF0;
-        if (at + bytes <= 0x4000u) {
-            if (covering) {
-                origins.emplace_back(vif.size(), 0x70000000u | at);
-            }
-            const std::size_t end = vif.size();
-            vif.resize(end + bytes);
-            openrac_guest_export(vif.data() + end, 0x70000000u | at, bytes);
-        }
-    };
-    for (int steps = 0; tag_at != 0 && steps < 20000; ++steps) {
-        // A list holds no more data than game memory does: a chain that runs past that loops (a tag
-        // that points back, from a bad pointer) and would grow `vif` by up to 1 MB a tag, 20 GB over
-        // the steps, which takes the computer's memory with it. It is cut there, once noted.
-        if (vif.size() > ram.size()) {
-            static bool noted = false;
-            if (!noted) {
-                noted = true;
-                log::warn(
-                    "display list from {:#x} runs past {} bytes: a looping chain, cut",
-                    chain,
-                    ram.size()
-                );
-            }
-            break;
-        }
-        const std::uint32_t lo = word_at(ram, tag_at);
-        const std::uint32_t raw_addr = word_at(ram, tag_at + 4);
-        const bool from_spr = (raw_addr & 0x80000000u) != 0;
-        const std::uint32_t addr = raw_addr & 0x7FFFFFF0;
-        const std::uint32_t qwc = lo & 0xFFFF;
-        const std::uint32_t id = (lo >> 28) & 7;
-        append(tag_at + 8, 8);  // the two VIF codes in the tag
-        const std::uint32_t after = tag_at + 16;
-        if (from_spr && id != 0 && id != 3 && id != 4) {
-            break;  // a chain continuing in the scratchpad: not followed
-        }
-        switch (id) {
-            case 0:  // refe
-                from_spr ? append_scratchpad(addr, qwc * 16) : append(addr, qwc * 16);
-                tag_at = 0;
-                break;
-            case 1:  // cnt
-                append(after, qwc * 16);
-                tag_at = after + qwc * 16;
-                break;
-            case 2:  // next
-                append(after, qwc * 16);
-                tag_at = addr;
-                break;
-            case 3:  // ref
-            case 4:  // refs
-                from_spr ? append_scratchpad(addr, qwc * 16) : append(addr, qwc * 16);
-                tag_at = after;
-                break;
-            case 5:  // call
-                append(after, qwc * 16);
-                if (depth < 2) {
-                    stack[depth++] = after + qwc * 16;
-                }
-                tag_at = addr;
-                break;
-            case 6:  // ret
-                append(after, qwc * 16);
-                tag_at = depth > 0 ? stack[--depth] : 0;
-                break;
-            default:  // end
-                append(after, qwc * 16);
-                tag_at = 0;
-                break;
-        }
+    if (s.fogged != 0 && !fog_off) {
+        // UpdateViewContext's terms (renderer/world/fog.h): the slope per integer unit is fog_mul
+        // over the near plane, the offset fog_add.
+        strip.fogged = true;
+        strip.fog = {
+            (1.0f / renderer::world::kNear) * std::bit_cast<float>(s.fog_mul),
+            std::bit_cast<float>(s.fog[0]),
+            std::bit_cast<float>(s.fog[1]),
+            std::bit_cast<float>(s.fog[2])
+        };
+        strip.fog_colour = s.fog_colour;
     }
-
-    if (const std::optional<std::string> dump = env_string(env::Var::DumpVif)) {
-        if (std::FILE* f = std::fopen(dump->c_str(), "wb")) {
-            std::fwrite(vif.data(), 1, vif.size(), f);
-            std::fclose(f);
-        }
+    if (s.upload_count != 0) {
+        strip.uploads = uploads;
+        strip.upload_count = static_cast<int>(s.upload_count);
     }
-    vif_room = vif.size();
-    std::vector<std::uint8_t> gif;
-    gif.reserve(gif_room);
+    return strip;
+}
 
-    // The GS registers the strips are drawn with, as the DIRECT data before them leaves them (A+D
-    // writes), and the strip being unpacked: its GIF tag at VU address 0, then ST (V2-32) at 1,
-    // RGBA (V4-8) at 2 and positions (V3-32) at 3, drawn by an MSCAL (func_L00_001FDE48's packet).
-    // The GS keeps two contexts of TEX0, TEX1, CLAMP, ALPHA and TEST: a strip whose PRIM has CTXT
-    // set is drawn with the second (Oltanis's ice draws its second layer so, another texture
-    // blended half over the first).
-    struct Context {
-        std::uint64_t tex0 = 0, tex1 = 0, clamp = 0, alpha = 0x44, test = 0, zbuf = 0;
-        bool zbuf_seen = false;
-    };
+// What the walk finds, kept in the tick's lists (display_list::parse's Out).
+struct ListOut {
+    std::vector<std::uint8_t>& packets;
+    std::vector<renderer::EffectVertex>& strip_vertices;
+    std::vector<renderer::EffectStrip>& strip_list;
+    std::vector<renderer::ImageUpload>& uploads;
+    std::vector<QuadMark>& quad_marks;
+    std::vector<State::MarkedMobys>& marked_mobys;
+    const std::vector<display_list::Run>& runs;
+    bool coverage = false;
+    bool fog_off = false;
 
-    std::array<Context, 2> contexts{};
-    std::uint64_t reg_prim = 0, reg_fogcol = 0;
-    bool strip_context = false;
-    // Scoped parent of vertices in a display list produced one tick before the captured mobys.
-    std::uint32_t previous_effect_parent = 0;
-    // The fog line the liquid grid's packet gives the strip program (build_interpolated_dma_packet,
-    // func_L02_002A52D0, unpacks it to VU addresses 0x3AC to 0x3AF): the view context's fog_mul
-    // (0x3AC.w), screen_bias with fog_add in w (0x3AE), then the far and near F (0x3AF.x, .y).
-    // A strip whose GIF tag turns the GS fog on gets F per vertex from it, as the world programs
-    // compute theirs (renderer/world/fog.h). Bit i of vu_fog_set: VU address 0x3AC + i unpacked.
-    std::array<std::uint32_t, 16> vu_fog{};
-    unsigned vu_fog_set = 0;
-    bool strip_fog = false;
-    bool strip_blend_disabled = false;
-    const std::uint8_t* strip_st = nullptr;
-    const std::uint8_t* strip_rgba = nullptr;
-    const std::uint8_t* strip_xyz = nullptr;
-    std::uint32_t strip_count = 0;
-    bool strip_tag = false;
-    std::uint32_t surface = 0;
-    renderer::EffectUvMotion uv_motion{};
-    std::array<float, 4> uv_offsets{};
-    bool second_texture = false;
-    // The images sent through the DIRECT data (BITBLTBUF, TRXREG, then IMAGE data), latest per
-    // destination block: a strip takes the ones at its TEX0's blocks.
-    std::uint64_t reg_bitbltbuf = 0, reg_trxreg = 0;
-    // An image's bytes stay where they lie in `vif` (its pieces, a run of `pieces`) until a
-    // strip takes it: the HUD's pages, some 84 KB a tick in play, are sent every frame and no
-    // strip reads them.
+    // An image sent: where its bytes are in `gif` (pieces), and its upload once a strip took it.
     struct Sent {
-        renderer::ImageUpload image;
+        display_list::Image image;
         std::size_t first_piece = 0, piece_count = 0;
-        std::size_t bytes = 0;
+        std::uint32_t bytes = 0;
+        std::optional<renderer::ImageUpload> taken;
     };
 
     std::vector<Sent> images;
-    std::vector<std::pair<const std::uint8_t*, std::size_t>> pieces;
-    constexpr std::size_t kNoImage = SIZE_MAX;
-    std::size_t filling = kNoImage;
-    std::size_t filling_bytes = 0;
-    // `bytes` at `from` more of the image being filled.
-    const auto fill = [&](const std::uint8_t* from, std::size_t bytes) {
-        Sent& sent = images[filling];
-        const std::size_t take = std::min(bytes, filling_bytes - sent.bytes);
-        pieces.emplace_back(from, take);
-        ++sent.piece_count;
-        sent.bytes += take;
-    };
-    const auto start_image = [&]() {
-        renderer::ImageUpload image;
-        image.dbp = static_cast<std::uint32_t>((reg_bitbltbuf >> 32) & 0x3FFF);
-        image.dbw = static_cast<std::uint32_t>((reg_bitbltbuf >> 48) & 0x3F);
-        image.dpsm = static_cast<std::uint8_t>((reg_bitbltbuf >> 56) & 0x3F);
-        image.width = static_cast<std::uint32_t>(reg_trxreg & 0xFFF);
-        image.height = static_cast<std::uint32_t>((reg_trxreg >> 32) & 0xFFF);
-        const std::uint32_t bits = image.dpsm == 0x00                         ? 32
-                                   : image.dpsm == 0x01                       ? 24
-                                   : image.dpsm == 0x02 || image.dpsm == 0x0A ? 16
-                                   : image.dpsm == 0x13                       ? 8
-                                   : image.dpsm == 0x14                       ? 4
-                                                                              : 32;
-        filling_bytes = static_cast<std::size_t>(image.width) * image.height * bits / 8;
-        // The latest of a block stands for it.
-        filling = 0;
-        while (filling < images.size() && images[filling].image.dbp != image.dbp) {
-            ++filling;
-        }
-        if (filling == images.size()) {
-            images.emplace_back();
-        }
-        images[filling] = Sent{std::move(image), pieces.size(), 0, 0};
-    };
-    // Each context's FRAME width in pixels, as the list sets it (the picture's until it does).
-    std::array<std::uint32_t, 2> frame_width{512, 512};
-    std::size_t image_left = 0;  // IMAGE data a tag announced that runs on into the next DIRECT
-    // The scenery markers bracket the strips drawn before the native shrub or moby pass.
-    const std::size_t strips_at_start = strips != nullptr ? strips->size() : 0;
-    std::optional<std::size_t> strips_at_world;
-    std::optional<std::size_t> strips_after_early_effects;
-    std::size_t direct_at = 0;   // where the DIRECT being read starts in the 2D data
-    const auto track_direct = [&](const std::uint8_t* d, std::size_t size) {
-        std::size_t p = 0;
-        if (image_left > 0) {
-            const std::size_t bytes = std::min(image_left, size);
-            if (filling != kNoImage && images[filling].bytes < filling_bytes) {
-                fill(d, bytes);
-            }
-            image_left -= bytes;
-            p = bytes;
-        }
-        while (p + 16 <= size) {
-            const auto lo = byte_order::read_little_endian<std::uint64_t>(d + p);
-            const auto hi = byte_order::read_little_endian<std::uint64_t>(d + p + 8);
-            p += 16;
-            const std::uint32_t nloop = static_cast<std::uint32_t>(lo & 0x7FFF);
-            const std::uint32_t flg = static_cast<std::uint32_t>((lo >> 58) & 3);
-            const std::uint32_t nreg = static_cast<std::uint32_t>((lo >> 60) & 0xF) == 0
-                                           ? 16
-                                           : static_cast<std::uint32_t>((lo >> 60) & 0xF);
-            if (flg == 0) {
-                // `r`: the register of the loop this is, counted (a division a register on the
-                // PS3 otherwise).
-                const std::uint32_t registers = nloop * nreg;
-                for (std::uint32_t i = 0, r = 0; i < registers && p + 16 <= size;
-                     ++i, p += 16, r = r + 1 == nreg ? 0 : r + 1) {
-                    if (((hi >> (4 * r)) & 0xF) != 0xE) {
-                        continue;
-                    }
-                    const auto value = byte_order::read_little_endian<std::uint64_t>(d + p);
-                    const auto address = byte_order::read_little_endian<std::uint64_t>(d + p + 8);
-                    switch (address & 0xFF) {
-                        case 0x7F: {
-                            // Only explicitly attached strips follow a delayed parent transform.
-                            if ((value >> 48) == OPENRAC_PREVIOUS_EFFECT_PARENT_MARKER) {
-                                previous_effect_parent = static_cast<std::uint32_t>(value);
-                            }
+    std::vector<std::pair<std::uint64_t, std::uint32_t>> pieces;
+    int taken_first = -1;  // the next strip's images in `uploads`
+    std::array<display_list::Vertex, display_list::kMostStripVertices> vertices{};
+    display_list::Strip pending;
 
-                            if ((value >> 48) == renderer::GifInterpreter::kWorldMarker
-                                && !strips_at_world) {
-                                strips_at_world = strips->size();
-                            }
+    void gif(const std::uint8_t* bytes, std::uint32_t n) {
+        packets.insert(packets.end(), bytes, bytes + n);
+    }
 
-                            const std::uint64_t marker = value >> 48;
-                            const bool shrubs_started =
-                                marker == OPENRAC_WORLD_SHRUBS_MARKER && strips_at_world;
+    std::uint64_t gif_size() const { return packets.size(); }
 
-                            // The first scenery marker closes the early effects pass.
-                            if (!strips_after_early_effects
-                                && (shrubs_started || marker == OPENRAC_WORLD_MOBYS_MARKER)) {
-                                strips_after_early_effects = strips->size();
-                            }
+    void quad_mark(std::uint32_t marker, std::uint64_t test, std::uint64_t zbuf, bool zbuf_seen) {
+        quad_marks.push_back({marker, test, zbuf, zbuf_seen});
+    }
 
-                            if ((value >> 48) == renderer::GifInterpreter::kMobyMarker
-                                && texture_mobys != nullptr) {
-                                // Mobys drawn while the frame is a buffer narrower than the
-                                // picture go into a texture (the cockpit screen's Fizzwidget,
-                                // 256 x 256 at page 0x1DF), whatever their camera's field of view.
-                                texture_mobys->push_back(
-                                    {static_cast<std::uint32_t>(value),
-                                     static_cast<std::uint32_t>(value >> 32) & 0xFFFFu,
-                                     frame_width[(reg_prim >> 9) & 1] < 512}
-                                );
-                            }
-                            if ((value >> 48) == OPENRAC_EFFECT_QUAD_MARKER) {
-                                if (quad_marks != nullptr) {
-                                    quad_marks->push_back(
-                                        {static_cast<std::uint32_t>(value),
-                                         contexts[0].test,
-                                         contexts[0].zbuf,
-                                         contexts[0].zbuf_seen}
-                                    );
-                                }
-                            } else if ((value >> 48) == 0x5754) {
-                                surface = static_cast<std::uint32_t>(value);
-                                uv_motion = {};
-                                uv_offsets = {};
-                            } else if ((value >> 48) == 0x5755) {
-                                const auto field = static_cast<unsigned>((value >> 32) & 0xFFFF);
-                                const auto bits = static_cast<std::uint32_t>(value);
-                                if (field == 0) {
-                                    uv_motion.enabled = true;
-                                    uv_motion.amplitude = std::bit_cast<float>(bits);
-                                } else if (field == 1) {
-                                    uv_motion.phase = bits;
-                                } else if (field < 6) {
-                                    uv_offsets[field - 2] = std::bit_cast<float>(bits);
-                                }
-                            }
-                            break;
-                        }
-                        case 0x50:
-                            reg_bitbltbuf = value;
-                            break;
-                        case 0x52:
-                            reg_trxreg = value;
-                            break;
-                        case 0x53:
-                            if ((value & 3) == 0) {
-                                start_image();
-                            }
-                            break;
-                        case 0x06:
-                        case 0x07:
-                            contexts[(address & 0xFF) - 0x06].tex0 = value;
-                            break;
-                        case 0x08:
-                        case 0x09:
-                            contexts[(address & 0xFF) - 0x08].clamp = value;
-                            break;
-                        case 0x14:
-                        case 0x15:
-                            contexts[(address & 0xFF) - 0x14].tex1 = value;
-                            break;
-                        case 0x00:
-                            reg_prim = value;
-                            break;
-                        case 0x3D:
-                            reg_fogcol = value;
-                            break;
-                        case 0x42:
-                        case 0x43:
-                            contexts[(address & 0xFF) - 0x42].alpha = value;
-                            break;
-                        case 0x47:
-                        case 0x48:
-                            contexts[(address & 0xFF) - 0x47].test = value;
-                            break;
-                        case 0x4E:
-                        case 0x4F:
-                            contexts[(address & 0xFF) - 0x4E].zbuf = value;
-                            contexts[(address & 0xFF) - 0x4E].zbuf_seen = true;
-                            break;
-                        case 0x4C:
-                        case 0x4D:
-                            frame_width[(address & 0xFF) - 0x4C] =
-                                static_cast<std::uint32_t>((value >> 16) & 0x3F) * 64;
-                            // A FRAME away from the draw buffer (page 0) and the display buffer (page
-                            // 0x70): the first render to a texture.
-                            if (first_offscreen != nullptr && *first_offscreen == SIZE_MAX
-                                && (value & 0x1FF) != 0 && (value & 0x1FF) != 0x70) {
-                                *first_offscreen = direct_at;
-                            }
-                            break;
-                        default:
-                            break;
-                    }
-                }
-            } else if (flg == 1) {
-                p += ((static_cast<std::size_t>(nloop) * nreg + 1) / 2) * 16;
-            } else {
-                const std::size_t bytes = std::min(static_cast<std::size_t>(nloop) * 16, size - p);
-                // Image data runs on into the next DIRECT only for a transfer the game opened (as
-                // the direct renderer reads it): without one this is not GIF data, and the next
-                // DIRECT is read from its first tag.
-                const bool open = filling != kNoImage && images[filling].bytes < filling_bytes;
-                image_left = open ? static_cast<std::size_t>(nloop) * 16 - bytes : 0;
-                if (open) {
-                    fill(d + p, bytes);
-                }
-                p += bytes;
+    void texture_mobys(std::uint32_t first, std::uint32_t count, bool narrow) {
+        marked_mobys.push_back({first, count, narrow});
+    }
+
+    std::uint32_t start_image(const display_list::Image& image) {
+        images.push_back({image, pieces.size(), 0, 0, std::nullopt});
+        return static_cast<std::uint32_t>(images.size() - 1);
+    }
+
+    void fill(std::uint32_t image, std::uint64_t at, std::uint32_t bytes) {
+        pieces.emplace_back(at, bytes);
+        ++images[image].piece_count;
+        images[image].bytes += bytes;
+    }
+
+    std::uint32_t image_bytes(std::uint32_t image) const { return images[image].bytes; }
+
+    bool latest_image(std::uint32_t dbp, std::uint32_t& index) const {
+        for (std::size_t i = images.size(); i-- > 0;) {
+            if (images[i].image.dbp == dbp) {
+                index = static_cast<std::uint32_t>(i);
+                return true;
             }
         }
-    };
-    const auto origin = [&](std::size_t offset) -> std::uint32_t {
-        const auto it = std::upper_bound(
-            origins.begin(), origins.end(), offset, [](std::size_t o, const auto& run) {
-                return o < run.first;
+        return false;
+    }
+
+    // The image's bytes so far, the first time a strip takes it; the same upload each time after.
+    void take_image(std::uint32_t index) {
+        Sent& sent = images[index];
+        if (!sent.taken) {
+            renderer::ImageUpload upload;
+            upload.dbp = sent.image.dbp;
+            upload.dbw = sent.image.dbw;
+            upload.dpsm = static_cast<std::uint8_t>(sent.image.dpsm);
+            upload.width = sent.image.width;
+            upload.height = sent.image.height;
+            upload.data.reserve(sent.bytes);
+            for (std::size_t i = 0; i < sent.piece_count; ++i) {
+                const auto& [at, bytes] = pieces[sent.first_piece + i];
+                upload.data.insert(
+                    upload.data.end(), packets.begin() + at, packets.begin() + at + bytes
+                );
             }
+            sent.taken = std::move(upload);
+        }
+        if (taken_first < 0) {
+            taken_first = static_cast<int>(uploads.size());
+        }
+        uploads.push_back(*sent.taken);
+    }
+
+    display_list::Vertex* strip(const display_list::Strip& s, std::uint32_t) {
+        pending = s;
+        return vertices.data();
+    }
+
+    void strip_done() {
+        const auto first = static_cast<std::uint32_t>(strip_vertices.size());
+        strip_vertices.resize(first + pending.count);
+        std::memcpy(
+            strip_vertices.data() + first, vertices.data(), pending.count * sizeof(vertices[0])
         );
-        return it == origins.begin()
-                   ? 0
-                   : std::prev(it)->second
-                         + static_cast<std::uint32_t>(offset - std::prev(it)->first);
-    };
-    std::size_t at = 0;
-    while (at + 4 <= vif.size()) {
-        const auto code = byte_order::read_little_endian<std::uint32_t>(vif.data() + at);
-        at += 4;
-        const std::uint32_t command = (code >> 24) & 0x7F;
-        const std::uint32_t imm = code & 0xFFFF;
-        const std::uint32_t num = (code >> 16) & 0xFF;
-        if (command == 0x20) {
-            at += 4;
-        } else if (command == 0x30 || command == 0x31) {
-            at += 16;
-        } else if (command == 0x4A) {
-            const std::size_t size = std::size_t{num == 0 ? 256u : num} * 8;
-            if (covering && at + size <= vif.size()) {
-                draw_coverage::program(imm, {vif.data() + at, size});
-            }
-            at += size;
-        } else if (command == 0x50 || command == 0x51) {
-            const std::size_t size = std::size_t{imm == 0 ? 65536u : imm} * 16;
-            if (at + size > vif.size()) {
-                break;
-            }
-            // Each DIRECT's data stays a DIRECT of its own (NOP NOP NOP DIRECT, then the data), so
-            // the direct renderer reads every one from its first tag.
-            // In the console's byte order, as the data after it is and the direct renderer reads.
-            const std::uint32_t head[4] =
-                {0, 0, 0, byte_order::from_little_endian(0x50000000u | (imm & 0xFFFF))};
-            direct_at = gif.size();
-            // The world's marker (renderer::GifInterpreter::kWorldMarker): one PACKED A+D write to
-            // the NOP register, put where the game's terrain pass runs.
-            if (world_marker != nullptr && *world_marker == SIZE_MAX && imm == 2) {
-                const auto value =
-                    byte_order::read_little_endian<std::uint64_t>(vif.data() + at + 16);
-                const auto address =
-                    byte_order::read_little_endian<std::uint64_t>(vif.data() + at + 24);
-                if ((address & 0xFF) == 0x7F
-                    && (value >> 48) == renderer::GifInterpreter::kWorldMarker) {
-                    *world_marker = direct_at;
-                }
-            }
-            // The first moby marker (renderer::GifInterpreter::kMobyMarker): where the game drew
-            // mobys of a list of their own (GameProfile::own_mobys_split_the_2d).
-            if (moby_marker != nullptr && *moby_marker == SIZE_MAX && imm == 2) {
-                const auto value =
-                    byte_order::read_little_endian<std::uint64_t>(vif.data() + at + 16);
-                const auto address =
-                    byte_order::read_little_endian<std::uint64_t>(vif.data() + at + 24);
-                if ((address & 0xFF) == 0x7F
-                    && (value >> 48) == renderer::GifInterpreter::kMobyMarker) {
-                    *moby_marker = direct_at;
-                }
-            }
-            gif.insert(
-                gif.end(),
-                reinterpret_cast<const std::uint8_t*>(head),
-                reinterpret_cast<const std::uint8_t*>(head) + sizeof(head)
-            );
-            gif.insert(gif.end(), vif.data() + at, vif.data() + at + size);
-            if (strips != nullptr) {
-                track_direct(vif.data() + at, size);
-            }
-            at += size;
-        } else if (command >= 0x60) {
-            const std::uint32_t vn = (command >> 2) & 3;
-            const std::uint32_t vl = command & 3;
-            const std::uint32_t bits = vl == 0 ? 32 : vl == 1 ? 16 : vl == 2 ? 8 : 16;
-            const std::uint32_t count = num == 0 ? 256 : num;
-            const std::uint32_t components = vl == 3 ? 1 : vn + 1;
-            const std::size_t size = ((count * components * bits + 31) / 32) * 4;
-            if (covering && at + size <= vif.size()) {
-                draw_coverage::unpack(
-                    imm & 0x3FF, vn, vl, count, origin(at), {vif.data() + at, size}
-                );
-            }
-            if (strips != nullptr && at + size <= vif.size()) {
-                const std::uint32_t address = imm & 0x3FF;
-                const std::uint8_t* data = vif.data() + at;
-                if (vn == 3 && vl == 0 && count == 1 && address == 0) {
-                    // A strip's GIF tag: a triangle strip (PRIM 4) of NLOOP vertices.
-                    const auto tag = byte_order::read_little_endian<std::uint64_t>(data);
-                    strip_tag = ((tag >> 47) & 7) == 4 && (tag & 0x7FFF) >= 3;
-                    strip_count = static_cast<std::uint32_t>(tag & 0x7FFF);
-                    second_texture = ((tag >> 56) & 1) != 0;
-                    // PRIM's FGE (bit 5): the tag's PRIM when PRE is set, else the register's.
-                    const std::uint64_t prim = ((tag >> 46) & 1) != 0 ? tag >> 47 : reg_prim;
-                    strip_fog = ((prim >> 5) & 1) != 0;
-                    strip_context = ((prim >> 9) & 1) != 0;
-                    strip_blend_disabled = ((tag >> 46) & 1) != 0 && ((prim >> 6) & 1) == 0;
-                    strip_st = strip_rgba = strip_xyz = nullptr;
-                } else if (strip_tag && address == 1 && vn == 1 && vl == 0
-                           && count == strip_count) {
-                    strip_st = data;
-                } else if (strip_tag && address == 2 && vn == 3 && vl == 2
-                           && count == strip_count) {
-                    strip_rgba = data;
-                } else if (strip_tag && address == 3 && vn == 2 && vl == 0
-                           && count == strip_count) {
-                    strip_xyz = data;
-                }
-                if (vn == 3 && vl == 0) {
-                    for (std::uint32_t q = 0; q < count; ++q) {
-                        const std::uint32_t at_vu = (address + q) & 0x3FF;
-                        if (at_vu >= 0x3AC && at_vu <= 0x3AF) {
-                            const std::uint32_t i = at_vu - 0x3AC;
-                            byte_order::copy_little_endian(&vu_fog[i * 4], data + q * 16, 4);
-                            vu_fog_set |= 1u << i;
-                        }
-                    }
-                }
-            }
-            at += size;
-        } else if ((command == 0x14 || command == 0x15 || command == 0x17)
-                   && before_world != nullptr && *before_world == SIZE_MAX) {
-            // The first VU1 program the frame starts: the 2D data so far comes before the world.
-            *before_world = gif.size();
-        }
-        if ((command == 0x14 || command == 0x15 || command == 0x17) && strips != nullptr) {
-            const std::size_t strips_before = strips->size();
-            const Context& gs = contexts[strip_tag && strip_context ? 1 : 0];
-            if (strip_tag && strip_st != nullptr && strip_rgba != nullptr && strip_xyz != nullptr) {
-                renderer::EffectStrip strip;
-                strip.first = static_cast<std::uint32_t>(strip_vertices->size());
-                strip.count = strip_count;
-                strip.tex0 = gs.tex0;
-                strip.tex1 = gs.tex1;
-                strip.clamp = gs.clamp;
-                strip.alpha = gs.alpha;
-                strip.test = gs.test;
-                strip.z_masked = gs.zbuf_seen && ((gs.zbuf >> 32) & 1) != 0;
-                strip.z_written = gs.zbuf_seen && ((gs.zbuf >> 32) & 1) == 0;
-                strip.blend_disabled = strip_blend_disabled;
-                strip.surface = surface;
-                strip.previous_parent = previous_effect_parent;
-                strip.uv_motion = uv_motion;
-                static const bool& strip_fog_off = stats::probe(
-                    "OPENRAC_STRIP_FOG_OFF", "reference: the effect strips drawn without the GS fog"
-                );
-                if (strip_fog && (vu_fog_set & 0xD) == 0xD && !strip_fog_off) {
-                    // UpdateViewContext's terms (renderer/world/fog.h): the slope per integer unit
-                    // is fog_mul over the near plane, the offset fog_add.
-                    const float fog_mul = std::bit_cast<float>(vu_fog[3]);
-                    strip.fogged = true;
-                    strip.fog =
-                        {(1.0f / renderer::world::kNear) * fog_mul,
-                         std::bit_cast<float>(vu_fog[11]),
-                         std::bit_cast<float>(vu_fog[12]),
-                         std::bit_cast<float>(vu_fog[13])};
-                    strip.fog_colour = static_cast<std::uint32_t>(reg_fogcol & 0xFFFFFF);
-                }
-                const auto uv_at = second_texture ? 2u : 0u;
-                strip.uv_motion.offset = {uv_offsets[uv_at], uv_offsets[uv_at + 1]};
-                if (second_texture) {
-                    strip.uv_motion.amplitude = -strip.uv_motion.amplitude;
-                }
-                if (uploads != nullptr) {
-                    const std::uint32_t tbp = static_cast<std::uint32_t>(gs.tex0 & 0x3FFF);
-                    const std::uint32_t cbp = static_cast<std::uint32_t>((gs.tex0 >> 37) & 0x3FFF);
-                    for (const std::uint32_t block : {cbp, tbp}) {
-                        const auto found =
-                            std::find_if(images.begin(), images.end(), [&](const Sent& sent) {
-                                return sent.image.dbp == block;
-                            });
-                        if (found != images.end() && found->bytes > 0) {
-                            if (strip.uploads < 0) {
-                                strip.uploads = static_cast<int>(uploads->size());
-                            }
-                            if (found->image.data.empty()) {
-                                found->image.data.reserve(found->bytes);
-                                for (std::size_t i = 0; i < found->piece_count; ++i) {
-                                    const auto& [from, bytes] = pieces[found->first_piece + i];
-                                    found->image.data.insert(
-                                        found->image.data.end(), from, from + bytes
-                                    );
-                                }
-                            }
-                            uploads->push_back(found->image);
-                            strip.upload_count++;
-                        }
-                    }
-                }
-                for (std::uint32_t k = 0; k < strip_count; ++k) {
-                    renderer::EffectVertex v;
-                    byte_order::copy_little_endian(&v.x, strip_xyz + k * 12, 3);
-                    byte_order::copy_little_endian(&v.s, strip_st + k * 8, 2);
-                    v.rgba = byte_order::read_little_endian<std::uint32_t>(strip_rgba + k * 4);
-                    strip_vertices->push_back(v);
-                }
-                strips->push_back(strip);
-            }
-            if (covering) {
-                draw_coverage::start(
-                    command, imm, strips->size() > strips_before, gs.alpha, gs.test, gs.tex0
-                );
-            }
-            strip_tag = false;
-        }
+        strip_list.push_back(effect_strip(pending, first, taken_first, fog_off));
+        taken_first = -1;
     }
-    // Keep the early effects below the scenery, including partially blended surface layers.
-    if (strips != nullptr && strips_after_early_effects) {
-        const std::size_t from = strips_at_world.value_or(strips_at_start);
 
-        // Mark only strips collected in this display list.
-        for (std::size_t i = from; i < *strips_after_early_effects && i < strips->size(); ++i) {
-            (*strips)[i].before_mobys = true;
+    std::uint32_t strips() const { return static_cast<std::uint32_t>(strip_list.size()); }
+
+    void before_mobys(std::uint32_t from, std::uint32_t to) {
+        for (std::uint32_t i = from; i < to; ++i) {
+            strip_list[i].before_mobys = true;
         }
     }
-    gif_room = gif.size();
-    return gif;
+
+    // Where the byte at `position` of the list's VIF data was in game memory (the scratchpad's as
+    // 0x70000000 on).
+    std::uint32_t origin(std::uint64_t position) const {
+        for (const display_list::Run& run : runs) {
+            if (position < run.bytes) {
+                return run.address + static_cast<std::uint32_t>(position);
+            }
+            position -= run.bytes;
+        }
+        return 0;
+    }
+
+    bool covering() const { return coverage; }
+
+    void program(std::uint32_t imm, const std::uint8_t* data, std::uint32_t n) {
+        draw_coverage::program(imm, {data, n});
+    }
+
+    void unpack(
+        std::uint32_t address, std::uint32_t vn, std::uint32_t vl, std::uint32_t count,
+        std::uint64_t position, const std::uint8_t* data, std::uint32_t n
+    ) {
+        draw_coverage::unpack(address, vn, vl, count, origin(position), {data, n});
+    }
+
+    void start(
+        std::uint32_t command, std::uint32_t imm, bool made, std::uint64_t alpha,
+        std::uint64_t test, std::uint64_t tex0
+    ) {
+        draw_coverage::start(command, imm, made, alpha, test, tex0);
+    }
+};
+
+// The 2D path of the list from `chain`, and what else the walk finds in it.
+struct ListWalk {
+    std::vector<std::uint8_t> gif;
+    display_list::Found found;
+};
+
+ListWalk direct_packets(
+    std::span<const std::uint8_t> ram,
+    std::uint32_t chain,
+    std::vector<renderer::EffectVertex>& strip_vertices,
+    std::vector<renderer::EffectStrip>& strips,
+    std::vector<renderer::ImageUpload>& uploads,
+    std::vector<QuadMark>& quad_marks,
+    std::vector<State::MarkedMobys>& texture_mobys
+) {
+    const ListMemory memory{ram};
+    // The lists start with the room the last ones took: grown from nothing they doubled their way
+    // to megabytes each tick, with a copy a doubling.
+    thread_local std::size_t run_room = 0;
+    thread_local std::size_t gif_room = 0;
+    std::vector<display_list::Run> runs;
+    runs.reserve(run_room);
+    const bool whole = display_list::follow_chain(memory, chain, [&](const display_list::Run& run) {
+        runs.push_back(run);
+    });
+    if (!whole) {
+        static bool noted = false;
+        if (!noted) {
+            noted = true;
+            log::warn("display list from {:#x} runs past {} bytes: a looping chain, cut", chain,
+                      ram.size());
+        }
+    }
+    run_room = runs.size();
+    if (const std::optional<std::string> dump = env_string(env::Var::DumpVif)) {
+        if (std::FILE* f = std::fopen(dump->c_str(), "wb")) {
+            std::vector<std::uint8_t> bytes;
+            for (const display_list::Run& run : runs) {
+                bytes.resize(run.bytes);
+                memory.read(bytes.data(), run.address, run.bytes);
+                std::fwrite(bytes.data(), 1, bytes.size(), f);
+            }
+            std::fclose(f);
+        }
+    }
+
+    ListWalk walk;
+    walk.gif.reserve(gif_room);
+    static const bool& strip_fog_off = stats::probe(
+        "OPENRAC_STRIP_FOG_OFF", "reference: the effect strips drawn without the GS fog"
+    );
+    ListOut out{walk.gif, strip_vertices, strips, uploads, quad_marks, texture_mobys, runs};
+    out.coverage = draw_coverage::armed();
+    out.fog_off = strip_fog_off;
+    thread_local std::array<std::uint8_t, display_list::kWindowBytes> window;
+    display_list::Stream<ListMemory> stream(
+        memory, runs.data(), static_cast<std::uint32_t>(runs.size()), window.data(),
+        static_cast<std::uint32_t>(window.size())
+    );
+    walk.found = display_list::parse(stream, out);
+    gif_room = walk.gif.size();
+    return walk;
 }
 
 // The inverse of a view matrix (a rotation and a translation, column-major).
@@ -2635,27 +2313,21 @@ TickPackets capture_2d_path(
     const std::uint32_t shown = sent_chain ? chain : g->profile->shown_chain(ram, level);
     std::vector<renderer::EffectVertex> strip_vertices;
     std::vector<renderer::EffectStrip> strips;
-    std::size_t before_world = SIZE_MAX;
-    std::size_t first_offscreen = SIZE_MAX;
-    std::size_t world_marker = SIZE_MAX;
-    std::size_t moby_marker = SIZE_MAX;
     std::vector<QuadMark> quad_marks;
     g->texture_mobys.clear();
     renderer::g_quads_sample_targets = g->profile->own_mobys_into_narrow_buffers();
     draw_coverage::begin_tick(level, g->index);
-    std::vector<std::uint8_t> packets = direct_packets(
-        ram,
-        shown,
-        &strip_vertices,
-        &strips,
-        &g->effect_uploads,
-        &before_world,
-        &first_offscreen,
-        &world_marker,
-        &moby_marker,
-        &quad_marks,
-        &g->texture_mobys
+    ListWalk walk = direct_packets(
+        ram, shown, strip_vertices, strips, g->effect_uploads, quad_marks, g->texture_mobys
     );
+    std::vector<std::uint8_t> packets = std::move(walk.gif);
+    const auto at = [](std::uint64_t offset) {
+        return offset == display_list::kNone ? SIZE_MAX : static_cast<std::size_t>(offset);
+    };
+    std::size_t before_world = at(walk.found.before_world);
+    const std::size_t first_offscreen = at(walk.found.first_offscreen);
+    const std::size_t world_marker = at(walk.found.world_marker);
+    const std::size_t moby_marker = at(walk.found.moby_marker);
     // The effect quads the list marks (openrac_game_effect_quad_marker) take the TEST and ZBUF in
     // effect there: Going Commando's flight sparks and flames test alpha GEQUAL 0x60, and the
     // pixels that pass write Z. A list of this tick marks this tick's quads. Going Commando's list
