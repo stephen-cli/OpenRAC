@@ -76,9 +76,22 @@ std::atomic<unsigned> g_answer_generation{0};
 std::mutex g_known_lock;
 std::atomic<bool> g_known_kept{false};
 
+// Where a folded wrapper's place calls (openrac_guest_function), kept like those: the place in an
+// entry's high half and its target in the low half; 0 is no entry. The target is read from the
+// level's program in memory, which stays as it is until the overlay changes.
+constexpr unsigned kWrapperKnownBits = 9;
+std::uint64_t g_wrapper_known[1u << kWrapperKnownBits] = {};
+
+std::uint32_t wrapper_known_slot(gaddr address) {
+    return static_cast<std::uint32_t>(address * 0x9E3779B1u) >> (32 - kWrapperKnownBits);
+}
+
 void forget_known() {
     const std::scoped_lock hold(g_known_lock);
     g_answer_generation.fetch_add(1, std::memory_order_relaxed);
+    for (std::uint64_t& entry : g_wrapper_known) {
+        entry = 0;
+    }
     for (std::uint64_t& entry : openrac_relocate_known) {
         entry = 0;
     }
@@ -126,6 +139,17 @@ void keep_function_known(gaddr address, openrac_host_fn fn, unsigned generation)
     if (generation == g_answer_generation.load(std::memory_order_relaxed)) {
         openrac_function_known[openrac_function_known_slot(address)] =
             std::uint64_t{address} << 32 | static_cast<std::uint32_t>(host);
+    }
+}
+
+// Keeps the target of the folded wrapper at `address`.
+void keep_wrapper_known(gaddr address, gaddr target, unsigned generation) {
+    if (!g_known_kept.load(std::memory_order_relaxed) || address == 0 || target == 0) {
+        return;
+    }
+    const std::scoped_lock hold(g_known_lock);
+    if (generation == g_answer_generation.load(std::memory_order_relaxed)) {
+        g_wrapper_known[wrapper_known_slot(address)] = std::uint64_t{address} << 32 | target;
     }
 }
 
@@ -704,6 +728,11 @@ openrac_host_fn openrac_guest_function(gaddr address) {
 #if defined(__lv2ppu__)
     const unsigned generation = g_answer_generation.load(std::memory_order_relaxed);
     const gaddr asked = address;
+    // A folded wrapper's place whose target is kept: the target's function, as below.
+    if (const std::uint64_t known = g_wrapper_known[wrapper_known_slot(address)];
+        static_cast<gaddr>(known >> 32) == address && known != 0) {
+        return openrac_guest_function_known(static_cast<gaddr>(known));
+    }
 #endif
     if (const Entry* e = find(address)) {
         // A folded wrapper (addiu sp, -16; sq ra; jal T; nop; lq ra; jr ra; addiu sp, 16): this
@@ -726,9 +755,10 @@ openrac_host_fn openrac_guest_function(gaddr address) {
         openrac_guest_last_entry = address;
         openrac_guest_last_fn = e->fn;
 #if defined(__lv2ppu__)
-        // A folded wrapper's place is read from the program each time.
         if (address == asked) {
             keep_function_known(address, e->fn, generation);
+        } else {
+            keep_wrapper_known(asked, address, generation);
         }
 #endif
         return e->fn;
