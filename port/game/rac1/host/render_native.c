@@ -154,6 +154,7 @@ static void mark_drawn_mobys(gaddr first, int count) {
         if (m - first >= 0x100u * (openrac_guest_ram_size > GUEST_RAM_SIZE ? 32768u : 4096u)) {
             break;
         }
+        RAC1_MOBY_ROW_AHEAD(m);
         const int8_t state = GREF(int8_t, m + 0x20);
         if (state == -1) {
             break;  // the end marker

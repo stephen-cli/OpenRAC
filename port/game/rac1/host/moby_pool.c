@@ -321,10 +321,16 @@ static struct {
 } last_run = {0xFFFFFFFFu, 0, {0, 0, 0}, {0}};
 
 static int8_t* run_slots;
+/* One past the last slot noted since the notes were cleared: the next run list clears that far
+ * (clearing all 32,768 for each list wrote 32 KB of memory every update). */
+static int run_noted = RUN_SLOTS;
 
 static void run_note(int idx, int8_t how) {
     if (run_slots != NULL && idx >= 0 && idx < RUN_SLOTS) {
         run_slots[idx] = how;
+        if (idx >= run_noted) {
+            run_noted = idx + 1;
+        }
     }
 }
 
@@ -350,7 +356,8 @@ gaddr func_0020E6B8(void) {
         openrac_guest_read_words(
             last_run.camera, OPENRAC_DATA(CAMERA_BLOCK) + 0x140, sizeof(last_run.camera) / 4
         );
-        memset(last_run.ran, -1, sizeof last_run.ran);
+        memset(last_run.ran, -1, (size_t)run_noted);
+        run_noted = 0;
         run_slots = last_run.ran;
     }
     /* The console's arena keeps retail's 224 slots; only an expanded one uses all 256. */
@@ -387,6 +394,7 @@ gaddr func_0020E6B8(void) {
     for (;;) {
         const int st = GREF(signed char, cur + 0x100 + MOBY_STATE);
         cur += 0x100;
+        RAC1_MOBY_ROW_AHEAD(cur);
         idx++;
         /* A negative state is a free or dead slot; 0xFF marks the array's end. */
         if (st < 0) {

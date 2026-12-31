@@ -1814,6 +1814,20 @@ within the runs' spread, the paths the same (the docks' on its recording, Kerwan
 the tick waits for it only there (0.1 to 0.6 ms a tick). By the run's own clock the docks read
 54.5 pictures a second with it and 53.8 without.
 
+### The moby table's scans ask for their rows ahead (2027-01-01)
+
+Two scans read every moby of the level each update: the run list
+(`rac1/host/moby_pool.c`, `func_0020E6B8`) and MobyProc's drawn test
+(`rac1/host/render_native.c`, `mark_drawn_mobys`). Rilgar's 1,600 mobys of 0x100 bytes are most
+of the second-level cache, the update between two scans fills it with other things, and the
+console's processor fetches nothing ahead by itself: a scan waited for each moby's row longer than
+it worked on it. Each now asks for the row four mobys on (`RAC1_MOBY_ROW_AHEAD`, `rac1.h`), as
+the frame's own read of the table does (`rac1/game_state.cpp`). Timed in one build that took the
+old and the new way in turn, call by call, on the docks: a run list 337 microseconds against 180
+(425 against 223 where the level holds most), the drawn test of the whole table 382 against 181.
+The run list's notes of what it did with each slot (`rac1_moby_run`) are cleared as far as the
+last list wrote them, not all 32,768 each update.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

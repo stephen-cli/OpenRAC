@@ -154,6 +154,17 @@ int rac1_moby_gate(gaddr moby, int phase);
 void rac1_stand_in_end(gaddr moby);
 int rac1_stand_in_on(void);
 int rac1_moby_eyes(const float** xyz);
+
+/* The row of the level's moby table four mobys on from `m`, asked for while a scan of the table
+ * looks at `m` (the run list's, MobyProc's drawn test): a level's mobys (1,600 of 0x100 bytes on
+ * Rilgar) are most of the PS3's second-level cache, and its processor fetches nothing ahead by
+ * itself, so a scan waited for each row longer than it worked on it (337 against 180
+ * microseconds a run list there). A hint only: nothing is read. */
+#if defined(__GNUC__)
+#define RAC1_MOBY_ROW_AHEAD(m) __builtin_prefetch(G((gaddr)(m) + 0x400u + 0x20u))
+#else
+#define RAC1_MOBY_ROW_AHEAD(m) ((void)(m))
+#endif
 int game_rac1_expanded_ram(void);
 void game_rac1_warn_moby_grid_full(void);
 gaddr rac1_expanded_grid_base(void);
