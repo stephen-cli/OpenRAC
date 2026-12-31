@@ -64,24 +64,36 @@ int g_held = -1;         // the set a tick's pictures are drawn from
 int g_written = 0;       // the set of the job queued last
 bool g_pending = false;  // a job is queued and not yet waited for
 
+// A mobys job's rooms, for a table of `rows`: read whole before the next job is queued.
+struct MobyRooms {
+    Room mobys, gates, outcome;
+    std::uint32_t rows = 0;
+};
+
+MobyRooms g_moby_rooms;
+bool g_mobys_pending = false;  // a mobys job is queued and not yet waited for
+
 std::uint32_t address(const volatile void* memory) {
     return static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(memory));
 }
 
 // A job is whole in memory before the count that names it is: the SPU acts on the count alone.
-void tell(std::uint32_t queued) {
+// `count`: the kind's (ListQueue::queued or mobys_queued), which is one more.
+void tell(std::uint32_t ListQueue::* count) {
     __asm__ volatile("sync");
-    static_cast<volatile ListQueue&>(g_queue).queued = queued;
+    volatile ListQueue& queue = g_queue;
+    queue.*count = queue.*count + 1;
     __asm__ volatile("sync");
 }
 
-// Whether the SPU has done `queued` jobs, within `ticks` of the time base.
-bool wait(std::uint32_t queued, std::uint64_t ticks) {
+// Whether the SPU has done `queued` jobs of the kind counted at `word` of the done line, within
+// `ticks` of the time base.
+bool wait(ListDoneWord word, std::uint32_t queued, std::uint64_t ticks) {
     const std::uint64_t give_up = __builtin_ppc_get_timebase() + ticks;
     // The wait leaves the core to the render thread: this thread at the low priority of the two.
     __asm__ volatile("or 1,1,1");
     bool answered = true;
-    while (g_done[kListsDone] != queued) {
+    while (g_done[word] != queued) {
         if (__builtin_ppc_get_timebase() > give_up) {
             answered = false;
             break;
@@ -107,49 +119,65 @@ void end_thread(bool answering) {
     sysSpuImageClose(&w.image);
     w.started = false;
     g_pending = false;
+    g_mobys_pending = false;
 }
 
-// What the jobs came to, every 600, in the log.
+// What a kind's jobs came to, every 600, in the log: `left` what was left to the PPU of each (a
+// list: the whole walk; a table: so many mobys).
 struct Report {
+    const char* jobs_of;
+    const char* left_of;
+    ListDoneWord time;
     std::uint32_t jobs = 0;
     std::uint32_t to_ppu = 0;
     std::uint64_t waited = 0;
     std::uint32_t at_work = 0;
 };
 
-Report g_report;
+Report g_report{"lists", "", kListsTime};
+Report g_mobys_report{"mobys", " mobys", kMobysTime};
 
-void report(std::uint64_t waited, bool walked) {
+void report(Report& r, std::uint64_t waited, std::uint32_t left) {
     constexpr std::uint32_t kJobsALine = 600;
-    Report& r = g_report;
     ++r.jobs;
     r.waited += waited;
-    r.to_ppu += walked ? 0 : 1;
+    r.to_ppu += left;
     if (r.jobs < kJobsALine) {
         return;
     }
     const double ticks_a_ms = static_cast<double>(g_worker.ticks_a_second) / 1000.0;
-    const std::uint32_t at_work = g_done[kListsTime];
+    const std::uint32_t at_work = g_done[r.time];
     log::verbose(
-        "lists: {} jobs: ms a job: {:.2f} the SPU at work, {:.2f} waited for; {} left to the PPU",
+        "{}: {} jobs: ms a job: {:.2f} the SPU at work, {:.2f} waited for; {}{} left to the PPU",
+        r.jobs_of,
         r.jobs,
         static_cast<double>(at_work - r.at_work) / ticks_a_ms / r.jobs,
         static_cast<double>(r.waited) / ticks_a_ms / r.jobs,
-        r.to_ppu
+        r.to_ppu,
+        r.left_of
     );
-    r = Report{};
+    r.jobs = r.to_ppu = 0;
+    r.waited = 0;
     r.at_work = at_work;
 }
 
-// The job at work done, or the SPU given up on.
-bool finish_job() {
-    // A list takes the SPU a millisecond or two.
-    if (wait(g_queue.queued, g_worker.ticks_a_second / 10)) {
+// The job at work of the kind counted at `word` done, or the SPU given up on.
+bool finish_job(ListDoneWord word, std::uint32_t queued) {
+    // A list takes the SPU a millisecond or two, a level's mobys less.
+    if (wait(word, queued, g_worker.ticks_a_second / 10)) {
         return true;
     }
-    log::warn("lists: the SPU did not answer; the PPU walks the display lists from now");
+    log::warn("lists: the SPU did not answer; the PPU walks the display lists and reads the mobys "
+              "from now");
     end_thread(false);
     return false;
+}
+
+// Waits for a job of the kind counted at `word` that is still at work.
+void settle(ListDoneWord word, std::uint32_t queued) {
+    if (g_worker.started && g_done[word] != queued) {
+        finish_job(word, queued);
+    }
 }
 
 // A quarter more than `count`, a whole number of `whole`.
@@ -205,12 +233,13 @@ bool start_list_worker(std::string& why) {
     }
     w.started = true;
     g_pending = false;
+    g_mobys_pending = false;
     // A list of no tags: the SPU is there when it has walked it.
     alignas(128) static std::uint8_t first_log[128];
     g_queue.job = ListJob{};
     g_queue.job.log = address(first_log);
-    tell(g_queue.queued + 1);
-    if (!wait(g_queue.queued, 2 * w.ticks_a_second)) {
+    tell(&ListQueue::queued);
+    if (!wait(kListsDone, g_queue.queued, 2 * w.ticks_a_second)) {
         why = "the SPU thread does not answer";
         end_thread(false);
         return false;
@@ -225,13 +254,12 @@ void stop_list_worker() {
 }
 
 void settle_list() {
-    if (g_worker.started && g_done[kListsDone] != g_queue.queued) {
-        finish_job();
-    }
+    settle(kMobysDone, g_queue.mobys_queued);
+    settle(kListsDone, g_queue.queued);
 }
 
 bool queue_list(std::span<const std::uint8_t> ram, std::uint32_t chain) {
-    settle_list();  // a list never shown: its rooms are given again
+    settle(kListsDone, g_queue.queued);  // a list never shown: its rooms are given again
     if (!g_worker.started) {
         return false;
     }
@@ -261,7 +289,7 @@ bool queue_list(std::span<const std::uint8_t> ram, std::uint32_t chain) {
     job.log = address(rooms.log.get());
     job.log_room = rooms.log_room;
     g_queue.job = job;
-    tell(g_queue.queued + 1);
+    tell(&ListQueue::queued);
     g_pending = true;
     return true;
 }
@@ -272,7 +300,7 @@ bool wait_list(ListRooms& taken) {
     }
     g_pending = false;
     const std::uint64_t began = __builtin_ppc_get_timebase();
-    if (!finish_job()) {
+    if (!finish_job(kListsDone, g_queue.queued)) {
         return false;
     }
     const Rooms& rooms = g_rooms[g_written];
@@ -287,12 +315,59 @@ bool wait_list(ListRooms& taken) {
         g_vertices_wanted = std::max(g_vertices_wanted, with_margin(outcome.vertex_count, 16));
         g_log_wanted = std::max(g_log_wanted, with_margin(outcome.log_bytes, 128));
     }
-    report(__builtin_ppc_get_timebase() - began, outcome.result == kListWalked);
+    report(g_report, __builtin_ppc_get_timebase() - began, outcome.result == kListWalked ? 0 : 1);
     return true;
 }
 
 void hold_list_rooms() {
     g_held = g_written;
+}
+
+bool queue_mobys(std::span<const std::uint8_t> ram, std::uint32_t first, std::uint32_t end) {
+    settle(kMobysDone, g_queue.mobys_queued);  // a read never taken: its rooms are given again
+    // Behind a list still walked (a menu sends its list just before it draws its mobys) the read
+    // would be waited for longer than the PPU takes to make it.
+    if (!g_worker.started || end <= first || g_done[kListsDone] != g_queue.queued) {
+        return false;
+    }
+    const std::uint32_t rows = (end - first) / kMobyRowBytes;
+    MobyRooms& rooms = g_moby_rooms;
+    if (rooms.rows < rows) {
+        rooms.rows = with_margin(rows, 64);
+        rooms.mobys = aligned_room(rooms.rows * sizeof(MobyRecord));
+        rooms.gates = aligned_room(rooms.rows * sizeof(GateRecord));
+        rooms.outcome = aligned_room(sizeof(MobysOutcome) + rooms.rows * sizeof(MobyLeft));
+    }
+    MobysJob job;
+    job.ram = address(ram.data());
+    job.ram_size = static_cast<std::uint32_t>(ram.size());
+    job.first = first;
+    job.end = end;
+    job.mobys = address(rooms.mobys.get());
+    job.gates = address(rooms.gates.get());
+    job.outcome = address(rooms.outcome.get());
+    g_queue.mobys = job;
+    tell(&ListQueue::mobys_queued);
+    g_mobys_pending = true;
+    return true;
+}
+
+bool wait_mobys(MobysRead& read) {
+    if (!g_worker.started || !g_mobys_pending) {
+        return false;
+    }
+    g_mobys_pending = false;
+    const std::uint64_t began = __builtin_ppc_get_timebase();
+    if (!finish_job(kMobysDone, g_queue.mobys_queued)) {
+        return false;
+    }
+    const MobyRooms& rooms = g_moby_rooms;
+    read.outcome = reinterpret_cast<const MobysOutcome*>(rooms.outcome.get());
+    read.mobys = reinterpret_cast<const MobyRecord*>(rooms.mobys.get());
+    read.gates = reinterpret_cast<const GateRecord*>(rooms.gates.get());
+    read.left = reinterpret_cast<const MobyLeft*>(rooms.outcome.get() + sizeof(MobysOutcome));
+    report(g_mobys_report, __builtin_ppc_get_timebase() - began, read.outcome->left);
+    return true;
 }
 
 }  // namespace openrac::scene::cell

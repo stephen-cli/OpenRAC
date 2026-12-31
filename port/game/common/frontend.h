@@ -116,6 +116,11 @@ void tick_waited(std::chrono::steady_clock::duration waited);
 // vertical blank): where there is an SPU for it, its walk starts now.
 void display_list_sent(std::span<const std::uint8_t> ram, std::uint32_t chain);
 
+// The game's moby renderer was called, which is after the tick's last update: where there is an
+// SPU for it (the PS3's list SPU), the tick's read of the level's mobys starts now, for
+// prepare_frame to take.
+void mobys_ahead(std::span<const std::uint8_t> ram);
+
 // Captures the next tick's owned CPU scene while an earlier Vulkan snapshot renders.
 // The game thread calls this with stable RAM before finish_render(); false on capture failure.
 [[nodiscard]] bool prepare_frame(std::span<const std::uint8_t> ram);

@@ -16,6 +16,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -3155,6 +3156,173 @@ bool finish_tick(
 
 }  // namespace
 
+#if defined(__lv2ppu__)
+
+namespace {
+
+// The list SPU's records of the mobys are the frame's own (scene/cell/list_job.h).
+static_assert(
+    sizeof(host::LiveMoby) == sizeof(cell::MobyRecord)
+        && offsetof(host::LiveMoby, address) == offsetof(cell::MobyRecord, address)
+        && offsetof(host::LiveMoby, class_id) == offsetof(cell::MobyRecord, class_id)
+        && offsetof(host::LiveMoby, model_class) == offsetof(cell::MobyRecord, model_class)
+        && offsetof(host::LiveMoby, model_only) == offsetof(cell::MobyRecord, model_only)
+        && offsetof(host::LiveMoby, occlusion) == offsetof(cell::MobyRecord, occlusion)
+        && offsetof(host::LiveMoby, world_sphere) == offsetof(cell::MobyRecord, world_sphere)
+        && offsetof(host::LiveMoby, matrix) == offsetof(cell::MobyRecord, matrix),
+    "the list SPU writes the frame's record of a moby"
+);
+static_assert(
+    sizeof(host::MobyGate) == sizeof(cell::GateRecord)
+        && offsetof(host::MobyGate, sphere) == offsetof(cell::GateRecord, sphere)
+        && offsetof(host::MobyGate, draw_distance) == offsetof(cell::GateRecord, draw_distance)
+        && offsetof(host::MobyGate, mode) == offsetof(cell::GateRecord, mode),
+    "the list SPU writes the frame's record of a moby's gate"
+);
+static_assert(
+    sizeof(host::MobyLeft) == sizeof(cell::MobyLeft)
+        && offsetof(host::MobyLeft, index) == offsetof(cell::MobyLeft, index)
+        && offsetof(host::MobyLeft, address) == offsetof(cell::MobyLeft, address)
+        && offsetof(host::MobyLeft, what) == offsetof(cell::MobyLeft, what)
+        && offsetof(host::MobyLeft, state) == offsetof(cell::MobyLeft, state)
+        && host::kMobyLeftRead == cell::kMobyLeftRead
+        && host::kMobyLeftNanotech == cell::kMobyLeftNanotech,
+    "the list SPU leaves a moby as the profile takes it"
+);
+
+// The read of the level's mobys the list SPU was asked for (mobys_ahead): the table it reads, and
+// the game's updates so far when it was asked.
+struct MobysAsked {
+    bool asked = false;   // this tick, whether or not the SPU took it
+    bool queued = false;
+    std::uint32_t updates = 0;
+    host::MobyTable table;
+};
+
+MobysAsked g_mobys_asked;
+
+const bool& mobys_check() {
+    static const bool& check = stats::probe(
+        "OPENRAC_MOBYS_CHECK",
+        "reference: each read of the mobys the list SPU makes made by the PPU too, and compared"
+    );
+    return check;
+}
+
+// Compares the SPU's read of the level's mobys (`ahead`) with the PPU's own of the memory as it is
+// when the tick is read (`own`).
+void check_mobys(const host::GameState& ahead, const host::GameState& own) {
+    const auto same = [](const auto& a, const auto& b) {
+        return std::memcmp(&a, &b, sizeof a) == 0;
+    };
+    std::string differs;
+    if (ahead.mobys.size() != own.mobys.size() || ahead.moby_gates.size() != own.moby_gates.size()
+        || ahead.moby_gates.size() != ahead.mobys.size()) {
+        differs = std::format("{} mobys for {}", ahead.mobys.size(), own.mobys.size());
+    } else if (ahead.nanotech_orbs.size() != own.nanotech_orbs.size()
+               || !std::equal(
+                   ahead.nanotech_orbs.begin(), ahead.nanotech_orbs.end(),
+                   own.nanotech_orbs.begin(), same
+               )) {
+        differs = "the nanotech centres";
+    }
+    for (std::size_t i = 0; differs.empty() && i < own.mobys.size(); ++i) {
+        const host::LiveMoby& a = ahead.mobys[i];
+        const host::LiveMoby& b = own.mobys[i];
+        const host::MobyGate& gate_a = ahead.moby_gates[i];
+        const host::MobyGate& gate_b = own.moby_gates[i];
+        const char* field = nullptr;
+        if (a.address != b.address) {
+            field = "address";
+        } else if (a.class_id != b.class_id) {
+            field = "class";
+        } else if (a.model_class != b.model_class || a.model_only != b.model_only) {
+            field = "model class";
+        } else if (a.occlusion != b.occlusion) {
+            field = "occlusion word";
+        } else if (!same(a.world_sphere, b.world_sphere)) {
+            field = "sphere";
+        } else if (!same(a.matrix, b.matrix)) {
+            field = "matrix";
+        } else if (!same(gate_a.sphere, gate_b.sphere)) {
+            field = "gate's sphere";
+        } else if (gate_a.draw_distance != gate_b.draw_distance || gate_a.mode != gate_b.mode) {
+            field = "gate's draw distance or mode";
+        }
+        if (field != nullptr) {
+            differs = std::format("moby {} at {:#x}, its {}", i, b.address, field);
+        }
+    }
+    static std::uint32_t reads = 0, differing = 0;
+    ++reads;
+    if (!differs.empty()) {
+        ++differing;
+        static log::Capped told(40);
+        if (told()) {
+            log::warn(
+                "mobys check, frame {}: the SPU's read differs from the PPU's in {}",
+                g->index, differs
+            );
+        }
+    }
+    if (reads % 600 == 0) {
+        log::info("mobys check: {} reads made by both, {} differing", reads, differing);
+    }
+}
+
+}  // namespace
+
+#endif
+
+void mobys_ahead([[maybe_unused]] std::span<const std::uint8_t> ram) {
+#if defined(__lv2ppu__)
+    // The SPU's records are the game's thread's own as it is run by default (run_game_as_the_ee).
+    static const bool off = env::flag(env::Var::MobysSpuOff) || env::flag(env::Var::RoundNearest)
+                            || env::flag(env::Var::Denormals);
+    // Once a tick: the game's moby renderer is called for each of a frame's lists of mobys.
+    const std::uint32_t updates = openrac_game_updates();
+    if (off || !g || (g_mobys_asked.asked && g_mobys_asked.updates == updates)) {
+        return;
+    }
+    g_mobys_asked = {true, false, updates, {}};
+    if (const auto table = g->profile->moby_table(ram, openrac_game_loaded_overlay())) {
+        g_mobys_asked.queued = cell::queue_mobys(ram, table->first, table->end);
+        g_mobys_asked.table = *table;
+    }
+#endif
+}
+
+namespace {
+
+// The tick's read of the game's state: the level's mobys as the list SPU read them where it was
+// asked to (`asked`, mobys_ahead) and nothing has run an update or changed the table since.
+host::GameState read_tick_state(
+    std::span<const std::uint8_t> ram, int level, [[maybe_unused]] bool asked
+) {
+#if defined(__lv2ppu__)
+    // OPENRAC_WRITE writes into game memory at the vertical blank, after the SPU's read.
+    static const bool written = env::value(env::Var::Write).has_value();
+    cell::MobysRead read;
+    if (asked && cell::wait_mobys(read) && read.outcome->result == cell::kMobysRead && !written) {
+        const cell::MobysOutcome& outcome = *read.outcome;
+        host::MobysAhead ahead;
+        ahead.table = g_mobys_asked.table;
+        ahead.mobys = {reinterpret_cast<const host::LiveMoby*>(read.mobys), outcome.count};
+        ahead.gates = {reinterpret_cast<const host::MobyGate*>(read.gates), outcome.count};
+        ahead.left = {reinterpret_cast<const host::MobyLeft*>(read.left), outcome.left};
+        if (auto state = g->profile->read_state_ahead(ram, level, ahead)) {
+            if (mobys_check()) {
+                check_mobys(*state, g->profile->read_state(ram, level));
+            }
+            return std::move(*state);
+        }
+    }
+#endif
+    return g->profile->read_state(ram, level);
+}
+
+}  // namespace
+
 bool prepare_frame(std::span<const std::uint8_t> ram) try {
     const profiling::Zone trace("Prepare next scene");
     const PaceSpan span(PacePart::Posed);
@@ -3165,6 +3333,12 @@ bool prepare_frame(std::span<const std::uint8_t> ram) try {
     if (g) {
         g->prepared_tick.reset();
     }
+    // A read of the mobys asked of the list SPU is this tick's alone.
+    bool mobys_asked = false;
+#if defined(__lv2ppu__)
+    mobys_asked = g_mobys_asked.queued && g_mobys_asked.updates == openrac_game_updates();
+    g_mobys_asked.asked = g_mobys_asked.queued = false;
+#endif
     // Synchronous frames have no previous job to overlap, and never allocate a preparation slot.
     if (!g || !render_pending()) {
         return true;
@@ -3185,7 +3359,7 @@ bool prepare_frame(std::span<const std::uint8_t> ram) try {
     PreparedTick prepared;
     prepared.level = g->loaded;
     const std::uint64_t read_since = stats::game_part_clock();
-    prepared.state = g->profile->read_state(ram, level);
+    prepared.state = read_tick_state(ram, level, mobys_asked);
     stats::game_part("read state", read_since);
     static bool noting = false;  // the profile's diagnostics run (the game's thread, at its vsync)
     if (const bool recording = effects_dump::armed(); recording || noting) {

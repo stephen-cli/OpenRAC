@@ -1828,6 +1828,35 @@ old and the new way in turn, call by call, on the docks: a run list 337 microsec
 The run list's notes of what it did with each slot (`rac1_moby_run`) are cleared as far as the
 last list wrote them, not all 32,768 each update.
 
+### The level's mobys read on the list SPU (2027-01-01)
+
+The frame reads the level's moby table at each vertical blank (`rac1/game_state.cpp`,
+`read_game_state`): a record of each live moby as the renderers place it and one of what the
+game's moby renderer tests first of it, a millisecond of the game's thread on Rilgar's 1,660 rows.
+The list SPU makes the same records as a second kind of job (`scene/cell/list_job.h`, `MobysJob`),
+asked for when the game's moby renderer is called (`frontend::mobys_ahead`): that is after the
+tick's last update and two or three milliseconds of the game's own drawing before the blank. The
+tick's read takes the records (`read_game_state_ahead`), copies them into its lists and reads
+itself the few mobys the SPU left.
+
+- **The same numbers.** The game's thread rounds toward zero, as the console does
+  (`runtime/ee.cpp`), and the SPU makes each product of a rotation row and the scale from the two
+  fractions in whole numbers, cut short, four at a time. A moby with a number that is not finite or
+  lies below the normal ones, one without usable rows and a nanotech cluster (its centre is read
+  from its own variables) are left to the PPU: two to eight a tick on the docks.
+- **When the read is not taken.** An update since it was asked for, another table, a list the SPU
+  is still walking when the mobys are drawn (a menu sends its list just before), a run with
+  `OPENRAC_WRITE`, `OPENRAC_ROUND_NEAREST` or `OPENRAC_DENORMALS`: the PPU reads as before.
+- **Checked** with `OPENRAC_MOBYS_CHECK`, which makes the PPU's read too and compares every field
+  of every record: 6,000 reads of the docks replay and 10,800 of the Kerwan benchmark, none
+  differing. The compare is as fine as a float's last bit: with the products rounded to the
+  nearest float it named one moby of a menu's forty, the only one turned at an angle, in 361 of
+  600 reads.
+- **Measured** in one build on the docks replay, against `OPENRAC_MOBYS_SPU_OFF`: the tick's
+  preparation 1.93 ms to 1.02, the wait for the tick's time 6.07 ms to 7.04. On Kerwan, against
+  the build before: the preparation 1.70 ms to 0.96, the wait 3.78 ms to 4.59. The SPU works
+  0.49 ms a table on the docks, 0.44 on Kerwan, and is not waited for.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

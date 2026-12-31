@@ -206,6 +206,18 @@ public:
         return read_camera_state(ram, addresses(level));
     }
 
+    std::optional<host::MobyTable> moby_table(
+        std::span<const std::uint8_t> ram, int level
+    ) const override {
+        return rac1::moby_table(ram, addresses(level));
+    }
+
+    std::optional<host::GameState> read_state_ahead(
+        std::span<const std::uint8_t> ram, int level, const host::MobysAhead& ahead
+    ) const override {
+        return read_game_state_ahead(ram, addresses(level), ahead);
+    }
+
     std::optional<host::LiveMoby> read_moby(
         std::span<const std::uint8_t> ram, std::uint32_t moby
     ) const override {

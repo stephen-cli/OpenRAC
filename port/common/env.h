@@ -128,6 +128,8 @@ enum class Var : std::uint16_t {
     Menu,
     MobyLog,
     MobySphereCullOff,
+    MobysCheck,
+    MobysSpuOff,
     NativeLibraryDir,
     NoBlend,
     NoPumpFiber,

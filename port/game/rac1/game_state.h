@@ -64,6 +64,21 @@ const GameAddresses& rac1_pal_addresses(std::span<const std::uint8_t> ram);
  */
 host::GameState read_game_state(std::span<const std::uint8_t> ram, const GameAddresses& a);
 
+/** The level's moby table as read_game_state walks it; none when its pointers are outside memory. */
+std::optional<host::MobyTable> moby_table(
+    std::span<const std::uint8_t> ram, const GameAddresses& a
+);
+
+/**
+ * read_game_state with the mobys as `ahead` has them (host::MobysAhead): the records copied, the
+ * mobys left read here.
+ *
+ * @return The state; none when the table is not the one `ahead` read or a moby left is unreadable.
+ */
+std::optional<host::GameState> read_game_state_ahead(
+    std::span<const std::uint8_t> ram, const GameAddresses& a, const host::MobysAhead& ahead
+);
+
 /** read_game_state without the walk of the moby table: the camera, the fog, the background. */
 host::GameState read_camera_state(std::span<const std::uint8_t> ram, const GameAddresses& a);
 

@@ -57,6 +57,35 @@ struct MobyGate {
     std::uint8_t mode = 0;
 };
 
+// The level's moby table as a reader ahead of read_state takes it (GameProfile::moby_table): R&C1's
+// records of 0x100 bytes, from game address `first` to `end`.
+struct MobyTable {
+    std::uint32_t first = 0, end = 0;
+    bool operator==(const MobyTable&) const = default;
+};
+
+// A moby that a reader ahead of read_state left to the profile (MobysAhead).
+struct MobyLeft {
+    std::uint32_t index = 0;    // Its place among the live mobys, where its record is left.
+    std::uint32_t address = 0;  // The moby in game memory.
+    std::uint32_t what = 0;     // kMobyLeftRead, kMobyLeftNanotech.
+    std::uint32_t state = 0;    // Its state byte.
+};
+
+// Its LiveMoby is to be read from game memory.
+inline constexpr std::uint32_t kMobyLeftRead = 1;
+// A nanotech cluster by its class and state: its centre is to be asked for.
+inline constexpr std::uint32_t kMobyLeftNanotech = 2;
+
+// The live mobys of `table` and their gates as another processor read them ahead of read_state
+// (the PS3's list SPU, scene/cell/list_job.h), in the table's order, and the mobys it left.
+struct MobysAhead {
+    MobyTable table;
+    std::span<const LiveMoby> mobys;
+    std::span<const MobyGate> gates;
+    std::span<const MobyLeft> left;
+};
+
 // The game's state at one frame: the camera the world is drawn from, and the live mobys.
 struct GameState {
     renderer::Vec3 camera_position{};  // The eye, in game units.
@@ -159,6 +188,23 @@ public:
     // globals at other addresses. A table pointer outside memory leaves the moby list empty.
     virtual GameState read_state(std::span<const std::uint8_t> /*ram*/, int /*level*/) const {
         return {};
+    }
+
+    // The level's moby table, for a reader that makes read_state's records of the mobys ahead of
+    // it (MobysAhead); none for a game whose records are not R&C1's, and where read_state finds
+    // no table.
+    virtual std::optional<MobyTable> moby_table(
+        std::span<const std::uint8_t> /*ram*/, int /*level*/
+    ) const {
+        return std::nullopt;
+    }
+
+    // read_state with the mobys as `ahead` has them. None when the table is no longer the one
+    // that was read, or a moby left cannot be read: the caller's to read_state.
+    virtual std::optional<GameState> read_state_ahead(
+        std::span<const std::uint8_t> /*ram*/, int /*level*/, const MobysAhead& /*ahead*/
+    ) const {
+        return std::nullopt;
     }
 
     // read_state without its live mobys, for a reader that takes the camera alone: the walk of

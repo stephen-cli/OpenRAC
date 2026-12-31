@@ -32,7 +32,8 @@ void stop_list_worker();
 // when there is no SPU.
 bool queue_list(std::span<const std::uint8_t> ram, std::uint32_t chain);
 
-// Waits for a job still at work: game memory it reads is the caller's to write after.
+// Waits for a job of either kind still at work: game memory it reads is the caller's to write
+// after.
 void settle_list();
 
 // What the list job queued last wrote: its outcome, then its rooms (the 2D path, the strips'
@@ -51,5 +52,24 @@ bool wait_list(ListRooms& rooms);
 
 // The rooms of the job waited for last stay as they are until the next call.
 void hold_list_rooms();
+
+// ---- The read of a level's mobys (list_job.h), the same SPU's other kind of job ----
+
+// Queues the read of the moby table from game address `first` to `end` of game memory `ram`. False
+// when there is no SPU, or it is still walking a list.
+bool queue_mobys(std::span<const std::uint8_t> ram, std::uint32_t first, std::uint32_t end);
+
+// What the mobys job queued last wrote: its outcome, `outcome->count` records of each kind and
+// `outcome->left` of the mobys left to the caller.
+struct MobysRead {
+    const MobysOutcome* outcome = nullptr;
+    const MobyRecord* mobys = nullptr;
+    const GateRecord* gates = nullptr;
+    const MobyLeft* left = nullptr;
+};
+
+// Waits for the mobys job queued last, once a job. False when none is queued or the SPU did not
+// answer (it is given no more). What it wrote stays until the next is queued.
+bool wait_mobys(MobysRead& read);
 
 }  // namespace openrac::scene::cell

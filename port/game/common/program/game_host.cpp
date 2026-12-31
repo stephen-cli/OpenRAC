@@ -484,6 +484,11 @@ int openrac_game_play_movie_over(
 int openrac_game_mobys_drawn(gaddr first, int count) {
     return c_boundary::call("openrac_game_mobys_drawn", 0, [&]() -> int {
 #ifdef OPENRAC_FRONTEND
+        // The level's own list is drawn to its end (a count below nothing).
+        if (g_window) {
+            const auto& memory = runtime::Memory::get();
+            frontend::mobys_ahead(std::span<const std::uint8_t>(memory.base(), memory.ram_size()));
+        }
         if (g_window && count > 0) {
             const auto* ram = runtime::Memory::get().base();
             frontend::mobys_drawn(

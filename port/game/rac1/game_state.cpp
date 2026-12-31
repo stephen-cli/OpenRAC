@@ -341,9 +341,9 @@ host::GameState read_camera_state(std::span<const std::uint8_t> ram, const GameA
     return s;
 }
 
-host::GameState read_game_state(std::span<const std::uint8_t> ram, const GameAddresses& a) {
-    host::GameState s = read_camera_state(ram, a);
-
+std::optional<host::MobyTable> moby_table(
+    std::span<const std::uint8_t> ram, const GameAddresses& a
+) {
     // The table starts at the word before moby_first (the mobys the level places, the hero first);
     // moby_first itself is where the spawned ones begin.
     auto first = openrac_guest_ram_address_for_size(
@@ -359,8 +359,18 @@ host::GameState read_game_state(std::span<const std::uint8_t> ram, const GameAdd
         first = start;
     }
     if (first == 0 || end <= first || end > ram.size() || (end - first) % 0x100 != 0) {
+        return std::nullopt;
+    }
+    return host::MobyTable{first, end};
+}
+
+host::GameState read_game_state(std::span<const std::uint8_t> ram, const GameAddresses& a) {
+    host::GameState s = read_camera_state(ram, a);
+    const std::optional<host::MobyTable> table = moby_table(ram, a);
+    if (!table) {
         return s;
     }
+    const std::uint32_t first = table->first, end = table->end;
     s.mobys.reserve((end - first) / 0x100);
     s.moby_gates.resize((end - first) / 0x100);
     const std::uint8_t* const base = ram.data();
@@ -402,6 +412,62 @@ host::GameState read_game_state(std::span<const std::uint8_t> ram, const GameAdd
     }
     s.moby_gates.resize(s.mobys.size());
     return s;
+}
+
+namespace {
+
+// `from` to the end of the empty `to`. The records are another processor's, none of them in the
+// cache, and the list they go to is new: both are asked for two steps of four lines ahead.
+template <typename T>
+void append_ahead(std::vector<T>& to, std::span<const T> from) {
+    constexpr std::size_t kLine = 128;
+    constexpr std::size_t kLines = 4;
+    constexpr std::size_t kStep = kLines * kLine / sizeof(T);
+    to.reserve(from.size());
+    const auto* const in = reinterpret_cast<const std::uint8_t*>(from.data());
+    const auto* const out = reinterpret_cast<const std::uint8_t*>(to.data());
+    for (std::size_t at = 0; at < from.size(); at += kStep) {
+        const std::size_t ahead = (at + 2 * kStep) * sizeof(T);
+        if (ahead < from.size_bytes()) {
+            for (std::size_t line = 0; line < kLines; ++line) {
+                prefetch(in + ahead + line * kLine);
+                prefetch_for_write(out + ahead + line * kLine);
+            }
+        }
+        const std::size_t count = std::min(kStep, from.size() - at);
+        to.insert(to.end(), from.begin() + at, from.begin() + at + count);
+    }
+}
+
+}  // namespace
+
+std::optional<host::GameState> read_game_state_ahead(
+    std::span<const std::uint8_t> ram, const GameAddresses& a, const host::MobysAhead& ahead
+) {
+    if (moby_table(ram, a) != ahead.table || ahead.gates.size() != ahead.mobys.size()) {
+        return std::nullopt;
+    }
+    std::optional<host::GameState> read(read_camera_state(ram, a));
+    host::GameState& s = *read;
+    append_ahead(s.mobys, ahead.mobys);
+    append_ahead(s.moby_gates, ahead.gates);
+    // In the table's order, as read_game_state comes to them.
+    for (const host::MobyLeft& left : ahead.left) {
+        if ((left.what & host::kMobyLeftNanotech) != 0) {
+            const auto state = static_cast<std::uint8_t>(left.state);
+            if (const auto centre = nanotech_centre(ram, left.address, state)) {
+                s.nanotech_orbs.push_back(*centre);
+            }
+        }
+        if ((left.what & host::kMobyLeftRead) != 0) {
+            host::LiveMoby live;
+            if (left.index >= s.mobys.size() || !read_live_moby_into(ram, left.address, live)) {
+                return std::nullopt;
+            }
+            s.mobys[left.index] = live;
+        }
+    }
+    return read;
 }
 
 std::uint32_t shown_chain(std::span<const std::uint8_t> ram, const GameAddresses& a) {

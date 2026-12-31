@@ -3,7 +3,8 @@
 //
 // The list SPU's program (list_job.h): it reads its queue until a job is there, walks the job's
 // display list (display_list_core.h) and writes the 2D path, the strips' vertices and the log of
-// the rest to the job's rooms, then the outcome and the done line.
+// the rest to the job's rooms, then the outcome and the done line. A job of its other kind
+// is the read of a level's mobys into the records the frame keeps of them.
 //
 // Game memory is mirrored on the PS3 (common/guest_memory.h): each 16 bytes in reverse. The SPU
 // brings memory in at multiples of 16 and turns each 16 bytes round, so the walk reads the
@@ -371,11 +372,225 @@ void walk(const ListJob& job) {
     put(&outcome, job.log, sizeof outcome);
 }
 
+// ---- The read of a level's mobys (list_job.h) ----
+
+constexpr u32 kRowsAtOnce = 16;
+alignas(128) u8 moby_rows[kRowsAtOnce * kMobyRowBytes];
+
+// A row's numbers. Game memory is mirrored in 16s: a number of the console's lies at its offset
+// turned round within its 16, its bytes in this processor's order.
+u32 row_word(const u8* row, u32 offset) {
+    u32 value;
+    std::memcpy(&value, row + (offset ^ 12), sizeof value);
+    return value;
+}
+
+u32 row_half(const u8* row, u32 offset) {
+    std::uint16_t value;
+    std::memcpy(&value, row + (offset ^ 14), sizeof value);
+    return value;
+}
+
+u32 row_byte(const u8* row, u32 offset) {
+    return row[offset ^ 15];
+}
+
+// A float by its bits.
+constexpr u32 kExponent = 0x7F800000u;
+constexpr u32 kFraction = 0x007FFFFFu;
+
+bool finite(u32 f) {
+    return (f & kExponent) != kExponent;
+}
+
+bool zero(u32 f) {
+    return (f << 1) == 0;
+}
+
+vec_uint4 all(u32 number) {
+    return spu_splats(static_cast<unsigned int>(number));
+}
+
+// Whether any of four is marked.
+bool any(vec_uint4 marks) {
+    return spu_extract(spu_gather(marks), 0) != 0;
+}
+
+// Four numbers of a row from `offset` (a multiple of 16), in the console's order.
+vec_uint4 row_four(const u8* row, u32 offset) {
+    const vec_uchar16 round = {12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3};
+    vec_uint4 mirrored;
+    std::memcpy(&mirrored, row + offset, sizeof mirrored);
+    return spu_shuffle(mirrored, mirrored, round);
+}
+
+// A moby's scale (a normal number above nothing) as products() takes it: its bits, the halves of
+// its fraction and its exponent less the bias, each four times.
+struct Scale {
+    vec_uint4 bits, high, low;
+    vec_int4 exponent;
+};
+
+Scale scale_of(u32 scale) {
+    const u32 fraction = (scale & kFraction) | 0x00800000u;
+    return {
+        all(scale), all(fraction >> 12), all(fraction & 0xFFFu),
+        spu_splats(static_cast<int>((scale & kExponent) >> 23) - 127)
+    };
+}
+
+// Each of `a` times the scale, as the PPU's multiply gives it on the game's thread, which rounds
+// toward zero as the console does (runtime/ee.cpp): the product of the two fractions of 24 bits,
+// made of their halves in whole numbers, cut to its first 24. Marked in the answer: a number left
+// to the PPU, which is one that is not finite or lies below the normal ones, given or come to.
+vec_uint4 products(vec_uint4 a, const Scale& by, vec_uint4& out) {
+    const vec_uint4 sign = spu_and(spu_xor(a, by.bits), all(0x80000000u));
+    const vec_uint4 exponent_a = spu_and(spu_rlmask(a, -23), all(0xFFu));
+    const vec_uint4 fraction = spu_or(spu_and(a, all(kFraction)), all(0x00800000u));
+    const vec_ushort8 high = (vec_ushort8)spu_rlmask(fraction, -12);
+    const vec_ushort8 low = (vec_ushort8)spu_and(fraction, all(0xFFFu));
+    const vec_ushort8 by_high = (vec_ushort8)by.high;
+    const vec_ushort8 by_low = (vec_ushort8)by.low;
+    // The product is first * 2^24 + middle * 2^12 + last: from its bit 23 up, 24 bits or 25.
+    const vec_uint4 first = spu_mulo(high, by_high);
+    const vec_uint4 middle = spu_add(spu_mulo(high, by_low), spu_mulo(low, by_high));
+    const vec_uint4 last = spu_mulo(low, by_low);
+    const vec_uint4 from_12 = spu_add(middle, spu_rlmask(last, -12));
+    const vec_uint4 from_23 = spu_add(spu_sl(first, 1), spu_rlmask(from_12, -11));
+    const vec_uint4 longer = spu_cmpgt(from_23, all(0x00FFFFFFu));
+    const vec_uint4 kept =
+        spu_and(spu_sel(from_23, spu_rlmask(from_23, -1), longer), all(kFraction));
+    // The exponents' sum, one more for the longer product (`longer` is -1 there).
+    const vec_int4 exponent =
+        spu_sub(spu_add((vec_int4)exponent_a, by.exponent), (vec_int4)longer);
+    const vec_uint4 made = spu_or(spu_or(sign, spu_sl((vec_uint4)exponent, 23)), kept);
+    const vec_uint4 nothing = spu_cmpeq(spu_sl(a, 1), all(0));
+    out = spu_sel(made, sign, nothing);
+    const vec_uint4 not_finite = spu_cmpeq(exponent_a, all(0xFFu));
+    const vec_uint4 below = spu_cmpeq(exponent_a, all(0));
+    const vec_uint4 out_of_reach =
+        spu_or(spu_cmpgt(spu_splats(1), exponent), spu_cmpgt(exponent, spu_splats(254)));
+    return spu_or(not_finite, spu_andc(spu_or(below, out_of_reach), nothing));
+}
+
+// Whether a rotation row (its fourth number nothing) is longer than the PPU's test asks, by a
+// margin that this processor's rounding is well inside: a row is of length one, or of none.
+bool long_row(vec_uint4 row) {
+    const vec_float4 numbers = (vec_float4)row;
+    const vec_float4 squares = spu_mul(numbers, numbers);
+    return spu_extract(squares, 0) + spu_extract(squares, 1) + spu_extract(squares, 2) > 1.0e-5f;
+}
+
+// The moby of `row` at game address `m` as read_live_moby_into makes it, and its gate. `scale`:
+// its scale, finite and above nothing. False when the moby is left to the PPU.
+bool read_moby(const u8* row, u32 m, u32 scale, MobyRecord& moby, GateRecord& gate) {
+    const vec_uint4 three = {~0u, ~0u, ~0u, 0};
+    moby.address = m;
+    moby.class_id = static_cast<std::int16_t>(row_half(row, 0xA6));
+    moby.occlusion = static_cast<std::uint16_t>(row_half(row, 0x36));
+    // The rotation rows, each times the scale, with nothing after them.
+    const Scale by = scale_of(scale);
+    bool made = (scale & kExponent) != 0;
+    vec_uint4 left = all(0);
+    for (u32 r = 0; r < 3; ++r) {
+        const vec_uint4 axis = spu_and(row_four(row, 0xC0 + r * 0x10), three);
+        vec_uint4 scaled;
+        left = spu_or(left, products(axis, by, scaled));
+        made = made && long_row(axis);
+        std::memcpy(moby.matrix + r * 4, &scaled, sizeof scaled);
+    }
+    // The position, with one after it.
+    const vec_uint4 place = spu_sel(all(0x3F800000u), row_four(row, 0x10), three);
+    std::memcpy(moby.matrix + 12, &place, sizeof place);
+    // The sphere the animation code keeps, in 1/1024 units: the gate's as it is, the moby's in
+    // game units when it has a radius. A division by 1024 loses nothing of a normal number that
+    // stays one.
+    const vec_uint4 sphere = row_four(row, 0);
+    std::memcpy(gate.sphere, &sphere, sizeof sphere);
+    const vec_uint4 exponent = spu_and(spu_rlmask(sphere, -23), all(0xFFu));
+    const u32 radius = spu_extract(sphere, 3);
+    if ((radius >> 31) == 0 && !zero(radius) && !any(spu_cmpeq(exponent, all(0xFFu)))) {
+        const vec_uint4 nothing = spu_cmpeq(spu_sl(sphere, 1), all(0));
+        const vec_uint4 units = spu_sel(spu_sub(sphere, all(10u << 23)), sphere, nothing);
+        std::memcpy(moby.world_sphere, &units, sizeof units);
+        left = spu_or(left, spu_andc(spu_cmpgt(all(11), exponent), nothing));
+    }
+    gate.draw_distance = static_cast<std::int16_t>(row_half(row, 0x32));
+    gate.mode = static_cast<u8>(row_byte(row, 0x34));
+    return made && !any(left);
+}
+
+// The job's table read; its outcome written at the start of the outcome room. The rooms' writers
+// are the list's, which is not walked meanwhile.
+void read_mobys(const MobysJob& job) {
+    alignas(16) MobysOutcome outcome;
+    const u32 bytes = job.end - job.first;
+    if (job.end <= job.first || job.end > job.ram_size || (job.first & 15) != 0
+        || bytes % kMobyRowBytes != 0) {
+        outcome.result = kMobysRefused;
+        put(&outcome, job.outcome, sizeof outcome);
+        return;
+    }
+    const u32 rows = bytes / kMobyRowBytes;
+    gif_writer.begin(job.mobys, rows * sizeof(MobyRecord));
+    vertex_writer.begin(job.gates, (rows * sizeof(GateRecord) + 15) & ~15u);
+    log_writer.begin(job.outcome + sizeof(MobysOutcome), rows * sizeof(MobyLeft));
+    u32 count = 0;
+    u32 left = 0;
+    for (u32 at = job.first; at < job.end; at += sizeof moby_rows) {
+        const u32 part = job.end - at < sizeof moby_rows ? job.end - at : sizeof moby_rows;
+        get(moby_rows, job.ram + at, part);
+        for (u32 r = 0; r < part; r += kMobyRowBytes) {
+            const u8* const row = moby_rows + r;
+            // A state with its sign bit set is no moby any more.
+            const u32 state = row_byte(row, 0x20);
+            if (state >= 0x80) {
+                continue;
+            }
+            u32 what = 0;
+            if ((state == 1 || state == 2) && row_half(row, 0xA6) == 806) {
+                what |= kMobyLeftNanotech;
+            }
+            // A moby is placed by a finite position and a scale above nothing, to a thousand.
+            const u32 scale = row_word(row, 0x2C);
+            const bool placed = finite(row_word(row, 0x10)) && finite(scale) && (scale >> 31) == 0
+                                && !zero(scale) && scale <= 0x447A0000u;
+            if (placed) {
+                MobyRecord moby;
+                GateRecord gate;
+                if (!read_moby(row, at + r, scale, moby, gate)) {
+                    what |= kMobyLeftRead;
+                }
+                gif_writer.write(&moby, sizeof moby);
+                vertex_writer.write(&gate, sizeof gate);
+            }
+            if (what != 0) {
+                MobyLeft one;
+                one.index = count;
+                one.address = at + r;
+                one.what = what;
+                one.state = state;
+                log_writer.write(&one, sizeof one);
+                ++left;
+            }
+            count += placed ? 1 : 0;
+        }
+    }
+    gif_writer.send();
+    vertex_writer.send();
+    log_writer.send();
+    outcome.count = count;
+    outcome.left = left;
+    put(&outcome, job.outcome, sizeof outcome);
+}
+
 }  // namespace
 
 int main(std::uint64_t queue_at, std::uint64_t, std::uint64_t, std::uint64_t) {
     u32 lists_done = 0;
     u32 lists_time = 0;
+    u32 mobys_done = 0;
+    u32 mobys_time = 0;
     // The decrementer counts the time base down: the time at work is what it lost over the jobs.
     spu_writech(SPU_WrDec, 0xFFFFFFFFu);
     for (;;) {
@@ -383,15 +598,24 @@ int main(std::uint64_t queue_at, std::uint64_t, std::uint64_t, std::uint64_t) {
         if (queue.quit != 0) {
             spu_thread_exit(0);
         }
-        if (lists_done == queue.queued) {
+        if (lists_done == queue.queued && mobys_done == queue.mobys_queued) {
             continue;
         }
+        // Each kind as the queue was read: a job queued since is the next round's.
         const u32 began = spu_readch(SPU_RdDec);
-        walk(queue.job);
-        lists_time += began - spu_readch(SPU_RdDec);
-        lists_done = queue.queued;
+        if (mobys_done != queue.mobys_queued) {
+            read_mobys(queue.mobys);
+            mobys_time += began - spu_readch(SPU_RdDec);
+            mobys_done = queue.mobys_queued;
+        } else {
+            walk(queue.job);
+            lists_time += began - spu_readch(SPU_RdDec);
+            lists_done = queue.queued;
+        }
         done[kListsDone] = lists_done;
         done[kListsTime] = lists_time;
+        done[kMobysDone] = mobys_done;
+        done[kMobysTime] = mobys_time;
         put(done, queue.done, sizeof done);
     }
     return 0;
