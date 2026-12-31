@@ -2781,17 +2781,20 @@ void note_tick() {
     const double posed = ms_a_tick(PacePart::Posed);
     const double render = ms_a_tick(PacePart::Render);
     const double read = ms_a_tick(PacePart::Frame);
+    const double due = ms_a_tick(PacePart::Due);
     const RenderWorker::Worked worked =
         g && g->render_worker ? g->render_worker->take_worked() : RenderWorker::Worked{};
     log::verbose(
         "pace: {:.1f} ticks a second, {:.1f} of them with a frame, {:.1f} on time; {:.1f} updates "
-        "a second; ms a tick: {:.1f} the game, {:.1f} posing ahead, {:.1f} waiting for the render "
-        "thread, {:.1f} the tick's read and handoff; {:.1f} ms a job of the render thread",
+        "a second; ms a tick: {:.1f} the game, {:.1f} waiting for the tick's time, {:.1f} posing "
+        "ahead, {:.1f} waiting for the render thread, {:.1f} the tick's read and handoff; {:.1f} "
+        "ms a job of the render thread",
         ticks / seconds,
         g_pace_frames / seconds,
         on_time / seconds,
         (openrac_game_updates() - updates) / seconds,
-        seconds * 1000.0 / ticks - posed - render - read,
+        seconds * 1000.0 / ticks - posed - render - read - due,
+        due,
         posed,
         render,
         read,
@@ -3017,6 +3020,10 @@ bool frame(std::span<const std::uint8_t> ram, std::uint32_t chain, std::uint32_t
     g->kept->before_world = bytes_before_world(packets.before_world, under_menu);
     part.reset();
     return finish_tick(ram, g->kept->state, packets.named_quads, level, debug, scene);
+}
+
+void tick_waited(std::chrono::steady_clock::duration waited) {
+    pacing.spent[static_cast<std::size_t>(PacePart::Due)] += waited;
 }
 
 bool keep_picture() {

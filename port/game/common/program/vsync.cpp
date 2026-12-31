@@ -578,7 +578,13 @@ int vsync() {
         }
         // A tick that owes an update starts it now (openrac_game_next_tick_now).
         if (!std::exchange(g_next_tick_now, false)) {
+            const auto waited_from = steady_clock::now();
             precise_wait::until(g_next_frame);
+#ifdef OPENRAC_FRONTEND
+            if (g_window) {
+                frontend::tick_waited(steady_clock::now() - waited_from);
+            }
+#endif
         }
     }
 #ifdef OPENRAC_FRONTEND

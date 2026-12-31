@@ -108,6 +108,10 @@ void particle(
 // when the game does not report them).
 bool frame(std::span<const std::uint8_t> ram, std::uint32_t chain, std::uint32_t draws);
 
+// The game's thread waited `waited` for its next tick's time: the `pace:` line tells it from the
+// game's work.
+void tick_waited(std::chrono::steady_clock::duration waited);
+
 // Captures the next tick's owned CPU scene while an earlier Vulkan snapshot renders.
 // The game thread calls this with stable RAM before finish_render(); false on capture failure.
 [[nodiscard]] bool prepare_frame(std::span<const std::uint8_t> ram);

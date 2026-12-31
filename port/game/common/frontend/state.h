@@ -503,7 +503,7 @@ struct Pacing {
     // is its first.
     bool first_pending = false;
     // The window thread's time since the last `pace:` line, by PacePart (PaceSpan adds to it).
-    std::array<std::chrono::steady_clock::duration, 3> spent{};
+    std::array<std::chrono::steady_clock::duration, 4> spent{};
 };
 
 // When frames reach the display, for the window's whole life. Only the thread that opened the
@@ -512,11 +512,13 @@ extern Pacing pacing;
 
 // What the window thread does at a tick besides running the game, for the `pace:` line: the next
 // frame's mobys posed while the last frame is still drawn (prepare_frame), the wait for the render
-// thread and its frame's presentation (finish_render), and the tick's read and handoff (frame).
+// thread and its frame's presentation (finish_render), the tick's read and handoff (frame), and
+// the wait for the next tick's time (tick_waited).
 enum class PacePart {
     Posed,
     Render,
-    Frame
+    Frame,
+    Due
 };
 
 // A stretch of one part, on the window thread alone. A stretch within another is taken off the

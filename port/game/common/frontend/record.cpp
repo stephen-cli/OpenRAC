@@ -31,7 +31,9 @@
 // console's timing, and a run's path changes with it: the camera the hero steers by is the draw's,
 // and two updates in one tick see the same one. A replay of a version 3 file makes up the updates
 // its u lines name and no others, so the game runs the recording's updates however late its own
-// ticks are; one of an older file makes up those its own clock asks for. Both make up none before
+// ticks are; one of an older file makes up those its own clock asks for, and so does any replay
+// with OPENRAC_REPLAY_OWN_CLOCK, whose ticks a second are then the run's own pace and not the
+// recording's (its path may leave the recording's). All make up none before
 // control, and the game's random numbers start from its own seed at the level's first update
 // (openrac_game_run_is_scripted), not from wherever the loading left them.
 
@@ -474,7 +476,9 @@ bool make_up_update(bool clock_owes) {
         return false;
     }
 
-    if (file == nullptr || file->version < 3) {
+    static const bool own_clock = env::flag(env::Var::ReplayOwnClock);
+
+    if (file == nullptr || file->version < 3 || own_clock) {
         return clock_owes;
     }
 

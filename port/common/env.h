@@ -161,6 +161,7 @@ enum class Var : std::uint16_t {
     RenderOptOff,
     RenderThread,
     Replay,
+    ReplayOwnClock,
     RoundNearest,
     RsxPasses,
     RsxSpu,

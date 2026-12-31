@@ -1768,6 +1768,21 @@ lists, the Sketchbook and Epilogue paging on Right and Left, and their prompts; 
 vendor (opened with Triangle, closed with the back button and with Triangle, its store worked with
 the confirm button), with Cross still jumping in play.
 
+### A replay's pace, and the wait for a tick's time (2026-12-31)
+
+A replay makes up the updates its recording made up (`frontend/record.cpp`), so that the game runs
+the recording's updates however late its own ticks are. Its ticks a second are therefore the
+recording's wherever the build keeps up: every window of the Rilgar docks replay read the same
+ticks and updates a second in every build of a week (44.9 and 43.1, 41.0 and 59.9, 32.3 and 60.0),
+and a tick faster by a millisecond waited a millisecond longer for its time. `pace:` told that
+wait as the game's: it now tells it apart (`PacePart::Due`, `frontend::tick_waited` from
+`program::vsync`), and a replay's measure is the work of a tick (the game, the posing, the read),
+not its ticks. `OPENRAC_REPLAY_OWN_CLOCK` makes a replay take the made-up updates its own clock
+asks for, as play does: its ticks a second are then the build's own, on a path that leaves the
+recording's as the two clocks part (the docks' replay from update 2,550, the hero 8.5 units off by
+3,870). So measured, the docks' 7,400 updates run at 54 pictures a second where the replay's
+recorded rhythm reads 47, Kerwan's benchmark at 58.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.
