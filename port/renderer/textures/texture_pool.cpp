@@ -20,6 +20,7 @@
 #include "common/env.h"
 #include "common/log.h"
 #include "common/parallel.h"
+#include "common/prefetch.h"
 #include "common/stats.h"
 #include "renderer/gl/gl.h"
 #include "renderer/gl/shader.h"
@@ -211,6 +212,32 @@ void TexturePool::clear_placements() {
 
 // ---- Source uploads ----
 
+// Whether two runs of bytes are the same, each asked for a few lines ahead of the compare
+// (common/prefetch.h): the HUD's pages, 84 KB a tick against the copy the pool keeps, are in
+// no cache when they are compared.
+static bool same_bytes(const std::uint8_t* a, const std::uint8_t* b, std::size_t size) {
+    constexpr std::size_t kLine = 128;
+    constexpr std::size_t kAhead = 4 * kLine;
+    std::size_t at = 0;
+    for (; at + kLine <= size; at += kLine) {
+        prefetch(a + at + kAhead);
+        prefetch(b + at + kAhead);
+        // A line in words of eight bytes.
+        std::uint64_t differing = 0;
+        for (std::size_t i = 0; i < kLine; i += 8) {
+            std::uint64_t in_a;
+            std::uint64_t in_b;
+            std::memcpy(&in_a, a + at + i, 8);
+            std::memcpy(&in_b, b + at + i, 8);
+            differing |= in_a ^ in_b;
+        }
+        if (differing != 0) {
+            return false;
+        }
+    }
+    return std::memcmp(a + at, b + at, size - at) == 0;
+}
+
 bool TexturePool::repeat_upload(const ImageUpload& upload) {
     return repeat_upload(upload, upload.data);
 }
@@ -225,7 +252,7 @@ bool TexturePool::repeat_upload(const ImageUpload& upload, std::span<const std::
     if (old.dbw != upload.dbw || old.dpsm != upload.dpsm || old.x != upload.x || old.y != upload.y
         || old.width != upload.width || old.height != upload.height
         || old.data.size() != data.size()
-        || std::memcmp(old.data.data(), data.data(), data.size()) != 0) {
+        || !same_bytes(old.data.data(), data.data(), data.size())) {
         return false;
     }
     // Even unchanged transfers are ordering events. A later overlapping upload must not hide this
