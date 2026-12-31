@@ -1857,6 +1857,26 @@ itself the few mobys the SPU left.
   the build before: the preparation 1.70 ms to 0.96, the wait 3.78 ms to 4.59. The SPU works
   0.49 ms a table on the docks, 0.44 on Kerwan, and is not waited for.
 
+### A tick that made up an update is two fields of the frame clock (2027-01-01)
+
+A replay by the build's own clock (`OPENRAC_REPLAY_OWN_CLOCK=1`) is what shows a build's real
+pace: a recorded run makes up the updates its recording did, so time saved there becomes
+waiting for the tick's time. On Rilgar's docks the moby read's 0.9 ms came out as 54.5 to 54.6
+pictures a second. A trace of each tick (1,200 ticks of the heavy stretch) gave the reason:
+34 double ticks, in 11 runs of two to four. A double tick, its two updates and its draw, takes
+23 to 25 ms there; the clock held it to one field (`feed_frame_clock`,
+`rac1-pal/host/tick_parts.c`), so it owed another update each time, and after a run of three
+the game stood 22 ms waiting for its clock: three pictures lost where one was owed.
+
+A tick that ran an owed update is two fields of the game's clock (`vsync` moves the next
+tick's time on by both), and is behind only past both. The docks by their own clock, one build
+with the old rule behind a switch: 55.8 to 56.5 ticks a second, 255 double ticks to 176 over
+6,600 ticks; the package against the one before: 54.6 to 55.2 pictures a second. The updates
+a run still loses there (2 to 3 a second) are stops of over 100 ms, after which the clock starts
+again from now: the level's arrival, and every 600th tick of a verbose run, where its reports
+are written (100 to 300 ms). Recorded replays keep their paths (docks none off to 7,400; Kerwan from
+7,515 as before) and their pace.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.
