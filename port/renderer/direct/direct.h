@@ -184,7 +184,8 @@ inline bool g_quads_sample_targets = false;
 struct FrameSnapshot {
     unsigned texture = 0;                   // GL, the frame as drawn (first row at the bottom)
     int width = 0, height = 0;              // its size
-    std::vector<std::uint64_t> answered;  // hash_bytes() of each block of pixels handed back
+    // image_hash() of each block of pixels handed back
+    std::vector<std::array<std::uint32_t, 4>> answered;
 };
 inline FrameSnapshot g_frame_snapshot;
 
@@ -223,6 +224,14 @@ public:
     // name the tick that recorded it, which the frontend reads) draws quads[index] there, in the
     // context the packets before it set up.
     void set_ui_quads(std::span<const UiQuad> quads) { m_ui_quads = quads; }
+
+    // The image transfers of `path` that came with their hash, in its order (image_hash.h): one
+    // the texture pool holds by that hash is passed over, its bytes not read. Set for each run of
+    // packets: none for packets that are no part of `path`.
+    void set_image_hashes(std::span<const ImageHash> hashes, std::span<const std::uint8_t> path) {
+        m_image_hashes = hashes;
+        m_hashed_path = path;
+    }
 
     // Whether the moby markers drawn into the main frame become draws (FrameInput::screen_mobys).
     void set_screen_mobys(bool on) { m_screen_mobys = on; }
@@ -347,7 +356,7 @@ private:
     void emit_quad(const DirectVertex corners[4]);
     void append_vertices(std::span<const DirectVertex> vertices);
     // An image transfer into the draw buffer: its pixels drawn where the chip would store them.
-    void draw_frame_upload(const ImageUpload& upload);
+    void draw_frame_upload(const ImageUpload& upload, bool snapshot);
     // The frame snapshot over the whole target (kFrameMarker).
     void draw_frame_snapshot();
     // What was drawn since the last marker out to its side, and the next stretch's width.
@@ -457,6 +466,22 @@ private:
     gs::Trxreg m_trxreg{};
     ImageUpload m_upload;
     std::size_t m_upload_bytes = 0;  // expected; 0 when no transfer is open
+    std::span<const ImageHash> m_image_hashes{};
+    std::span<const std::uint8_t> m_hashed_path{};
+    // The hash the image data at `data` came with, when it is the first of a hashed transfer.
+    const ImageHash* image_hash_at(const std::uint8_t* data) const;
+    // Bytes still to come of a transfer the pool holds by its hash: passed over. Of one into
+    // the frame, whether it is drawn from the frame's snapshot.
+    std::size_t m_repeat_left = 0;
+    bool m_repeat_snapshot = false;
+    // Whether the pool holds, by the hash it came with, all that drawing the transfer `upload`
+    // into the frame reads: the transfer and, unless the snapshot is drawn, its own texture.
+    bool frame_held(const ImageUpload& upload, bool snapshot) const;
+    // What a transfer the pool holds does once its bytes have all come.
+    void repeat_done();
+    // OPENRAC_IMAGE_HASH_CHECK: the completed upload's hash and the pool's answer by it against
+    // the bytes.
+    void check_image_hash() const;
 
     bool m_state_dirty = true;
     DirectState m_state;
@@ -567,6 +592,7 @@ public:
     void render(const FrameInput& input, RenderState& state) override {
         if (!input.direct_before_world.empty()) {
             m_direct.interpreter().set_ui_quads(input.ui_quads);
+            m_direct.interpreter().set_image_hashes(input.image_hashes, input.direct_path);
             m_direct.interpreter().set_screen_mobys(static_cast<bool>(input.screen_mobys));
             m_direct.interpreter().set_over_world(false);
             m_direct.set_frame_input(&input);

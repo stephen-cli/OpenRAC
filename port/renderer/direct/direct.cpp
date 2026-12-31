@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <format>
+#include <functional>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -560,7 +561,7 @@ void GifInterpreter::write_register(std::uint8_t address, std::uint64_t value) {
                 m_upload_bytes = image_bytes(
                     m_bitbltbuf.dpsm, static_cast<int>(m_trxreg.rrw), static_cast<int>(m_trxreg.rrh)
                 );
-                m_upload.data.reserve(m_upload_bytes);
+                m_repeat_left = 0;
             } else if (direction == 2) {
                 // A copy inside the chip's memory. Out of a frame buffer, it is the game taking
                 // part of the frame as a texture: kept as where that texture's texels are in the
@@ -600,19 +601,146 @@ void GifInterpreter::write_register(std::uint8_t address, std::uint64_t value) {
     state_changed();
 }
 
+// Whether a transfer goes into the frame the game draws.
+static bool into_draw_buffer(const ImageUpload& upload) {
+    return upload.dpsm == gs::kPsmct32 && upload.dbp >= g_draw_buffer_block
+           && upload.dbp < g_draw_buffer_block + kDrawBufferWidth * (g_draw_buffer_lines / 32) * 32;
+}
+
+// Whether a transfer into the frame is of pixels the port answered a read-back with
+// (FrameSnapshot): by the hash it came with, or its bytes'.
+static bool answered_with(const ImageUpload& upload) {
+    if (g_frame_snapshot.texture == 0) {
+        return false;
+    }
+    std::array<std::uint32_t, 4> hash = upload.list_hash;
+    if (!upload.list_hashed) {
+        image_hash(upload.data.data(), upload.data.size(), hash.data());
+    }
+    const auto& answered = g_frame_snapshot.answered;
+    return std::find(answered.begin(), answered.end(), hash) != answered.end();
+}
+
+// A transfer into the frame as the texture of its own it is drawn from, without its bytes: keyed
+// past the chip's 14-bit blocks, so that the rectangle stays one texture.
+static ImageUpload frame_texture(const ImageUpload& upload) {
+    ImageUpload own;
+    own.dbp = 0x10000u + upload.dbp;
+    own.dbw = upload.dbw;
+    own.dpsm = upload.dpsm;
+    own.width = upload.width;
+    own.height = upload.height;
+    own.list_hash = upload.list_hash;
+    own.list_hashed = upload.list_hashed;
+    return own;
+}
+
+bool GifInterpreter::frame_held(const ImageUpload& upload, bool snapshot) const {
+    return m_textures.holds_hashed(upload, m_upload_bytes)
+           && (snapshot || m_textures.holds_hashed(frame_texture(upload), m_upload_bytes));
+}
+
+const ImageHash* GifInterpreter::image_hash_at(const std::uint8_t* data) const {
+    const std::uint8_t* const path = m_hashed_path.data();
+    if (m_image_hashes.empty() || std::less<>{}(data, path)
+        || !std::less<>{}(data, path + m_hashed_path.size())) {
+        return nullptr;
+    }
+    const auto at = static_cast<std::uint64_t>(data - path);
+    const auto found = std::lower_bound(
+        m_image_hashes.begin(), m_image_hashes.end(), at,
+        [](const ImageHash& hash, std::uint64_t offset) { return hash.at < offset; }
+    );
+    return found != m_image_hashes.end() && found->at == at ? &*found : nullptr;
+}
+
+void GifInterpreter::repeat_done() {
+    overwritten(m_upload.dbp, m_upload.dbw, m_upload.dpsm, m_upload.y, m_upload.height);
+    if (into_draw_buffer(m_upload)) {
+        draw_frame_upload(m_upload, m_repeat_snapshot);
+    }
+    m_textures.upload_repeated(m_upload.dbp);
+    m_upload = ImageUpload{};
+    m_upload_bytes = 0;
+    state_changed();
+}
+
+void GifInterpreter::check_image_hash() const {
+    static unsigned hashed = 0, wrong = 0, held = 0, held_wrongly = 0, not_told = 0;
+    std::uint32_t words[4];
+    image_hash(m_upload.data.data(), m_upload.data.size(), words);
+    ++hashed;
+    wrong += !std::equal(words, words + 4, m_upload.list_hash.begin());
+    bool by_hash = m_textures.holds_hashed(m_upload, m_upload.data.size());
+    bool by_bytes = m_textures.holds_bytes(m_upload);
+    if (into_draw_buffer(m_upload)) {
+        // The snapshot by the bytes' own hash, and the transfer's own texture by its bytes.
+        ImageUpload bytes = m_upload;
+        bytes.list_hashed = false;
+        const bool snapshot = answered_with(bytes);
+        ImageUpload own = frame_texture(m_upload);
+        own.data = m_upload.data;
+        by_hash = frame_held(m_upload, answered_with(m_upload));
+        by_bytes = by_bytes && (snapshot || m_textures.holds_bytes(own));
+    }
+    held += by_hash;
+    held_wrongly += by_hash && !by_bytes;
+    not_told += !by_hash && by_bytes;
+    if (hashed % 20000 == 0) {
+        log::info(
+            "image hash check: {} transfers with a hash, {} of them wrong; {} told as held, {} of "
+            "them wrongly; {} held and not told",
+            hashed, wrong, held, held_wrongly, not_told
+        );
+    }
+}
+
 void GifInterpreter::image_data(std::span<const std::uint8_t> data) {
     if (m_upload_bytes == 0) {
         log::debug("GIF IMAGE data without a transfer ({} bytes)", data.size());
         return;
     }
+    // An image's tag at the end of a packet, its bytes in the next.
+    if (data.empty()) {
+        return;
+    }
+    if (m_repeat_left != 0) {
+        m_repeat_left -= std::min(data.size(), m_repeat_left);
+        if (m_repeat_left == 0) {
+            repeat_done();
+        }
+        return;
+    }
     // The image whole, the same bytes the pool holds from this transfer before (the HUD's pages,
     // some 84 KB of them every frame in play): told from where they lie, without the copy and the
     // memory a kept upload takes. What the completed upload does below, in its order.
-    const bool into_frame =
-        m_upload.dpsm == gs::kPsmct32 && m_upload.dbp >= g_draw_buffer_block
-        && m_upload.dbp < g_draw_buffer_block + kDrawBufferWidth * (g_draw_buffer_lines / 32) * 32;
-    if (m_upload.data.empty() && data.size() >= m_upload_bytes && !into_frame && !g_dump_draws
-        && m_textures.repeat_upload(m_upload, data.first(m_upload_bytes))) {
+    const bool into_frame = into_draw_buffer(m_upload);
+    // A transfer that came with the hash of its bytes (the PS3's list SPU takes it as it copies
+    // them, image_hash.h) and that the pool holds by that hash: none of its bytes are read, here
+    // or in the pieces that follow. One into the frame (a menu sends the frame it opened over
+    // every tick, some 500 KB to 1 MB) is drawn all the same, from the snapshot or from the
+    // texture of its own that the pool holds.
+    static const bool hash_off = env::flag(env::Var::ImageHashOff);
+    static const bool hash_check = env::flag(env::Var::ImageHashCheck);
+    if (m_upload.data.empty() && !g_dump_draws && !hash_off) {
+        const ImageHash* const hash = image_hash_at(data.data());
+        if (hash != nullptr && hash->bytes == m_upload_bytes) {
+            std::copy(hash->words, hash->words + 4, m_upload.list_hash.begin());
+            m_upload.list_hashed = true;
+            m_repeat_snapshot = into_frame && answered_with(m_upload);
+            const bool held = into_frame ? frame_held(m_upload, m_repeat_snapshot)
+                                         : m_textures.holds_hashed(m_upload, m_upload_bytes);
+            if (!hash_check && held) {
+                m_repeat_left = m_upload_bytes - std::min(data.size(), m_upload_bytes);
+                if (m_repeat_left == 0) {
+                    repeat_done();
+                }
+                return;
+            }
+        }
+    }
+    if (!hash_check && m_upload.data.empty() && data.size() >= m_upload_bytes && !into_frame
+        && !g_dump_draws && m_textures.repeat_upload(m_upload, data.first(m_upload_bytes))) {
         overwritten(m_upload.dbp, m_upload.dbw, m_upload.dpsm, m_upload.y, m_upload.height);
         m_upload = ImageUpload{};
         m_upload_bytes = 0;
@@ -620,6 +748,9 @@ void GifInterpreter::image_data(std::span<const std::uint8_t> data) {
         return;
     }
     const std::size_t take = std::min(data.size(), m_upload_bytes - m_upload.data.size());
+    if (m_upload.data.empty()) {
+        m_upload.data.reserve(m_upload_bytes);
+    }
     m_upload.data.insert(
         m_upload.data.end(), data.begin(), data.begin() + static_cast<std::ptrdiff_t>(take)
     );
@@ -636,9 +767,11 @@ void GifInterpreter::image_data(std::span<const std::uint8_t> data) {
         // good, and every draw of a texture the game later put there (its HUD's and menus' pages
         // reuse that memory) showed the old target, blank: the 2D layer flickered or went.
         overwritten(m_upload.dbp, m_upload.dbw, m_upload.dpsm, m_upload.y, m_upload.height);
-        if (m_upload.dpsm == gs::kPsmct32 && m_upload.dbp >= g_draw_buffer_block
-            && m_upload.dbp < g_draw_buffer_block + kDrawBufferWidth * (g_draw_buffer_lines / 32) * 32) {
-            draw_frame_upload(m_upload);
+        if (hash_check && m_upload.list_hashed) {
+            check_image_hash();
+        }
+        if (into_draw_buffer(m_upload)) {
+            draw_frame_upload(m_upload, answered_with(m_upload));
         }
         m_textures.upload(std::move(m_upload));
         m_upload = ImageUpload{};
@@ -853,18 +986,14 @@ void GifInterpreter::draw_frame_snapshot() {
     state_changed();  // the next primitive's state is its own again
 }
 
-void GifInterpreter::draw_frame_upload(const ImageUpload& upload) {
+// `snapshot`: the pixels are ones the port answered a read-back with, drawn from the frame as it
+// was drawn. An upload without its bytes is one whose own texture the pool holds (frame_held).
+void GifInterpreter::draw_frame_upload(const ImageUpload& upload, bool snapshot) {
     int fx = 0;
     int fy = 0;
     if (!frame_pixel(upload.dbp, upload.dbw, static_cast<int>(upload.x), static_cast<int>(upload.y), fx, fy)) {
         return;
     }
-    // The pixels the port answered a read-back with: drawn from the frame as it was drawn.
-    const bool snapshot =
-        g_frame_snapshot.texture != 0
-        && std::find(g_frame_snapshot.answered.begin(), g_frame_snapshot.answered.end(),
-                     hash_bytes(upload.data.data(), upload.data.size()))
-               != g_frame_snapshot.answered.end();
     if (g_dump_draws) {
         log::info("frame upload to block {:#x}: frame pixel {},{}, {} (snapshot of {} blocks)", upload.dbp, fx, fy,
                   snapshot ? "from the snapshot" : "its own pixels", g_frame_snapshot.answered.size());
@@ -881,13 +1010,15 @@ void GifInterpreter::draw_frame_upload(const ImageUpload& upload) {
         t.tw = static_cast<std::uint32_t>(std::bit_width(std::max<std::uint32_t>(upload.width, 1) - 1));
         t.th = static_cast<std::uint32_t>(std::bit_width(std::max<std::uint32_t>(upload.height, 1) - 1));
         t.tcc = false;
-        // Keyed past the chip's 14-bit blocks, so that the rectangle stays one texture.
-        ImageUpload copy = upload;
-        copy.dbp = 0x10000u + upload.dbp;
-        copy.x = 0;
-        copy.y = 0;
-        m_textures.upload(std::move(copy));
-        t.tbp0 = 0x10000u + upload.dbp;
+        ImageUpload own = frame_texture(upload);
+        t.tbp0 = own.dbp;
+        if (m_textures.holds_hashed(own, image_bytes(upload.dpsm, static_cast<int>(upload.width),
+                                                     static_cast<int>(upload.height)))) {
+            m_textures.upload_repeated(own.dbp);
+        } else {
+            own.data = upload.data;
+            m_textures.upload(std::move(own));
+        }
         s.texture = m_textures.resolve(t, m_texa);
     }
     s.tfx = gs::Tfx::Decal;
@@ -1962,6 +2093,7 @@ bool DirectRenderer::submit(std::span<const std::uint8_t> packets) {
 bool DirectRenderer::retain_uploads(std::span<const std::uint8_t> packets) {
     m_interpreter->clear();
     m_interpreter->set_ui_quads({});
+    m_interpreter->set_image_hashes({}, {});
     const bool ok = submit(packets);
     m_interpreter->clear();
     return ok;
@@ -1974,6 +2106,7 @@ void DirectRenderer::render(const FrameInput& input, RenderState& state) {
         return;
     }
     m_interpreter->set_ui_quads(input.ui_quads);
+    m_interpreter->set_image_hashes(input.image_hashes, input.direct_path);
     m_interpreter->set_screen_mobys(static_cast<bool>(input.screen_mobys));
     m_interpreter->set_picture(state.target.picture_scale_x, state.target.wide_2d);
     m_interpreter->set_over_world(std::exchange(m_world_split, false) && input.level_drawn);

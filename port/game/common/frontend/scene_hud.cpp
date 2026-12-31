@@ -178,6 +178,8 @@ void set_packets(SceneFrame& frame) {
     input.seconds = std::chrono::duration<double>(started.time_since_epoch()).count();
     input.direct_before_world =
         std::span<const std::uint8_t>(scene.packets).first(scene.before_world);
+    input.direct_path = scene.packets;
+    input.image_hashes = scene.image_hashes;
     input.level_drawn = (scene.draws & kLevelLayers) != 0;
     input.packets[static_cast<std::size_t>(renderer::Bucket::Hud)] =
         std::span<const std::uint8_t>(scene.packets).subspan(scene.before_world);

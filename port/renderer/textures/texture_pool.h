@@ -52,6 +52,10 @@ struct ImageUpload {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     std::vector<std::uint8_t> data;  // raster order, in dpsm
+    // The hash of the bytes its display list came with (direct/image_hash.h), when it came with
+    // one (`list_hashed`).
+    std::array<std::uint32_t, 4> list_hash{};
+    bool list_hashed = false;
 
     // Past the pages this transfer can replace, as TexturePool::upload_at resolves them.
     std::uint32_t end_block() const;
@@ -107,6 +111,14 @@ public:
     // is the one already stored at its base pointer, byte for byte: then only its order is
     // renewed (and a texture placed there forgotten), as upload() would do of it.
     bool repeat_upload(const ImageUpload& upload, std::span<const std::uint8_t> data);
+    // Whether the transfer `upload` describes, of `bytes` bytes that are not looked at, is the
+    // one stored at its base pointer by the hash both came with. Nothing is renewed.
+    bool holds_hashed(const ImageUpload& upload, std::size_t bytes) const;
+    // The same of `upload` with its bytes, compared byte for byte.
+    bool holds_bytes(const ImageUpload& upload) const;
+    // The transfer stored at `dbp` has come again: its order renewed, a texture placed there
+    // forgotten (what repeat_upload does of one it finds).
+    void upload_repeated(std::uint32_t dbp);
 
     // A texture converted ahead of time. `scale` says how its alpha runs;
     // `mipmaps` gives its GL texture a mipmap chain and trilinear filtering

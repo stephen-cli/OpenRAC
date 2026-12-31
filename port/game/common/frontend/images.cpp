@@ -7,6 +7,7 @@
 // to the chip's pixels.
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <optional>
@@ -19,6 +20,7 @@
 #include "frontend.h"
 #include "game/common/frontend/state.h"
 #include "renderer/direct/direct.h"
+#include "renderer/direct/image_hash.h"
 #include "renderer/gl/framebuffer.h"
 #include "renderer/gl/gl.h"
 #include "renderer/textures/texture_pool.h"
@@ -203,7 +205,9 @@ bool store_image(
             }
         }
     }
-    renderer::g_frame_snapshot.answered.push_back(renderer::hash_bytes(out.data(), out.size()));
+    std::array<std::uint32_t, 4> hash;
+    renderer::image_hash(out.data(), out.size(), hash.data());
+    renderer::g_frame_snapshot.answered.push_back(hash);
     return true;
 }
 

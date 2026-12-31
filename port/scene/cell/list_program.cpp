@@ -3,8 +3,10 @@
 //
 // The list SPU's program (list_job.h): it reads its queue until a job is there, walks the job's
 // display list (display_list_core.h) and writes the 2D path, the strips' vertices and the log of
-// the rest to the job's rooms, then the outcome and the done line. A job of its other kind
-// is the read of a level's mobys into the records the frame keeps of them.
+// the rest to the job's rooms, then the outcome and the done line. An image the list sends is
+// hashed as its bytes are copied (renderer/direct/image_hash.h), for the render thread to tell it
+// by. A job of its other kind is the read of a level's mobys into the records the frame keeps of
+// them.
 //
 // Game memory is mirrored on the PS3 (common/guest_memory.h): each 16 bytes in reverse. The SPU
 // brings memory in at multiples of 16 and turns each 16 bytes round, so the walk reads the
@@ -18,6 +20,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include "renderer/direct/image_hash.h"
 #include "scene/cell/list_job.h"
 
 #include <spu_intrinsics.h>
@@ -187,13 +190,77 @@ struct Writer {
 Writer gif_writer, vertex_writer, log_writer;
 
 // An image the list sends: its block and shape, its bytes so far (pieces of the 2D path), and
-// the upload the log holds for it once a strip took it.
+// the upload the log holds for it once a strip took it. `hash` is that of its bytes so far
+// (renderer/direct/image_hash.h) while `hashed`: they came in whole blocks of 16 but the last.
 struct Sent {
     dl::Image image;
     u32 bytes = 0;
     u32 first_piece = 0, piece_count = 0;
     u32 upload = ~0u;
+    u32 hash[4] = {};
+    bool hashed = false;
 };
+
+// One block of an image into its hash, as image_hash_block takes it: the words times their
+// numbers from the 16-bit multipliers, the first two words into the last two, the words on by
+// one.
+inline vec_uint4 hash_block(vec_uint4 h, vec_uint4 block) {
+    using namespace openrac::renderer;
+    const vec_uint4 by = {kImageHashBy[0], kImageHashBy[1], kImageHashBy[2], kImageHashBy[3]};
+    const vec_uint4 last_two = {0u, 0u, ~0u, ~0u};
+    const vec_uint4 a = spu_xor(h, block);
+    const vec_int4 high = spu_add(
+        spu_mulh(reinterpret_cast<vec_short8>(a), reinterpret_cast<vec_short8>(by)),
+        spu_mulh(reinterpret_cast<vec_short8>(by), reinterpret_cast<vec_short8>(a))
+    );
+    const vec_uint4 low =
+        spu_mulo(reinterpret_cast<vec_ushort8>(a), reinterpret_cast<vec_ushort8>(by));
+    h = spu_add(reinterpret_cast<vec_uint4>(high), low);
+    h = spu_xor(h, spu_rl(spu_and(spu_rlqwbyte(h, 8), last_two), 15));
+    return spu_rlqwbyte(h, 4);
+}
+
+// The 16 bytes at `p`, which need not lie on a multiple of 16: from the two quadwords they are in.
+inline vec_uint4 block_at(const u8* p) {
+    const u32 shift = static_cast<u32>(reinterpret_cast<std::uintptr_t>(p) & 15);
+    const auto* q = reinterpret_cast<const vec_uchar16*>(p - shift);
+    if (shift == 0) {
+        return reinterpret_cast<vec_uint4>(q[0]);
+    }
+    return reinterpret_cast<vec_uint4>(
+        spu_or(spu_slqwbyte(q[0], shift), spu_rlmaskqwbyte(q[1], static_cast<int>(shift) - 16))
+    );
+}
+
+// More of an image's bytes into its hash.
+void hash_more(Sent& sent, const u8* data, u32 bytes) {
+    // Bytes after a part block: not the hash's order of blocks.
+    if (!sent.hashed || (sent.bytes & 15) != 0) {
+        sent.hashed = false;
+        return;
+    }
+    vec_uint4 h;
+    std::memcpy(&h, sent.hash, sizeof h);
+    u32 at = 0;
+    for (; at + 16 <= bytes; at += 16) {
+        h = hash_block(h, block_at(data + at));
+    }
+    if (at != bytes) {
+        alignas(16) u8 block[16] = {};
+        std::memcpy(block, data + at, bytes - at);
+        h = hash_block(h, *reinterpret_cast<const vec_uint4*>(block));
+    }
+    std::memcpy(sent.hash, &h, sizeof h);
+}
+
+// The hash of an image whose bytes have all come: the count's block and two of zeros after them.
+vec_uint4 hash_end(const Sent& sent) {
+    vec_uint4 h;
+    std::memcpy(&h, sent.hash, sizeof h);
+    const vec_uint4 count = {sent.bytes, 0u, 0u, 0u};
+    const vec_uint4 zeros = {0u, 0u, 0u, 0u};
+    return hash_block(hash_block(hash_block(h, count), zeros), zeros);
+}
 
 // The job's tables.
 dl::Run runs[kRuns];
@@ -254,8 +321,11 @@ struct Out {
             overflow = true;
             return kImages - 1;
         }
+        using namespace openrac::renderer;
         Sent& sent = images[image_count];
         sent = Sent{};
+        std::memcpy(sent.hash, kImageHashStart, sizeof sent.hash);
+        sent.hashed = true;
         sent.image = image;
         sent.first_piece = piece_count;
         return image_count++;
@@ -263,9 +333,23 @@ struct Out {
 
     // The image being filled is the one started last: its pieces are the table's last. Bytes
     // that follow the last piece's in the 2D path are that piece's.
-    void fill(u32 image, u64 at, u32 bytes) {
+    void fill(u32 image, u64 at, const u8* data, u32 bytes) {
         Sent& sent = images[image];
+        hash_more(sent, data, bytes);
         sent.bytes += bytes;
+        piece(sent, at, bytes);
+        // The image whole: its hash to the log, for the render thread to tell it by.
+        if (sent.hashed && sent.bytes == sent.image.wanted && sent.piece_count != 0) {
+            alignas(16) ListImage whole;
+            whole.at = pieces[sent.first_piece].at;
+            whole.bytes = sent.bytes;
+            const vec_uint4 hash = hash_end(sent);
+            std::memcpy(whole.hash, &hash, sizeof whole.hash);
+            record(kRecordImage, 0, 0, &whole, sizeof whole);
+        }
+    }
+
+    void piece(Sent& sent, u64 at, u32 bytes) {
         if (sent.piece_count != 0) {
             ListPiece& last = pieces[piece_count - 1];
             if (last.at + last.bytes == at) {

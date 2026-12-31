@@ -367,8 +367,8 @@ inline constexpr u32 kWindowBytes = 8192;
 //     and ZBUF in effect there (zbuf_seen: the list had set ZBUF by then);
 //   texture_mobys(first, count, narrow): the mobys a moby marker names, and whether the frame was a
 //     buffer narrower than the picture then;
-//   start_image(Image) -> index; fill(index, gif offset, bytes); image_bytes(index); the latest
-//     image at a block, latest_image(dbp, index) -> bool;
+//   start_image(Image) -> index; fill(index, gif offset, data, bytes); image_bytes(index); the
+//     latest image at a block, latest_image(dbp, index) -> bool;
 //   take_image(index): an image the next strip is drawn after (its bytes so far, once taken);
 //   strip(Strip, count) -> room for its vertices, then strip_done(); strips(): an effect strip
 //     appended (its `first` and its images the Out's to set);
@@ -440,12 +440,13 @@ Found parse(Stream<Memory>& in, Out& out) {
         image = out.start_image(sent);
         filling = true;
     };
-    // More of the image being sent, at `gif` in the 2D path: what it still takes of `bytes`.
-    const auto fill = [&](u64 gif, u32 bytes) {
+    // More of the image being sent, `data` at `gif` in the 2D path: what it still takes of
+    // `bytes`.
+    const auto fill = [&](u64 gif, const u8* data, u32 bytes) {
         const u32 so_far = out.image_bytes(image);
         const u32 take = bytes < filling_bytes - so_far ? bytes : filling_bytes - so_far;
         if (take != 0) {
-            out.fill(image, gif, take);
+            out.fill(image, gif, data, take);
         }
     };
     // Each context's FRAME width in pixels, as the list sets it (the picture's until it does).
@@ -582,7 +583,7 @@ Found parse(Stream<Memory>& in, Out& out) {
             if (image_run != 0) {
                 const u32 bytes = image_run < n - p ? image_run : n - p;
                 if (image_run_fills) {
-                    fill(gif + p, bytes);
+                    fill(gif + p, d + p, bytes);
                 }
                 image_run -= bytes;
                 p += bytes;

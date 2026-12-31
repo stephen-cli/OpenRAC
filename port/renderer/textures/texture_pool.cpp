@@ -242,24 +242,63 @@ bool TexturePool::repeat_upload(const ImageUpload& upload) {
     return repeat_upload(upload, upload.data);
 }
 
+// Whether two transfers go to the same rectangle of the same buffer in the same format.
+static bool same_place(const ImageUpload& a, const ImageUpload& b) {
+    return a.dbw == b.dbw && a.dpsm == b.dpsm && a.x == b.x && a.y == b.y && a.width == b.width
+           && a.height == b.height;
+}
+
 bool TexturePool::repeat_upload(const ImageUpload& upload, std::span<const std::uint8_t> data) {
     auto found = m_uploads.find(upload.dbp);
     if (found == m_uploads.end()) {
         return false;
     }
-    Stored& stored = found->second;
-    const ImageUpload& old = stored.upload;
-    if (old.dbw != upload.dbw || old.dpsm != upload.dpsm || old.x != upload.x || old.y != upload.y
-        || old.width != upload.width || old.height != upload.height
-        || old.data.size() != data.size()
+    ImageUpload& old = found->second.upload;
+    // Two hashes that differ are bytes that differ, without reading them.
+    const bool hashes = old.list_hashed && upload.list_hashed;
+    if (!same_place(old, upload) || old.data.size() != data.size()
+        || (hashes && old.list_hash != upload.list_hash)
         || !same_bytes(old.data.data(), data.data(), data.size())) {
         return false;
     }
+    // The same bytes have the hash these came with.
+    if (upload.list_hashed) {
+        old.list_hash = upload.list_hash;
+        old.list_hashed = true;
+    }
+    upload_repeated(upload.dbp);
+    return true;
+}
+
+bool TexturePool::holds_hashed(const ImageUpload& upload, std::size_t bytes) const {
+    const auto found = m_uploads.find(upload.dbp);
+    if (found == m_uploads.end()) {
+        return false;
+    }
+    const ImageUpload& old = found->second.upload;
+    return old.list_hashed && upload.list_hashed && old.list_hash == upload.list_hash
+           && same_place(old, upload) && old.data.size() == bytes;
+}
+
+bool TexturePool::holds_bytes(const ImageUpload& upload) const {
+    const auto found = m_uploads.find(upload.dbp);
+    if (found == m_uploads.end()) {
+        return false;
+    }
+    const ImageUpload& old = found->second.upload;
+    return same_place(old, upload) && old.data.size() == upload.data.size()
+           && same_bytes(old.data.data(), upload.data.data(), upload.data.size());
+}
+
+void TexturePool::upload_repeated(std::uint32_t dbp) {
+    const auto found = m_uploads.find(dbp);
+    if (found == m_uploads.end()) {
+        return;
+    }
     // Even unchanged transfers are ordering events. A later overlapping upload must not hide this
     // one, nor can a placement survive it.
-    stored.sequence = ++m_sequence;
-    m_placed.erase(upload.dbp);
-    return true;
+    found->second.sequence = ++m_sequence;
+    m_placed.erase(dbp);
 }
 
 // Match the page coverage used when resolving an address inside an uploaded rectangle.

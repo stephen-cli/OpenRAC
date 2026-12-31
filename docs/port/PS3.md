@@ -1898,9 +1898,9 @@ vertices (165 of them), 97 in sprites.
 - **A repeated transfer compared with its memory asked for ahead** (`same_bytes`,
   `renderer/textures/texture_pool.cpp`): 370 us a job to 212. What is left is memory itself:
   both copies of a page are in no cache, and two lines of them arrive in 0.3 us. Where the
-  game sends 380 to 690 KB of textures a tick (early on the docks) the transfers take 1.2 to
-  2.5 ms a job; a hash taken by the list's SPU, which copies those bytes already, would leave
-  the render thread none of them to read.
+  game sends 380 to 690 KB a tick (the pause menu on the docks, which sends the frame it
+  opened over) the transfers take 1.2 to 2.5 ms a job; a hash taken by the list's SPU, which
+  copies those bytes already, would leave the render thread none of them to read.
 - **What a vertex's conversion takes from the registers worked out once a state**
   (`GifInterpreter::vertex_map`): the offset and scale of its buffer, the target's size, the
   depth's range, and which kind of texel it has, each of which every vertex found again with
@@ -1913,6 +1913,39 @@ the whole docks replay: 1.79 million vertices converted both ways, 199,000 field
 ways, 280,000 transfers compared both ways (16,000 of them changed), none differing. The
 replays keep their paths; the render thread's job is 10.07 ms to 9.15 on the docks and 6.55 to
 6.32 on Kerwan, the game's own time on the docks 10.00 ms a tick to 9.79.
+
+### An image transfer told by a hash from the list SPU (2027-01-01)
+
+A census of the 2D path's image transfers on the docks replay (every 600 render jobs: how many,
+how many bytes, and what became of them) gave, a job in play, 18 transfers of 81 KB, 16 of them
+(63 KB) the bytes the texture pool held, and 2 to 6 (20 KB) new. In the pause menu the game
+sends the frame it opened over back into the frame with every list, 32 transfers of 16 KB on
+top of those: each was copied, hashed to see whether its pixels were ones the port had answered
+the game's read-back with, and compared with the pool's copy, 1.3 to 2.7 ms of the render
+thread a job.
+
+The list SPU copies every image's bytes into the 2D path already, and now hashes them as it
+does (`renderer/direct/image_hash.h`: 128 bits, four 32-bit words multiplied a block of 16
+bytes, which is one SPU register). A whole image's hash goes to the list's log with where its
+first byte lies in the path (`kRecordImage`, `scene/cell/list_job.h`),
+and the frame hands the table to the 2D layer with the path (`FrameInput::image_hashes`). In
+`GifInterpreter::image_data` a transfer whose first bytes are at a table entry takes that hash;
+when the pool holds a transfer at that place with that hash, the bytes are passed over without
+being read. One into the frame is drawn all the same: from the frame's snapshot when its hash
+is one of those the read-back was answered with (the snapshot's list is of these hashes now, on
+every platform), or from the texture of its own that the pool holds by the same hash. The
+program is 215 KB of the SPU's 256 KB.
+
+Checked with `OPENRAC_IMAGE_HASH_CHECK` on the whole docks replay, where every transfer is
+read, hashed on the render thread and compared with the pool's bytes: 180,000 transfers with a
+hash, none of them wrong, 151,241 told as held, none of them wrongly (428 held and not told:
+those whose stored copy had come without a hash). Pictures of the pause menu every 150 frames
+with the hashes on and off differ only where the menu moves (the two runs do not show the same
+ticks); the frame behind it is the same pixel for pixel. The replays keep their paths. The
+render thread's job against the build before, by the docks replay's windows of 300 ticks: 6.0
+ms to 4.4, 6.0 to 4.3, 7.5 to 6.9, 10.2 to 6.3, 8.7 to 6.1, 9.0 to 7.9 and 6.9 to 5.7 in the
+windows up to the pause menu's end, the others as they were; over the replay 9.15 ms to 8.82,
+and 6.32 to 6.14 on Kerwan. `OPENRAC_IMAGE_HASH_OFF` is the comparison by bytes.
 
 ## 7. Next steps
 

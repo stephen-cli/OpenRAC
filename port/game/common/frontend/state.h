@@ -140,6 +140,8 @@ struct Kept {
     // list SPU wrote them to (scene/cell/list_worker.h), held while the tick is.
     std::vector<std::uint8_t> packet_store;
     std::span<const std::uint8_t> packets;
+    // The path's image transfers that came with their hash (renderer::ImageHash), in its order.
+    std::vector<renderer::ImageHash> image_hashes;
     std::size_t before_world = 0;
     std::vector<renderer::EffectVertex> strip_vertex_store;
     std::span<const renderer::EffectVertex> strip_vertices;

@@ -527,6 +527,8 @@ These variables are read by `openrac-<game>` at run time. Unless said otherwise,
 | `OPENRAC_LIST_CHECK` | any (set) | Reference, PS3: the PPU walks each display list the list SPU walks, as the game sends it, and the tick that shows the list compares the two (`list check` lines in the log). | `port/game/common/frontend/frame.cpp` |
 | `OPENRAC_MOBYS_SPU_OFF` | any (set) | Reference, PS3: the PPU reads the level's mobys as the tick is read; the list SPU is not asked for them. | `port/game/common/frontend/frame.cpp` |
 | `OPENRAC_MOBYS_CHECK` | any (set) | Reference, PS3: the PPU makes each read of the level's mobys the list SPU makes, and the two are compared field by field (`mobys check` lines in the log). | `port/game/common/frontend/frame.cpp` |
+| `OPENRAC_IMAGE_HASH_OFF` | any (set) | Reference, PS3: the render thread finds a repeated image transfer by comparing its bytes with the texture pool's; the list SPU's hash of the transfer is not used. | `port/renderer/direct/direct.cpp` |
+| `OPENRAC_IMAGE_HASH_CHECK` | any (set) | Reference, PS3: the render thread reads every image transfer, hashes it and compares that with the list SPU's hash and with the pool's bytes (`image hash check` lines in the log). | `port/renderer/direct/direct.cpp` |
 | `OPENRAC_VK_PARTICLE_TEXTURE_REUSE_OFF` | any (set) | Reference (Vulkan): the texture of every visible particle is hashed, and none is reused. | `port/game/common/frontend/world.cpp` |
 | `OPENRAC_VK_PALETTE_PARTIAL_OFF` | any (set) | Uploads the full Vulkan joint palette whenever any row changes. | `port/scene/level_instances.cpp` |
 | `OPENRAC_VK_BULK_TEXTURE_UPLOAD_OFF` | any (set) | Stages baked lighting textures in the frame upload ring for comparison. | `port/renderer/vulkan/vkgl.cpp` |

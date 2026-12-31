@@ -262,7 +262,7 @@ struct ListOut {
         return static_cast<std::uint32_t>(images.size() - 1);
     }
 
-    void fill(std::uint32_t image, std::uint64_t at, std::uint32_t bytes) {
+    void fill(std::uint32_t image, std::uint64_t at, const std::uint8_t*, std::uint32_t bytes) {
         pieces.emplace_back(at, bytes);
         ++images[image].piece_count;
         images[image].bytes += bytes;
@@ -478,6 +478,7 @@ struct WalkedList {
     std::span<const renderer::EffectVertex> strip_vertices;
     std::vector<renderer::EffectStrip> strips;
     std::vector<QuadMark> quad_marks;
+    std::vector<renderer::ImageHash> image_hashes;  // of the images the walk hashed (the SPU's)
     display_list::Found found;
     std::optional<std::uint32_t> named;
     bool in_rooms = false;
@@ -638,6 +639,7 @@ bool rooms_list(
     std::vector<State::MarkedMobys> texture_mobys;
     std::vector<renderer::ImageUpload> uploads;  // each image the strips take, once
     std::vector<renderer::ImageUpload> taken;    // as the strips take them
+    std::vector<renderer::ImageHash> image_hashes;
     const int upload_base = static_cast<int>(tick_uploads.size());
     int taken_first = -1;
     std::uint32_t first = 0;
@@ -710,6 +712,16 @@ bool rooms_list(
             taken_first = -1;
             break;
         }
+        case cell::kRecordImage: {
+            cell::ListImage image;
+            whole = body(image, sizeof image) && image.at <= gif.size()
+                    && (image_hashes.empty() || image_hashes.back().at < image.at);
+            image_hashes.push_back(
+                {image.at, image.bytes,
+                 {image.hash[0], image.hash[1], image.hash[2], image.hash[3]}}
+            );
+            break;
+        }
         case cell::kRecordBeforeMobys:
             whole = head.a <= head.b && head.b <= strips.size();
             for (std::uint32_t i = head.a; whole && i < head.b; ++i) {
@@ -735,6 +747,7 @@ bool rooms_list(
     };
     walked.strips = std::move(strips);
     walked.quad_marks = std::move(quad_marks);
+    walked.image_hashes = std::move(image_hashes);
     walked.found = outcome.found;
     if (outcome.generation != cell::kNoGeneration) {
         walked.named = outcome.generation;
@@ -2595,6 +2608,7 @@ struct TickPackets {
     // (`in_rooms`: held for the tick that keeps them, scene/cell/list_worker.h).
     std::vector<std::uint8_t> packet_store;
     std::span<const std::uint8_t> packets;
+    std::vector<renderer::ImageHash> image_hashes;
     std::vector<renderer::EffectVertex> strip_vertex_store;
     std::span<const renderer::EffectVertex> strip_vertices;
     bool in_rooms = false;
@@ -2731,6 +2745,7 @@ TickPackets capture_2d_path(
     k.strips = std::move(walk.strips);
     k.packets = walk.gif;
     k.packet_store = std::move(walk.gif_store);
+    k.image_hashes = std::move(walk.image_hashes);
     k.in_rooms = walk.in_rooms;
     // Only a level's frame is ordered so: the boot program (title, main menu) starts VU1 programs
     // of its own before its 2D path, and draws its world natively, all of its 2D path after it.
@@ -3506,6 +3521,7 @@ bool frame(std::span<const std::uint8_t> ram, std::uint32_t chain, std::uint32_t
     }
     g->kept->packets = packets.packets;
     g->kept->packet_store = std::move(packets.packet_store);
+    g->kept->image_hashes = std::move(packets.image_hashes);
     g->kept->strip_vertices = packets.strip_vertices;
     g->kept->strip_vertex_store = std::move(packets.strip_vertex_store);
     g->kept->strips = std::move(packets.strips);

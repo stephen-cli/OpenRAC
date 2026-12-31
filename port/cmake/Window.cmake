@@ -567,6 +567,7 @@ if(OPENRAC_PS3)
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scene/cell/list_program.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/scene/cell/list_job.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/game/common/frontend/display_list_core.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/renderer/direct/image_hash.h"
     VERBATIM)
   set(scene_spu_programs "${scene_spu_generated}/scene.spu" "${scene_spu_generated}/list.spu")
   add_custom_command(OUTPUT "${scene_spu_generated}/scene_programs.h"

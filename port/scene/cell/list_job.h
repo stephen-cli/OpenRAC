@@ -92,6 +92,7 @@ enum ListRecordKind : std::uint32_t {
     kRecordTake = 4,         // the next strip takes upload `a` (the kRecordUpload records' order)
     kRecordStrip = 5,        // display_list::Strip; its vertices next in the vertex room
     kRecordBeforeMobys = 6,  // strips [a, b) were sent before the world's shrubs or mobys
+    kRecordImage = 7,        // an image sent whole, with its bytes' hash: ListImage
 };
 
 struct alignas(16) ListRecord {
@@ -120,6 +121,15 @@ struct alignas(16) ListPiece {
     std::uint32_t unused = 0;
 };
 
+// An image the list sends whole: where its first byte is in the 2D path, its bytes, and their
+// hash (renderer/direct/image_hash.h).
+struct alignas(16) ListImage {
+    std::uint64_t at = 0;
+    std::uint32_t bytes = 0;
+    std::uint32_t unused = 0;
+    std::uint32_t hash[4] = {};
+};
+
 // A record's body as the log holds it: its bytes up to a whole number of 16.
 inline constexpr std::uint32_t list_body_bytes(std::uint32_t bytes) {
     return (bytes + 15) & ~15u;
@@ -129,7 +139,7 @@ static_assert(sizeof(ListJob) == 48 && sizeof(MobysJob) == 48 && sizeof(ListQueu
               "the queue is the same bytes to the PPU and the SPU");
 static_assert(sizeof(ListOutcome) == 64, "an outcome is the same bytes to the PPU and the SPU");
 static_assert(sizeof(ListRecord) == 16 && sizeof(ListQuadMark) == 32 && sizeof(ListMobys) == 16
-                  && sizeof(ListPiece) == 16,
+                  && sizeof(ListPiece) == 16 && sizeof(ListImage) == 32,
               "a record is the same bytes to the PPU and the SPU");
 static_assert(sizeof(frontend::display_list::Strip) == 104
                   && sizeof(frontend::display_list::Image) == 24

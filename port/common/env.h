@@ -116,6 +116,8 @@ enum class Var : std::uint16_t {
     Hitch,
     HitLog,
     IdentityKey,
+    ImageHashCheck,
+    ImageHashOff,
     Invincible,
     ItemsDebug,
     Keys,
