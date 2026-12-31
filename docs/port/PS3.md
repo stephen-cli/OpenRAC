@@ -1877,6 +1877,43 @@ again from now: the level's arrival, and every 600th tick of a verbose run, wher
 are written (100 to 300 ms). Recorded replays keep their paths (docks none off to 7,400; Kerwan from
 7,515 as before) and their pace.
 
+### The 2D layer's decode on the render thread (2027-01-01)
+
+By its own clock the docks' game thread waits 3.2 ms a tick for the render thread: the render
+job is as much what a heavy tick takes as the game is. Of the job, the 2D layer's decode
+(`GifInterpreter`, `renderer/direct/direct.cpp`) was 1.1 ms, 2.5 ms in one tick of twenty. A
+profile of it on the docks replay (timers by the timebase, a line every 600 jobs) gave, a job
+in play, 1,251 us: 441 working out a draw's state (33 states, one for every quad of the 2D
+layer), 370 in the game's image transfers (96 KB a tick, the HUD's pages), 164 converting
+vertices (165 of them), 97 in sprites.
+
+- **A glyph's distance field found by the page's contents, not by a sample of them.**
+  `TexturePool::distance_field` runs for every glyph drawn, and told a handle's contents by
+  256 texels spread over the page: 256 waits for memory, 36 us a glyph. A pool entry has a
+  number for its contents (`Entry::contents`, new whenever texels are put in it), and the
+  field is found by handle and number. The contents' hash is kept by them too: while a page's
+  field was still being made, every glyph hashed the whole page again (1.5 ms a job for the
+  600 jobs around the docks' arrival). A draw's state outside the texture lookup: 301 us a job
+  to 76; around the arrival 1,774 to 126.
+- **A repeated transfer compared with its memory asked for ahead** (`same_bytes`,
+  `renderer/textures/texture_pool.cpp`): 370 us a job to 212. What is left is memory itself:
+  both copies of a page are in no cache, and two lines of them arrive in 0.3 us. Where the
+  game sends 380 to 690 KB of textures a tick (early on the docks) the transfers take 1.2 to
+  2.5 ms a job; a hash taken by the list's SPU, which copies those bytes already, would leave
+  the render thread none of them to read.
+- **What a vertex's conversion takes from the registers worked out once a state**
+  (`GifInterpreter::vertex_map`): the offset and scale of its buffer, the target's size, the
+  depth's range, and which kind of texel it has, each of which every vertex found again with
+  its searches of the off-screen targets and the frame's copies. 0.99 us a vertex to 0.68;
+  what is left is the vertex's own numbers through memory into the float registers.
+
+The decode in play: 1,251 us a job to 776 (other windows 1,255 to 899, 892 to 570, 822 to
+556), around the arrival 2,815 to 945. Checked in the same builds against the code before, on
+the whole docks replay: 1.79 million vertices converted both ways, 199,000 fields found both
+ways, 280,000 transfers compared both ways (16,000 of them changed), none differing. The
+replays keep their paths; the render thread's job is 10.07 ms to 9.15 on the docks and 6.55 to
+6.32 on Kerwan, the game's own time on the docks 10.00 ms a tick to 9.79.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

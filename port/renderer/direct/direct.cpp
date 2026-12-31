@@ -102,6 +102,7 @@ void GifInterpreter::clear() {
     m_whole = false;
     m_picture = false;
     m_error.clear();
+    m_vertex_map_stale = true;  // a picture may be put or taken between lists (frame_source)
 }
 
 void GifInterpreter::carry(std::vector<DirectDraw> draws, std::vector<DirectVertex> vertices) {
@@ -339,7 +340,7 @@ bool GifInterpreter::vif(std::span<const std::uint8_t> stream) {
 void GifInterpreter::write_prim(std::uint64_t value) {
     m_prim = gs::Prim::decode(value);
     m_queued = 0;  // a PRIM write starts a new primitive
-    m_state_dirty = true;
+    state_changed();
 }
 
 void GifInterpreter::write_register(std::uint8_t address, std::uint64_t value) {
@@ -372,10 +373,10 @@ void GifInterpreter::write_register(std::uint8_t address, std::uint64_t value) {
                 );
             } else if ((value >> 48) == kWholeMarker) {
                 m_whole = (value & 1u) != 0;
-                m_state_dirty = true;
+                state_changed();
             } else if ((value >> 48) == kPictureMarker) {
                 m_picture = (value & 1u) != 0;
-                m_state_dirty = true;
+                state_changed();
             } else if ((value >> 48) == kMobyMarker && offscreen_target() != 0) {
                 DirectDraw d;
                 d.state.target = offscreen_target();
@@ -596,7 +597,7 @@ void GifInterpreter::write_register(std::uint8_t address, std::uint64_t value) {
             // depends on yet (colour is always clamped; dithering is off).
             return;
     }
-    m_state_dirty = true;
+    state_changed();
 }
 
 void GifInterpreter::image_data(std::span<const std::uint8_t> data) {
@@ -615,7 +616,7 @@ void GifInterpreter::image_data(std::span<const std::uint8_t> data) {
         overwritten(m_upload.dbp, m_upload.dbw, m_upload.dpsm, m_upload.y, m_upload.height);
         m_upload = ImageUpload{};
         m_upload_bytes = 0;
-        m_state_dirty = true;
+        state_changed();
         return;
     }
     const std::size_t take = std::min(data.size(), m_upload_bytes - m_upload.data.size());
@@ -642,7 +643,7 @@ void GifInterpreter::image_data(std::span<const std::uint8_t> data) {
         m_textures.upload(std::move(m_upload));
         m_upload = ImageUpload{};
         m_upload_bytes = 0;
-        m_state_dirty = true;  // the bound texture may be the one just replaced
+        state_changed();  // the bound texture may be the one just replaced
     }
 }
 
@@ -849,7 +850,7 @@ void GifInterpreter::draw_frame_snapshot() {
     const DirectVertex order[6] =
         {corners[0], corners[1], corners[2], corners[1], corners[3], corners[2]};
     m_vertices.insert(m_vertices.end(), order, order + 6);
-    m_state_dirty = true;  // the next primitive's state is its own again
+    state_changed();  // the next primitive's state is its own again
 }
 
 void GifInterpreter::draw_frame_upload(const ImageUpload& upload) {
@@ -941,7 +942,7 @@ void GifInterpreter::draw_frame_upload(const ImageUpload& upload) {
             m_draws.back().count += 6;
         }
     }
-    m_state_dirty = true;  // the next primitive's state is its own again
+    state_changed();  // the next primitive's state is its own again
 }
 
 // A quad of the 2D layer: as a textured, blended triangle strip with texel coordinates through its
@@ -1000,7 +1001,7 @@ void GifInterpreter::native_quad(const UiQuad& quad) {
     m_in_native = false;
     if (m_glyph) {
         m_glyph = false;
-        m_state_dirty = true;
+        state_changed();
     }
 }
 
@@ -1130,6 +1131,7 @@ void GifInterpreter::overwritten(std::uint32_t dbp, std::uint32_t dbw, std::uint
     std::erase_if(m_frame_copies, [&](const FrameCopy& f) { return covered(f.dbp); });
     const std::size_t targets = m_offscreen.size();
     std::erase_if(m_offscreen, covered);
+    m_vertex_map_stale = true;
     static log::Capped told(100);
     if (m_offscreen.size() != targets && log::verbose_on() && told()) {
         log::verbose("2D: a transfer to block {:#x} took {} off-screen target(s) back as texture memory", dbp,
@@ -1236,31 +1238,70 @@ void GifInterpreter::screen_position(const GsVertex& v, float& x, float& y) cons
     // is stretched into the 512-line display buffer, where the text and menus are drawn after the
     // copy, and the TV shows all 512 lines at 4:3. So a buffer's own pixels map onto the picture by
     // its own size, taken from its offset.
-    const Context& c = context();
-    const float ofx = static_cast<float>(c.xyoffset.ofx) / 16.0f;
-    const float ofy = static_cast<float>(c.xyoffset.ofy) / 16.0f;
-    if (offscreen_target() != 0) {
-        // An off-screen target keeps its own pixels (convert maps them onto its square).
-        x = static_cast<float>(v.x) / 16.0f - ofx;
-        y = static_cast<float>(v.y) / 16.0f - ofy;
-        return;
+    // An off-screen target keeps its own pixels (convert maps them onto its square).
+    const VertexMap& m = vertex_map();
+    x = static_cast<float>(v.x) / 16.0f - m.ofx;
+    y = static_cast<float>(v.y) / 16.0f - m.ofy;
+    if (m.fits_x) {
+        x *= m.scale_x;
     }
-    const float width = 2.0f * (2048.0f - ofx);
-    const float height = 2.0f * (2048.0f - ofy);
-    const float sw = static_cast<float>(m_config.screen_width);
-    const float sh = static_cast<float>(m_config.screen_height);
-    x = static_cast<float>(v.x) / 16.0f - ofx;
-    y = static_cast<float>(v.y) / 16.0f - ofy;
-    if (width >= 64.0f && width <= 1024.0f) {
-        x *= sw / width;
-    }
-    if (height >= 64.0f && height <= 1024.0f) {
-        y *= sh / height;
+    if (m.fits_y) {
+        y *= m.scale_y;
     }
 }
 
-DirectVertex GifInterpreter::convert(const GsVertex& v) const {
+const GifInterpreter::VertexMap& GifInterpreter::vertex_map() const {
+    VertexMap& m = m_vertex_map;
+    if (!m_vertex_map_stale && m.draw_block == g_draw_buffer_block
+        && m.draw_lines == g_draw_buffer_lines) {
+        return m;
+    }
     const Context& c = context();
+    m = VertexMap{};
+    m.draw_block = g_draw_buffer_block;
+    m.draw_lines = g_draw_buffer_lines;
+    m.ofx = static_cast<float>(c.xyoffset.ofx) / 16.0f;
+    m.ofy = static_cast<float>(c.xyoffset.ofy) / 16.0f;
+    m.offscreen = offscreen_target() != 0;
+    if (!m.offscreen) {
+        const float width = 2.0f * (2048.0f - m.ofx);
+        const float height = 2.0f * (2048.0f - m.ofy);
+        m.fits_x = width >= 64.0f && width <= 1024.0f;
+        m.fits_y = height >= 64.0f && height <= 1024.0f;
+        if (m.fits_x) {
+            m.scale_x = static_cast<float>(m_config.screen_width) / width;
+        }
+        if (m.fits_y) {
+            m.scale_y = static_cast<float>(m_config.screen_height) / height;
+        }
+    }
+    m.target_w = m.offscreen ? static_cast<float>(kOffscreenPixels)
+                             : static_cast<float>(m_config.screen_width);
+    m.target_h = m.offscreen ? static_cast<float>(kOffscreenPixels)
+                             : static_cast<float>(m_config.screen_height);
+    m.max_z = c.zbuf.max_z();
+    m.fst = attributes().fst;
+    m.texture_w = static_cast<float>(c.tex0.width());
+    m.texture_h = static_cast<float>(c.tex0.height());
+    int frame_x = 0;
+    int frame_y = 0;
+    if (attributes().tme
+        && std::find(m_offscreen.begin(), m_offscreen.end(), c.tex0.tbp0) != m_offscreen.end()) {
+        m.texel = VertexMap::Texel::Offscreen;
+    } else if (attributes().tme && is_colour_format(c.tex0.psm)
+               && frame_source(c.tex0.tbp0, frame_x, frame_y)) {
+        m.texel = VertexMap::Texel::Frame;
+        m.frame_x = static_cast<float>(frame_x);
+        m.frame_y = static_cast<float>(frame_y);
+    } else {
+        m.texel = m.fst ? VertexMap::Texel::Fixed : VertexMap::Texel::Stq;
+    }
+    m_vertex_map_stale = false;
+    return m;
+}
+
+DirectVertex GifInterpreter::convert(const GsVertex& v) const {
+    const VertexMap& m = vertex_map();
     DirectVertex out{};
     float px = 0.0f;
     float py = 0.0f;
@@ -1272,47 +1313,44 @@ DirectVertex GifInterpreter::convert(const GsVertex& v) const {
     // layer up to 2.5 pixels off the world at 2560 across (a line of the world showed at the top
     // and left of the vendor's monitors); half a pixel of the target put the first row of an
     // off-screen panel on its clear's edge, and it was never cleared.
-    const bool offscreen = offscreen_target() != 0;
-    const float target_w = offscreen ? static_cast<float>(kOffscreenPixels) : static_cast<float>(m_config.screen_width);
-    const float target_h = offscreen ? static_cast<float>(kOffscreenPixels) : static_cast<float>(m_config.screen_height);
-    out.x = px / target_w * 2.0f - 1.0f;
-    out.y = 1.0f - py / target_h * 2.0f;
+    out.x = px / m.target_w * 2.0f - 1.0f;
+    out.y = 1.0f - py / m.target_h * 2.0f;
     // The chip's depth, bigger nearer, straight into GL's [0, 1] window
     // depth: with the buffer cleared to 0 and GEQUAL, as on the console.
-    const double depth = std::clamp(static_cast<double>(v.z) / c.zbuf.max_z(), 0.0, 1.0);
+    const double depth = std::clamp(static_cast<double>(v.z) / m.max_z, 0.0, 1.0);
     out.z = static_cast<float>(depth * 2.0 - 1.0);
-    int frame_x = 0;
-    int frame_y = 0;
-    if (attributes().tme
-        && std::find(m_offscreen.begin(), m_offscreen.end(), c.tex0.tbp0) != m_offscreen.end()) {
-        // A texel of an off-screen target: its pixel, over the target's square (first row on top,
-        // as it was drawn).
-        const float u = attributes().fst ? static_cast<float>(v.u) / 16.0f
-                                         : v.s / v.q * static_cast<float>(c.tex0.width());
-        const float w = attributes().fst ? static_cast<float>(v.v) / 16.0f
-                                         : v.t / v.q * static_cast<float>(c.tex0.height());
-        out.s = u / static_cast<float>(kOffscreenPixels);
-        out.t = 1.0f - w / static_cast<float>(kOffscreenPixels);
-        out.q = 1.0f;
-    } else if (attributes().tme && is_colour_format(c.tex0.psm) && frame_source(c.tex0.tbp0, frame_x, frame_y)) {
-        // A texel of the frame: its pixel, over the frame's size; the copy of the render target
-        // the draw samples has its first row at the bottom, as GL keeps it.
-        const float u = attributes().fst ? static_cast<float>(v.u) / 16.0f
-                                         : v.s / v.q * static_cast<float>(c.tex0.width());
-        const float w = attributes().fst ? static_cast<float>(v.v) / 16.0f
-                                         : v.t / v.q * static_cast<float>(c.tex0.height());
-        out.s = (u + static_cast<float>(frame_x)) / static_cast<float>(m_config.screen_width);
-        out.t = 1.0f - (w + static_cast<float>(frame_y)) / static_cast<float>(m_config.screen_height);
-        out.q = 1.0f;
-    } else if (attributes().fst) {
-        // Texel coordinates in 12.4 fixed point, over the texture's size.
-        out.s = static_cast<float>(v.u) / 16.0f / static_cast<float>(c.tex0.width());
-        out.t = static_cast<float>(v.v) / 16.0f / static_cast<float>(c.tex0.height());
-        out.q = 1.0f;
-    } else {
-        out.s = v.s;
-        out.t = v.t;
-        out.q = v.q;
+    switch (m.texel) {
+        case VertexMap::Texel::Offscreen: {
+            // A texel of an off-screen target: its pixel, over the target's square (first row on
+            // top, as it was drawn).
+            const float u = m.fst ? static_cast<float>(v.u) / 16.0f : v.s / v.q * m.texture_w;
+            const float w = m.fst ? static_cast<float>(v.v) / 16.0f : v.t / v.q * m.texture_h;
+            out.s = u / static_cast<float>(kOffscreenPixels);
+            out.t = 1.0f - w / static_cast<float>(kOffscreenPixels);
+            out.q = 1.0f;
+            break;
+        }
+        case VertexMap::Texel::Frame: {
+            // A texel of the frame: its pixel, over the frame's size; the copy of the render
+            // target the draw samples has its first row at the bottom, as GL keeps it.
+            const float u = m.fst ? static_cast<float>(v.u) / 16.0f : v.s / v.q * m.texture_w;
+            const float w = m.fst ? static_cast<float>(v.v) / 16.0f : v.t / v.q * m.texture_h;
+            out.s = (u + m.frame_x) / static_cast<float>(m_config.screen_width);
+            out.t = 1.0f - (w + m.frame_y) / static_cast<float>(m_config.screen_height);
+            out.q = 1.0f;
+            break;
+        }
+        case VertexMap::Texel::Fixed:
+            // Texel coordinates in 12.4 fixed point, over the texture's size.
+            out.s = static_cast<float>(v.u) / 16.0f / m.texture_w;
+            out.t = static_cast<float>(v.v) / 16.0f / m.texture_h;
+            out.q = 1.0f;
+            break;
+        case VertexMap::Texel::Stq:
+            out.s = v.s;
+            out.t = v.t;
+            out.q = v.q;
+            break;
     }
     std::memcpy(out.rgba, v.rgba, 4);
     out.fog = static_cast<float>(v.fog) / 255.0f;
@@ -1434,6 +1472,7 @@ void GifInterpreter::ensure_draw() {
     // the game put there later draw as that target, blank.
     if (m_state.target != 0 && std::find(m_offscreen.begin(), m_offscreen.end(), m_state.target) == m_offscreen.end()) {
         m_offscreen.push_back(m_state.target);
+        m_vertex_map_stale = true;
         static log::Capped told(100);
         if (log::verbose_on() && told()) {
             log::verbose("2D: drawn off-screen into block {:#x} (FRAME width {})", m_state.target, context().frame.fbw);

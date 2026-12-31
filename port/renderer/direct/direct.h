@@ -360,6 +360,38 @@ private:
     bool m_picture = false;  // between kPictureMarker's two markers
     DirectVertex convert(const GsVertex& v) const;
     void screen_position(const GsVertex& v, float& x, float& y) const;
+    // What convert takes from the registers, the target and the texture's place, the same for
+    // every vertex until one of them changes: worked out once then, not for each vertex (some
+    // hundreds a tick, each with its searches of the off-screen targets and the frame's copies).
+    struct VertexMap {
+        float ofx = 0.0f;  // XYOFFSET, in pixels
+        float ofy = 0.0f;
+        bool offscreen = false;  // into an off-screen target: its own pixels
+        bool fits_x = false;     // the buffer is a picture's size: scaled onto the screen
+        bool fits_y = false;
+        float scale_x = 1.0f;
+        float scale_y = 1.0f;
+        float target_w = 0.0f;
+        float target_h = 0.0f;
+        double max_z = 0.0;
+        enum class Texel : std::uint8_t { Offscreen, Frame, Fixed, Stq };
+        Texel texel = Texel::Stq;
+        bool fst = false;
+        float texture_w = 0.0f;  // TEX0's size
+        float texture_h = 0.0f;
+        float frame_x = 0.0f;  // where a texture of the frame begins in it
+        float frame_y = 0.0f;
+        std::uint32_t draw_block = 0;  // the draw buffer it was worked out with (set_draw_buffer)
+        int draw_lines = 0;
+    };
+    const VertexMap& vertex_map() const;
+    mutable VertexMap m_vertex_map;
+    mutable bool m_vertex_map_stale = true;
+    // Something a draw's state or its vertices' places depend on has changed.
+    void state_changed() {
+        m_state_dirty = true;
+        m_vertex_map_stale = true;
+    }
     // Resolves the current sampling and draw state before grouping this primitive with earlier draws.
     void ensure_draw();
     const gs::Prim& attributes() const;
