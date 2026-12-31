@@ -523,6 +523,8 @@ These variables are read by `openrac-<game>` at run time. Unless said otherwise,
 | `OPENRAC_GPU_MATERIALS_OFF` | any (set) | Reference (Vulkan): each mesh's material uniforms and textures bound one by one; takes effect at the next shader reload. | `port/renderer/vulkan/draw/gpu_materials.inc` |
 | `OPENRAC_VK_EFFECT_UPLOAD_REUSE_OFF` | any (set) | Reference (Vulkan): every effect texture upload is copied and hashed, and identical ones are not reused. | `port/renderer/effects/effects_draw.cpp` |
 | `OPENRAC_STRIP_FOG_OFF` | any (set) | Reference: draws the effect strips (the seas, Oltanis's ice) without their GS fog. | `port/game/common/frontend/frame.cpp` |
+| `OPENRAC_LIST_SPU_OFF` | any (set) | Reference, PS3: no list SPU; the PPU walks each display list as its tick is read. | `port/game/common/frontend.cpp` |
+| `OPENRAC_LIST_CHECK` | any (set) | Reference, PS3: the PPU walks each display list the list SPU walks, as the game sends it, and the tick that shows the list compares the two (`list check` lines in the log). | `port/game/common/frontend/frame.cpp` |
 | `OPENRAC_VK_PARTICLE_TEXTURE_REUSE_OFF` | any (set) | Reference (Vulkan): the texture of every visible particle is hashed, and none is reused. | `port/game/common/frontend/world.cpp` |
 | `OPENRAC_VK_PALETTE_PARTIAL_OFF` | any (set) | Uploads the full Vulkan joint palette whenever any row changes. | `port/scene/level_instances.cpp` |
 | `OPENRAC_VK_BULK_TEXTURE_UPLOAD_OFF` | any (set) | Stages baked lighting textures in the frame upload ring for comparison. | `port/renderer/vulkan/vkgl.cpp` |

@@ -112,6 +112,10 @@ bool frame(std::span<const std::uint8_t> ram, std::uint32_t chain, std::uint32_t
 // game's work.
 void tick_waited(std::chrono::steady_clock::duration waited);
 
+// The game sent the display list from game address `chain` (a tick's frame shows it at the next
+// vertical blank): where there is an SPU for it, its walk starts now.
+void display_list_sent(std::span<const std::uint8_t> ram, std::uint32_t chain);
+
 // Captures the next tick's owned CPU scene while an earlier Vulkan snapshot renders.
 // The game thread calls this with stable RAM before finish_render(); false on capture failure.
 [[nodiscard]] bool prepare_frame(std::span<const std::uint8_t> ram);

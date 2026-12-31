@@ -120,6 +120,8 @@ enum class Var : std::uint16_t {
     ItemsDebug,
     Keys,
     LauncherVersion,
+    ListCheck,
+    ListSpuOff,
     Log,
     MapWatch,
     MeatProxyReview,

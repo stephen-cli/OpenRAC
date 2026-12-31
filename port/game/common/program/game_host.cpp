@@ -59,6 +59,7 @@
 #endif
 
 #if defined(OPENRAC_FRONTEND) && defined(__lv2ppu__)
+#include "scene/cell/list_worker.h"
 #include "scene/cell/worker.h"
 #endif
 
@@ -277,6 +278,14 @@ void openrac_game_dma_send(gaddr channel, gaddr tag) {
             // the middle of a frame) is not one.
             g_chain = tag;
             g_vsync_since_kick = false;
+#ifdef OPENRAC_FRONTEND
+            if (g_window) {
+                const auto& memory = runtime::Memory::get();
+                frontend::display_list_sent(
+                    std::span<const std::uint8_t>(memory.base(), memory.ram_size()), tag
+                );
+            }
+#endif
         }
 
         log::debug("frame {}: DMA chain at {:#010x} to channel {:#010x}", g_frame, tag, channel);
@@ -689,6 +698,8 @@ void openrac_game_palette_blend_join(void) {
     }
     g_blend_queued = false;
 #if defined(OPENRAC_FRONTEND) && defined(__lv2ppu__)
+    // The texels are data a display list sent may refer to: written with no walk of one at work.
+    scene::cell::settle_list();
     if (const std::uint8_t* texels = scene::cell::wait_blend()) {
         openrac_guest_import(g_blend.dst, texels, 4u * static_cast<std::size_t>(g_blend.count));
         return;

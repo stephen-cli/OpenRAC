@@ -75,6 +75,7 @@
 #include "scene/moby_pose.h"
 #include "scene/moby_shadow.h"
 #ifdef __lv2ppu__
+#include "scene/cell/list_worker.h"
 #include "scene/cell/worker.h"
 #endif
 
@@ -150,6 +151,7 @@ static_assert(display_list::kEffectQuadMarker == OPENRAC_EFFECT_QUAD_MARKER);
 static_assert(display_list::kPreviousParentMarker == OPENRAC_PREVIOUS_EFFECT_PARENT_MARKER);
 static_assert(display_list::kWorldMobysMarker == OPENRAC_WORLD_MOBYS_MARKER);
 static_assert(display_list::kWorldShrubsMarker == OPENRAC_WORLD_SHRUBS_MARKER);
+static_assert(display_list::kUiQuadMarker == renderer::GifInterpreter::kUiQuadMarker);
 static_assert(sizeof(display_list::Vertex) == sizeof(renderer::EffectVertex));
 
 // Game memory as the walk reads it: the scratchpad's runs through the guest's export.
@@ -464,6 +466,316 @@ std::optional<std::uint32_t> marker_generation(std::span<const std::uint8_t> pac
 }
 
 namespace {
+
+// A tick's list walked: its 2D path and its strips' vertices (the walk's own, or the rooms the
+// list SPU wrote them to), its strips and marks, and the generation its first native-quad marker
+// names (marker_generation).
+struct WalkedList {
+    std::vector<std::uint8_t> gif_store;
+    std::vector<renderer::EffectVertex> vertex_store;
+    std::span<const std::uint8_t> gif;
+    std::span<const renderer::EffectVertex> strip_vertices;
+    std::vector<renderer::EffectStrip> strips;
+    std::vector<QuadMark> quad_marks;
+    display_list::Found found;
+    std::optional<std::uint32_t> named;
+    bool in_rooms = false;
+};
+
+#if defined(__lv2ppu__)
+
+namespace cell = scene::cell;
+
+// The list the game sent last (display_list_sent), and whether the list SPU has it to walk.
+struct SentList {
+    std::uint32_t chain = 0;
+    bool queued = false;
+};
+
+SentList g_sent_list;
+
+// OPENRAC_LIST_CHECK: the PPU's own walk of the list sent, made as it was sent, for the tick that
+// shows the list to compare the SPU's with.
+struct CheckedList {
+    bool walked = false;
+    ListWalk walk;
+    std::vector<renderer::EffectVertex> strip_vertices;
+    std::vector<renderer::EffectStrip> strips;
+    std::vector<renderer::ImageUpload> uploads;
+    std::vector<QuadMark> quad_marks;
+    std::vector<State::MarkedMobys> texture_mobys;
+};
+
+CheckedList g_checked_list;
+
+const bool& list_check() {
+    static const bool& check = stats::probe(
+        "OPENRAC_LIST_CHECK",
+        "reference: each display list the list SPU walks walked by the PPU too, and compared"
+    );
+    return check;
+}
+
+// Compares the SPU's walk with the PPU's of the same list (CheckedList). `uploads` and
+// `texture_mobys`: what the SPU's walk added, the uploads from `upload_base` of the tick's on.
+void check_list(
+    const WalkedList& walked,
+    std::span<const renderer::ImageUpload> uploads,
+    int upload_base,
+    std::span<const State::MarkedMobys> texture_mobys
+) {
+    const CheckedList& ppu = g_checked_list;
+    std::string differs;
+    const auto differ = [&](const char* what) {
+        differs += differs.empty() ? "" : ", ";
+        differs += what;
+    };
+    if (walked.gif.size() != ppu.walk.gif.size()
+        || std::memcmp(walked.gif.data(), ppu.walk.gif.data(), walked.gif.size()) != 0) {
+        differ("the 2D path");
+    }
+    if (walked.strip_vertices.size() != ppu.strip_vertices.size()
+        || std::memcmp(
+               walked.strip_vertices.data(), ppu.strip_vertices.data(),
+               walked.strip_vertices.size_bytes()
+           ) != 0) {
+        differ("the strips' vertices");
+    }
+    const auto same_strip = [&](const renderer::EffectStrip& a, const renderer::EffectStrip& b) {
+        return a.previous_parent == b.previous_parent && a.first == b.first && a.count == b.count
+               && a.clamp == b.clamp && a.tex0 == b.tex0 && a.tex1 == b.tex1 && a.alpha == b.alpha
+               && a.test == b.test && a.upload_count == b.upload_count
+               && (a.upload_count == 0 || a.uploads - upload_base == b.uploads)
+               && a.surface == b.surface && a.uv_motion.enabled == b.uv_motion.enabled
+               && std::bit_cast<std::uint32_t>(a.uv_motion.amplitude)
+                      == std::bit_cast<std::uint32_t>(b.uv_motion.amplitude)
+               && a.uv_motion.phase == b.uv_motion.phase
+               && std::memcmp(&a.uv_motion.offset, &b.uv_motion.offset, sizeof a.uv_motion.offset)
+                      == 0
+               && a.fogged == b.fogged && std::memcmp(&a.fog, &b.fog, sizeof a.fog) == 0
+               && a.fog_colour == b.fog_colour && a.before_mobys == b.before_mobys
+               && a.z_masked == b.z_masked && a.z_written == b.z_written
+               && a.blend_disabled == b.blend_disabled;
+    };
+    if (!std::ranges::equal(walked.strips, ppu.strips, same_strip)) {
+        differ("the strips");
+    }
+    const auto same_upload = [](const renderer::ImageUpload& a, const renderer::ImageUpload& b) {
+        return a.dbp == b.dbp && a.dbw == b.dbw && a.dpsm == b.dpsm && a.x == b.x && a.y == b.y
+               && a.width == b.width && a.height == b.height && a.data == b.data;
+    };
+    if (!std::ranges::equal(uploads, ppu.uploads, same_upload)) {
+        differ("the strips' images");
+    }
+    const auto same_mark = [](const QuadMark& a, const QuadMark& b) {
+        return a.marker == b.marker && a.test == b.test && a.zbuf == b.zbuf
+               && a.zbuf_seen == b.zbuf_seen;
+    };
+    if (!std::ranges::equal(walked.quad_marks, ppu.quad_marks, same_mark)) {
+        differ("the quad marks");
+    }
+    const auto same_mobys = [](const State::MarkedMobys& a, const State::MarkedMobys& b) {
+        return a.first == b.first && a.count == b.count && a.narrow == b.narrow;
+    };
+    if (!std::ranges::equal(texture_mobys, ppu.texture_mobys, same_mobys)) {
+        differ("the marked mobys");
+    }
+    const display_list::Found& a = walked.found;
+    const display_list::Found& b = ppu.walk.found;
+    if (a.before_world != b.before_world || a.first_offscreen != b.first_offscreen
+        || a.world_marker != b.world_marker || a.moby_marker != b.moby_marker) {
+        differ("the marks' places");
+    }
+    if (walked.named != marker_generation(ppu.walk.gif)) {
+        differ("the quads' generation");
+    }
+    static std::uint32_t lists = 0, differing = 0;
+    ++lists;
+    if (!differs.empty()) {
+        ++differing;
+        static log::Capped told(40);
+        if (told()) {
+            log::warn(
+                "list check, frame {}: the SPU's walk differs from the PPU's in {} ({} and {} "
+                "bytes of 2D path)",
+                g->index, differs, walked.gif.size(), ppu.walk.gif.size()
+            );
+        }
+    }
+    if (lists % 600 == 0) {
+        log::info("list check: {} lists walked by both, {} differing", lists, differing);
+    }
+}
+
+// The walk of the list at `shown` as the list SPU left it (scene/cell/list_worker.h), when that
+// is the list the game sent last and the SPU walked it whole: the 2D path and the vertices where
+// the SPU wrote them, the rest from its log, kept as direct_packets keeps it. False when the walk
+// is the PPU's to do.
+bool rooms_list(
+    std::uint32_t shown,
+    WalkedList& walked,
+    std::vector<renderer::ImageUpload>& tick_uploads,
+    std::vector<State::MarkedMobys>& tick_texture_mobys
+) {
+    const SentList sent = std::exchange(g_sent_list, {});
+    cell::ListRooms rooms;
+    if (!sent.queued || !cell::wait_list(rooms)) {
+        return false;
+    }
+    // The coverage notes and the dump read the list's VIF data, which only the PPU's walk has.
+    const cell::ListOutcome& outcome = *rooms.outcome;
+    if (sent.chain != shown || outcome.result != cell::kListWalked || outcome.whole == 0
+        || draw_coverage::armed() || env_string(env::Var::DumpVif)) {
+        return false;
+    }
+    static const bool& strip_fog_off = stats::probe(
+        "OPENRAC_STRIP_FOG_OFF", "reference: the effect strips drawn without the GS fog"
+    );
+    const std::span<const std::uint8_t> gif(rooms.gif, outcome.gif_bytes);
+    std::vector<renderer::EffectStrip> strips;
+    std::vector<QuadMark> quad_marks;
+    std::vector<State::MarkedMobys> texture_mobys;
+    std::vector<renderer::ImageUpload> uploads;  // each image the strips take, once
+    std::vector<renderer::ImageUpload> taken;    // as the strips take them
+    const int upload_base = static_cast<int>(tick_uploads.size());
+    int taken_first = -1;
+    std::uint32_t first = 0;
+    const std::uint8_t* at = rooms.log;
+    const std::uint8_t* const end = at + outcome.log_bytes;
+    // The next `bytes` of the log as a T, stepped over; false past the log's end.
+    const auto body = [&](auto& value, std::size_t bytes) {
+        if (static_cast<std::size_t>(end - at) < bytes) {
+            return false;
+        }
+        std::memcpy(&value, at, sizeof value);
+        at += bytes;
+        return true;
+    };
+    bool whole = true;
+    while (whole && at != end) {
+        cell::ListRecord head;
+        whole = body(head, sizeof head);
+        if (!whole) {
+            break;
+        }
+        switch (head.kind) {
+        case cell::kRecordQuadMark: {
+            cell::ListQuadMark mark;
+            whole = body(mark, sizeof mark);
+            quad_marks.push_back({mark.marker, mark.test, mark.zbuf, mark.zbuf_seen != 0});
+            break;
+        }
+        case cell::kRecordMobys: {
+            cell::ListMobys mobys;
+            whole = body(mobys, sizeof mobys);
+            texture_mobys.push_back({mobys.first, mobys.count, mobys.narrow != 0});
+            break;
+        }
+        case cell::kRecordUpload: {
+            display_list::Image image;
+            whole = body(image, cell::list_body_bytes(sizeof image));
+            renderer::ImageUpload upload;
+            upload.dbp = image.dbp;
+            upload.dbw = image.dbw;
+            upload.dpsm = static_cast<std::uint8_t>(image.dpsm);
+            upload.width = image.width;
+            upload.height = image.height;
+            for (std::uint32_t i = 0; whole && i < head.a; ++i) {
+                cell::ListPiece piece;
+                whole = body(piece, sizeof piece) && piece.at <= gif.size()
+                        && piece.bytes <= gif.size() - piece.at;
+                if (whole) {
+                    const auto bytes = gif.subspan(piece.at, piece.bytes);
+                    upload.data.insert(upload.data.end(), bytes.begin(), bytes.end());
+                }
+            }
+            uploads.push_back(std::move(upload));
+            break;
+        }
+        case cell::kRecordTake:
+            whole = head.a < uploads.size();
+            if (whole) {
+                if (taken_first < 0) {
+                    taken_first = upload_base + static_cast<int>(taken.size());
+                }
+                taken.push_back(uploads[head.a]);
+            }
+            break;
+        case cell::kRecordStrip: {
+            display_list::Strip strip;
+            whole = body(strip, cell::list_body_bytes(sizeof strip));
+            strips.push_back(effect_strip(strip, first, taken_first, strip_fog_off));
+            first += strip.count;
+            taken_first = -1;
+            break;
+        }
+        case cell::kRecordBeforeMobys:
+            whole = head.a <= head.b && head.b <= strips.size();
+            for (std::uint32_t i = head.a; whole && i < head.b; ++i) {
+                strips[i].before_mobys = true;
+            }
+            break;
+        default:
+            whole = false;
+            break;
+        }
+    }
+    if (!whole || first != outcome.vertex_count) {
+        static log::Capped told(10);
+        if (told()) {
+            log::warn("frame {}: the list SPU's log does not read whole; the PPU walks the list",
+                      g->index);
+        }
+        return false;
+    }
+    walked.gif = gif;
+    walked.strip_vertices = {
+        reinterpret_cast<const renderer::EffectVertex*>(rooms.vertices), outcome.vertex_count
+    };
+    walked.strips = std::move(strips);
+    walked.quad_marks = std::move(quad_marks);
+    walked.found = outcome.found;
+    if (outcome.generation != cell::kNoGeneration) {
+        walked.named = outcome.generation;
+    }
+    walked.in_rooms = true;
+    if (g_checked_list.walked) {
+        check_list(walked, taken, upload_base, texture_mobys);
+    }
+    tick_uploads.insert(
+        tick_uploads.end(), std::make_move_iterator(taken.begin()),
+        std::make_move_iterator(taken.end())
+    );
+    tick_texture_mobys.insert(tick_texture_mobys.end(), texture_mobys.begin(), texture_mobys.end());
+    return true;
+}
+
+#endif
+
+// The list at `shown` walked for the tick that shows it: by the list SPU where it has, else here.
+// The images its strips take are added to `uploads`, the mobys it marks to `texture_mobys`.
+WalkedList walked_list(
+    std::span<const std::uint8_t> ram,
+    std::uint32_t shown,
+    std::vector<renderer::ImageUpload>& uploads,
+    std::vector<State::MarkedMobys>& texture_mobys
+) {
+    WalkedList walked;
+#if defined(__lv2ppu__)
+    if (rooms_list(shown, walked, uploads, texture_mobys)) {
+        return walked;
+    }
+#endif
+    ListWalk walk = direct_packets(
+        ram, shown, walked.vertex_store, walked.strips, uploads, walked.quad_marks, texture_mobys
+    );
+    walked.gif_store = std::move(walk.gif);
+    walked.gif = walked.gif_store;
+    walked.strip_vertices = walked.vertex_store;
+    walked.found = walk.found;
+    walked.named = marker_generation(walked.gif);
+    return walked;
+}
 
 // Reads the window's events: the game's input from them, the window's own keys, the overlay's
 // and the debug menu's, then the settings their menus changed. False once the window was closed.
@@ -2278,8 +2590,13 @@ void keep_tick(
 
 // The current tick's packet data is cheap to capture even when its world pose will be dropped.
 struct TickPackets {
-    std::vector<std::uint8_t> packets;
-    std::vector<renderer::EffectVertex> strip_vertices;
+    // The 2D path and the strips' vertices: the tick's own (the stores), or the list SPU's rooms
+    // (`in_rooms`: held for the tick that keeps them, scene/cell/list_worker.h).
+    std::vector<std::uint8_t> packet_store;
+    std::span<const std::uint8_t> packets;
+    std::vector<renderer::EffectVertex> strip_vertex_store;
+    std::span<const renderer::EffectVertex> strip_vertices;
+    bool in_rooms = false;
     std::vector<renderer::EffectStrip> strips;
     std::size_t before_world = 0;
     const std::vector<renderer::UiQuad>* named_quads = nullptr;
@@ -2310,16 +2627,11 @@ TickPackets capture_2d_path(
     // so does Going Commando: their profiles say so (sends_display_list).
     const bool sent_chain = g->profile->sends_display_list();
     const std::uint32_t shown = sent_chain ? chain : g->profile->shown_chain(ram, level);
-    std::vector<renderer::EffectVertex> strip_vertices;
-    std::vector<renderer::EffectStrip> strips;
-    std::vector<QuadMark> quad_marks;
     g->texture_mobys.clear();
     renderer::g_quads_sample_targets = g->profile->own_mobys_into_narrow_buffers();
     draw_coverage::begin_tick(level, g->index);
-    ListWalk walk = direct_packets(
-        ram, shown, strip_vertices, strips, g->effect_uploads, quad_marks, g->texture_mobys
-    );
-    std::vector<std::uint8_t> packets = std::move(walk.gif);
+    WalkedList walk = walked_list(ram, shown, g->effect_uploads, g->texture_mobys);
+    const std::vector<QuadMark>& quad_marks = walk.quad_marks;
     const auto at = [](std::uint64_t offset) {
         return offset == display_list::kNone ? SIZE_MAX : static_cast<std::size_t>(offset);
     };
@@ -2397,7 +2709,7 @@ TickPackets capture_2d_path(
         ++g->ui_generation;
     }
     const std::vector<renderer::UiQuad>* named_quads = nullptr;
-    if (const auto named = marker_generation(packets)) {
+    if (const auto named = walk.named) {
         for (const auto& [generation, quads] : g->ui_kept) {
             if (generation == *named && !quads.empty()) {
                 named_quads = &quads;
@@ -2412,9 +2724,13 @@ TickPackets capture_2d_path(
             );
         }
     }
-    k.strip_vertices = std::move(strip_vertices);
-    k.strips = std::move(strips);
-    k.packets = std::move(packets);
+    // A store moved keeps its bytes where they are: the views stay on them.
+    k.strip_vertices = walk.strip_vertices;
+    k.strip_vertex_store = std::move(walk.vertex_store);
+    k.strips = std::move(walk.strips);
+    k.packets = walk.gif;
+    k.packet_store = std::move(walk.gif_store);
+    k.in_rooms = walk.in_rooms;
     // Only a level's frame is ordered so: the boot program (title, main menu) starts VU1 programs
     // of its own before its 2D path, and draws its world natively, all of its 2D path after it.
     // A frame with mobys and no VU1 program in its chain (the vendor's menu: its frozen world, then
@@ -3014,9 +3330,16 @@ bool frame(std::span<const std::uint8_t> ram, std::uint32_t chain, std::uint32_t
     } else if (world_ran) {
         g->paused_from_play = g->kept->gameplay_camera;
     }
-    g->kept->packets = std::move(packets.packets);
-    g->kept->strip_vertices = std::move(packets.strip_vertices);
+    g->kept->packets = packets.packets;
+    g->kept->packet_store = std::move(packets.packet_store);
+    g->kept->strip_vertices = packets.strip_vertices;
+    g->kept->strip_vertex_store = std::move(packets.strip_vertex_store);
     g->kept->strips = std::move(packets.strips);
+#if defined(__lv2ppu__)
+    if (packets.in_rooms) {
+        scene::cell::hold_list_rooms();
+    }
+#endif
     g->kept->before_world = bytes_before_world(packets.before_world, under_menu);
     part.reset();
     return finish_tick(ram, g->kept->state, packets.named_quads, level, debug, scene);
@@ -3024,6 +3347,25 @@ bool frame(std::span<const std::uint8_t> ram, std::uint32_t chain, std::uint32_t
 
 void tick_waited(std::chrono::steady_clock::duration waited) {
     pacing.spent[static_cast<std::size_t>(PacePart::Due)] += waited;
+}
+
+void display_list_sent(std::span<const std::uint8_t> ram, std::uint32_t chain) {
+#if defined(__lv2ppu__)
+    g_sent_list = {chain, scene::cell::queue_list(ram, chain)};
+    g_checked_list.walked = false;
+    if (g_sent_list.queued && list_check()) {
+        CheckedList& checked = g_checked_list;
+        checked = CheckedList{};
+        checked.walk = direct_packets(
+            ram, chain, checked.strip_vertices, checked.strips, checked.uploads,
+            checked.quad_marks, checked.texture_mobys
+        );
+        checked.walked = true;
+    }
+#else
+    (void)ram;
+    (void)chain;
+#endif
 }
 
 bool keep_picture() {

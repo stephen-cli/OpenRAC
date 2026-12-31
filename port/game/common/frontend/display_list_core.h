@@ -50,6 +50,7 @@ inline constexpr u64 kWorldMobysMarker = 0x4D57;
 inline constexpr u64 kWorldShrubsMarker = 0x5357;
 inline constexpr u64 kSurfaceMarker = 0x5754;
 inline constexpr u64 kUvMotionMarker = 0x5755;
+inline constexpr u64 kUiQuadMarker = 0x4E55;
 
 // The most vertices an effect strip's packet unpacks (an UNPACK's count).
 inline constexpr u32 kMostStripVertices = 256;
@@ -142,6 +143,41 @@ inline u32 le32(const u8* p) {
     return static_cast<u32>(little_endian(p, 4));
 #endif
 }
+
+// The generation the first native-quad marker of a 2D path names (frame.cpp's marker_generation,
+// which reads the path whole), taken as the path goes by in pieces of whole qwords: the first
+// doubleword whose top 16 bits are kUiQuadMarker with the NOP register's address in the byte
+// after it.
+class MarkerScan {
+public:
+    void take(const u8* d, u32 n) {
+        constexpr u8 low = static_cast<u8>(kUiQuadMarker & 0xFF);
+        constexpr u8 high = static_cast<u8>(kUiQuadMarker >> 8);
+        for (u32 at = 0; !m_named && at + 16 <= n; at += 16) {
+            if (m_has_last && m_last[7] == high && m_last[6] == low && d[at] == 0x7F) {
+                name(m_last);
+            } else if (d[at + 7] == high && d[at + 6] == low && d[at + 8] == 0x7F) {
+                name(d + at);
+            }
+            std::memcpy(m_last, d + at + 8, 8);
+            m_has_last = true;
+        }
+    }
+
+    bool named() const { return m_named; }
+    u32 generation() const { return m_generation; }
+
+private:
+    void name(const u8* doubleword) {
+        m_named = true;
+        m_generation = static_cast<u32>(le64(doubleword) >> 24) & 0x3F;
+    }
+
+    u8 m_last[8] = {};  // the path's last doubleword so far
+    bool m_has_last = false;
+    bool m_named = false;
+    u32 m_generation = 0;
+};
 
 // A game address as an offset in game memory of `ram_size` bytes: openrac/guest.h's
 // openrac_guest_ram_address_for_size (its uncached views at 0x20000000 and 0x30000000).

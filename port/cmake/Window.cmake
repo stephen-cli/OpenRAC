@@ -540,7 +540,8 @@ openrac_add_test(material_bindings SOURCES tests/material_bindings_test.cpp LIBS
 # The PlayStation 3's scene SPU (scene/cell): the mobys' palettes and the shrubs' draws, the
 # program built by the toolchain's SPU compiler from the code the PPU's host floats take
 # (assets/geometry/moby_pose_core.h, game/rac1/shrub_proc_core.h), and embedded as the RSX programs
-# are.
+# are. Its list SPU: the walk of the display list the game sends
+# (game/common/frontend/display_list_core.h), a program of its own.
 if(OPENRAC_PS3)
   set(scene_spu_generated "${CMAKE_CURRENT_BINARY_DIR}/generated/scene_spu")
   add_custom_command(OUTPUT "${scene_spu_generated}/scene.spu"
@@ -557,15 +558,26 @@ if(OPENRAC_PS3)
             "${CMAKE_CURRENT_SOURCE_DIR}/assets/geometry/moby_pose_core.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/game/rac1/shrub_proc_core.h"
     VERBATIM)
+  add_custom_command(OUTPUT "${scene_spu_generated}/list.spu"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${scene_spu_generated}"
+    COMMAND spu-g++ -O2 -std=c++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics -Wall -Wextra
+            -Werror "-I$ENV{PS3DEV}/spu/include" "-I${CMAKE_CURRENT_SOURCE_DIR}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/scene/cell/list_program.cpp"
+            -o "${scene_spu_generated}/list.spu" "-L$ENV{PS3DEV}/spu/lib" -lsputhread -lm
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/scene/cell/list_program.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/scene/cell/list_job.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/game/common/frontend/display_list_core.h"
+    VERBATIM)
+  set(scene_spu_programs "${scene_spu_generated}/scene.spu" "${scene_spu_generated}/list.spu")
   add_custom_command(OUTPUT "${scene_spu_generated}/scene_programs.h"
-    COMMAND "${CMAKE_COMMAND}" "-DINPUTS=${scene_spu_generated}/scene.spu"
+    COMMAND "${CMAKE_COMMAND}" "-DINPUTS=${scene_spu_programs}"
             "-DOUTPUT=${scene_spu_generated}/scene_programs.h"
             "-DNAMESPACE=openrac::scene::cell::programs"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/renderer/rsx/programs/embed.cmake"
-    DEPENDS "${scene_spu_generated}/scene.spu"
+    DEPENDS ${scene_spu_programs}
             "${CMAKE_CURRENT_SOURCE_DIR}/renderer/rsx/programs/embed.cmake"
     VERBATIM)
-  target_sources(openrac_scene PRIVATE scene/cell/worker.cpp
+  target_sources(openrac_scene PRIVATE scene/cell/worker.cpp scene/cell/list_worker.cpp
                  "${scene_spu_generated}/scene_programs.h")
   target_include_directories(openrac_scene PRIVATE "${scene_spu_generated}")
 endif()

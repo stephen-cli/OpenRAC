@@ -72,6 +72,7 @@
 #include "scene/moby_shadow.h"
 #include "scene/screenshot.h"
 #ifdef __lv2ppu__
+#include "scene/cell/list_worker.h"
 #include "scene/cell/worker.h"
 #endif
 #include "settings.h"
@@ -374,6 +375,12 @@ bool open(const std::string& game_id, const std::filesystem::path& levels, std::
     // the PPU.
     if (std::string why; !scene::cell::start_worker(why)) {
         log::warn("scene SPU: none ({}); the mobys are posed and the shrubs walked on the PPU", why);
+    }
+    // The display list the game sends walked on another (scene/cell/list_worker.h).
+    if (env::flag(env::Var::ListSpuOff)) {
+        log::info("list SPU: off (OPENRAC_LIST_SPU_OFF); the PPU walks the display lists");
+    } else if (std::string why; !scene::cell::start_list_worker(why)) {
+        log::warn("list SPU: none ({}); the PPU walks the display lists", why);
     }
 #endif
     const auto [inner, span] = g->profile->stick_dead_zone();
@@ -699,6 +706,7 @@ void close() {
         g->scene.release();
 #ifdef __lv2ppu__
         scene::cell::stop_worker();
+        scene::cell::stop_list_worker();
 #endif
         g.reset();
     }

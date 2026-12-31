@@ -111,7 +111,7 @@ void set_attached_strips(SceneFrame& frame, const EffectParents& parents) {
         return;
     }
 
-    frame.strip_vertices = scene.strip_vertices;
+    frame.strip_vertices.assign(scene.strip_vertices.begin(), scene.strip_vertices.end());
 
     // Each captured strip owns a distinct vertex range in the snapshot.
     for (const auto& strip : scene.strips) {

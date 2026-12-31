@@ -1783,6 +1783,37 @@ recording's as the two clocks part (the docks' replay from update 2,550, the her
 3,870). So measured, the docks' 7,400 updates run at 54 pictures a second where the replay's
 recorded rhythm reads 47, Kerwan's benchmark at 58.
 
+### A tick's display list on an SPU of its own (2026-12-31)
+
+The game sends a tick's display list at the head of the next tick, as the console's loop does
+(the vertical blank, then the send and the buffers' swap), and the tick's frame shows it at that
+tick's end: the list is final a whole update before it is drawn. Its walk
+(`frontend/display_list_core.h`) is a job of the list SPU from the moment of the send
+(`scene/cell/list_worker.h`, `list_job.h`, `list_program.cpp`, a program and an SPU thread of its
+own beside the scene's). The SPU reads the chain and its data out of game memory and writes what
+the frame's walk kept, in the form the frame keeps it: the 2D path and the strips' vertices into
+one of two sets of rooms, which the game's thread never reads (the render thread draws from them;
+the set a tick's pictures are drawn from is held while the next job writes the other), and for the
+game's thread an outcome (where the world's marks are, the generation the first native-quad marker
+names) and a log of the strips, the quad marks, the marked mobys and the images the strips take.
+The PPU walks a list the SPU did not (one that sends data from the scratchpad, as the page menus'
+do, one shown without having been sent, the coverage notes' and the dump's, an SPU that does not
+answer). The images a list refers to are read as they were when it was sent, as the console's DMA
+reads them: the liquid texture's blend of a tick (the scene's SPU) is put in game memory with no
+walk at work, at the vertical blank after the list that shows it was sent.
+
+`OPENRAC_LIST_CHECK` has the PPU walk each list too, as it is sent, and the tick that shows it
+compare the two: 7,200 lists of the docks' replay, the vendor's 700 KB lists among them, none
+apart. With the SPU's walk moved one bit in turn in the 2D path, a strip's vertex, a strip's
+TEX0, the generation and a mark's place, the check named each (the docks' lists carry no quad
+marks and no marked mobys: those two were not put to it). `OPENRAC_LIST_SPU_OFF` is the reference,
+the PPU's walk as before. One build, the SPU on and off: the tick's read and handoff 2.03 ms
+against 2.95 on the docks and 1.27 against 1.78 on Kerwan, the game's thread otherwise the same
+within the runs' spread, the paths the same (the docks' on its recording, Kerwan's off it from
+7,515 as before). The SPU walks a list of play in 0.5 to 0.8 ms and the vendor's in 2 to 3, and
+the tick waits for it only there (0.1 to 0.6 ms a tick). By the run's own clock the docks read
+54.5 pictures a second with it and 53.8 without.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

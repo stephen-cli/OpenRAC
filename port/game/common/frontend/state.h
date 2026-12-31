@@ -136,9 +136,13 @@ struct Kept {
     std::vector<scene::LevelScene::JointColumns> prev_palette;
     std::unordered_map<std::uint32_t, std::pair<int, int>> prev_poses;
     std::vector<int> joints;            // each live moby's joints in `palette` (0 without a pose)
-    std::vector<std::uint8_t> packets;  // the 2D path
+    // The 2D path and the effect strips' vertices: the tick's own (the stores), or the rooms the
+    // list SPU wrote them to (scene/cell/list_worker.h), held while the tick is.
+    std::vector<std::uint8_t> packet_store;
+    std::span<const std::uint8_t> packets;
     std::size_t before_world = 0;
-    std::vector<renderer::EffectVertex> strip_vertices;
+    std::vector<renderer::EffectVertex> strip_vertex_store;
+    std::span<const renderer::EffectVertex> strip_vertices;
     std::vector<renderer::EffectStrip> strips;
     std::vector<renderer::WaterImpulse> water_impulses;
     std::vector<renderer::EffectQuad> effects;
