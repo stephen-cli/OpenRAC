@@ -373,6 +373,24 @@ inline constexpr GLenum GL_FRAMEBUFFER_COMPLETE = 0x8CD5;
                                                   GLsizei w, GLsizei h))
 // clang-format on
 
+// One of glDrawArrayBatchesOPENRAC's draws: vertices of the bound vertex array with a texture on
+// unit 0 and how it is sampled, a blend, and a value for each of kValues uniforms of one slot.
+struct DrawBatchOPENRAC {
+    static constexpr int kValues = 5;
+    GLint first;
+    GLsizei count;
+    GLuint texture;
+    GLenum min_filter;
+    GLenum mag_filter;
+    GLenum wrap_s;
+    GLenum wrap_t;
+    GLboolean blend;  // GL_BLEND
+    GLenum blend_equation;
+    GLenum blend_factor[4];  // as glBlendFuncSeparate's
+    GLfloat blend_alpha;     // glBlendColor's alpha; its colour is black
+    GLfloat value[kValues];
+};
+
 // Functions of the port's own backends, null on a driver's context and on a backend without
 // them. Each caller tests its pointer.
 // The PlayStation 3's layer has these, whose SPU makes the tests while the layer's thread goes on
@@ -406,6 +424,13 @@ inline constexpr GLenum GL_FRAMEBUFFER_COMPLETE = 0x8CD5;
 //     caller makes its draws group by group.
 //   glPassMissingOPENRAC: up to `most` groups of that pass without a record that holds, into
 //     `groups`; how many.
+// And this, for the effect renderer's quads, a picture's hundreds of draws that differ in a
+// texture or a blend (rsxgl_draw.cpp, "Batches of one vertex array"):
+//   glDrawArrayBatchesOPENRAC: glDrawArrays of `mode` for each of `count` batches, with the bound
+//     effect program, vertex array and framebuffer and GL's state, but each batch's own texture,
+//     sampling, blend and values of the program's uniforms at `uniforms` (DrawBatchOPENRAC::
+//     kValues locations). The textures' own parameters are not read. After it the blend and
+//     those uniforms are the last batch's, and unit 0's texture is not the caller's.
 // And this, for a level's vertices: the layer reads, at a vertex array's first draws, the light
 // slots and the joints its vertices name and the indices of its draws, and out of the RSX's
 // memory that was 2 s of the first picture of a level of 360,000 vertices.
@@ -431,6 +456,8 @@ inline constexpr GLenum GL_FRAMEBUFFER_COMPLETE = 0x8CD5;
                                        const unsigned char *seen))                                 \
     X(GLsizei, glPassMissingOPENRAC, (GLuint table, GLuint pass, GLuint first_record,              \
                                       GLuint *groups, GLsizei most))                               \
+    X(void, glDrawArrayBatchesOPENRAC, (GLenum mode, const DrawBatchOPENRAC *batches,              \
+                                        GLsizei count, const GLint *uniforms))                     \
     X(void, glReadVertexArrayOPENRAC, (const void *vertices, GLsizeiptr vertex_bytes,              \
                                        const void *indices, GLsizeiptr index_bytes))
 // clang-format on

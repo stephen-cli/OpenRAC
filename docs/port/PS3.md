@@ -2259,6 +2259,45 @@ left of a quad batch, about 12.7 us of which the layer's draw is 4.7, is the wor
 commands on both sides of the GL call: the next step is a list of batches handed to the
 layer in one call.
 
+### The effects' quads handed to the layer as a list of batches (2027-01-02)
+
+A run of quads of one GS state is a draw, and a fight on the docks has 250 to 500 of them in
+its longest jobs, about 10 us each: on GL's side a texture bound and its filter set, the blend
+and five uniforms set, and in the layer a draw from the start (its target and vertex array
+looked up, its vertices counted, every constant worked out).
+
+On the console the effect renderer hands the quads' draws to the layer as a list
+(`glDrawArrayBatchesOPENRAC`, `gl::DrawBatchOPENRAC`): each batch names its vertices, its
+texture and sampling, its blend and the values of the five uniforms, so nothing is set a
+draw at a time. The layer draws the first as any draw and tells the RSX of each one after it
+the texture, blend and constants that differ
+([renderer/rsx](../../port/renderer/rsx/README.md), "Batches of one vertex array"). A quad
+with a list's TEST or a Z write, or one that samples an off-screen target, is drawn as
+before, the list so far first, so the order of the draws is the quads'. The other platforms
+have no such function and draw as before.
+
+Three steps were the PPE waiting to read back what it had just written, found by timers a
+step (405 batches of 1,217 quads in 2.4 ms, as first written): a batch's blend and uniforms
+made up again to be compared with GL's, 1.1 us a batch; the constants worked out and loaded,
+1.2 us a changed batch; and a quad's state made up to be compared with the last one's, 0.4 us
+a quad. A batch is now compared with the batch before it where the two lie, the constants of
+a set of the uniforms' values are kept for the call (a picture's batches go back and forth
+between three sets), and a quad of the last one's state joins its batch by its own fields.
+
+Pictures of the docks' replay at the replay's counts of updates, in a measuring build that
+can draw the old way: fifteen with the list are the same byte for byte as fifteen without,
+in both versions measured; with every batch given the first one's blend and uniforms nine of
+fifteen differ (up to 40 % of the pixels).
+
+On the console's own clock a batch takes 5 us (10 as a draw; 6.2 as first written): the
+quads of the longest jobs 1.0 to 1.6 ms a job where they were 2.4 to 4.6. Against the build
+before: the render job 7.10 ms in the docks' replay (7.47), 5.35 on Kerwan (5.47) and 7.45
+on the own clock (7.84), where the docks run at 59.3 pictures a second (58.0); the paths as
+before, and each run ends. Of a batch's 5 us, 1 is a changed batch's constants and fragment
+program, 0.5 its texture, 0.9 its making in the effect renderer (the texture found, the
+blend translated), and a quad's test of which part draws it 0.2 us a quad: a call of the
+RSX's library is 0.15 to 0.2 us whatever it writes, and a batch makes about ten.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

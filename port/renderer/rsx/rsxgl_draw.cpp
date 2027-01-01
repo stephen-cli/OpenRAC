@@ -802,30 +802,33 @@ void use_fragment(const Fragment& fragment) {
 }
 
 // Makes `program` and `fragment` the RSX's, with `count` constants of four numbers from its
-// first: the rows of them the RSX has not already (what the RSX was last told). (librsx's
-// rsxSetVertexProgramConstants counts single numbers and converts each to an integer on its way
-// into the command buffer.)
+// row `first`: the rows of them the RSX has not already (what the RSX was last told). The rows
+// before `first` are the caller's to have loaded. (librsx's rsxSetVertexProgramConstants counts
+// single numbers and converts each to an integer on its way into the command buffer.)
 void load_program(
     ProgramKind kind,
     const Loaded& program,
     const Fragment& fragment,
     const float* constants,
-    u32 count
+    u32 count,
+    u32 first = 0
 ) {
     use_vertex(kind, program);
     use_fragment(fragment);
     ConstantsTold& told = g_constants_told;
     ++g_constant_loads;
-    if (count > kMostConstantsTold) {
+    if (first + count > kMostConstantsTold) {
         told.count = 0;
         rsxLoadVertexProgramParameterBlock(
-            g.context, program.vertex->const_start, count, constants
+            g.context, program.vertex->const_start + first, count, constants
         );
         return;
     }
+    // Of the rows given, counted from the first of them.
     const auto has = [&](u32 row) {
-        return row < told.count
-               && std::memcmp(told.rows[row], constants + row * 4, sizeof told.rows[row]) == 0;
+        return first + row < told.count
+               && std::memcmp(told.rows[first + row], constants + row * 4, sizeof told.rows[0])
+                      == 0;
     };
     for (u32 row = 0; row < count;) {
         if (has(row)) {
@@ -837,12 +840,15 @@ void load_program(
             ++end;
         }
         rsxLoadVertexProgramParameterBlock(
-            g.context, program.vertex->const_start + row, end - row, constants + row * 4
+            g.context, program.vertex->const_start + first + row, end - row, constants + row * 4
         );
         row = end;
     }
-    std::memcpy(told.rows, constants, sizeof told.rows[0] * count);
-    told.count = std::max(told.count, count);
+    std::memcpy(told.rows[first], constants, sizeof told.rows[0] * count);
+    // Rows kept past what is known of the RSX's, with a gap before them, stay unknown.
+    if (told.count >= first) {
+        told.count = std::max(told.count, first + count);
+    }
 }
 
 // Whether the RSX has the constants and the fragment program of a draw of the GL program
@@ -895,6 +901,9 @@ void load_direct(const float constants[7][4]) {
 // ---- The effect program's numbers ----
 
 constexpr u32 kEffectConstants = 13;
+// Where direct.vp's rows after its first lie among them, and how many they are.
+constexpr u32 kEffectDirectFirst = 7;
+constexpr u32 kEffectDirectRows = 6;
 
 // effect.vp's constants (programs/effect.vp says what each is) from effect.vert's uniforms and
 // direct.frag's.
@@ -918,7 +927,7 @@ void effect_constants(const Program& program, float c[kEffectConstants][4]) {
     c[6][3] = 1.0f;
     float direct[7][4];
     direct_constants(program, direct);
-    std::memcpy(c[7], direct[1], sizeof(float) * 6 * 4);
+    std::memcpy(c[kEffectDirectFirst], direct[1], sizeof(float) * kEffectDirectRows * 4);
 }
 
 // ---- The sky program's numbers ----
@@ -2513,7 +2522,7 @@ const Program* begin_draw(Target& target) {
             load_program(
                 ProgramKind::Effect,
                 g_effect,
-                g_direct_fragments[direct_parts(constants + 7)],
+                g_direct_fragments[direct_parts(constants + kEffectDirectFirst)],
                 &constants[0][0],
                 kEffectConstants
             );
@@ -4028,6 +4037,156 @@ void draw_elements_instanced(
     mark_used(target);
 }
 
+// ---- Batches of one vertex array (glDrawArrayBatchesOPENRAC) ----
+//
+// The effect renderer's quads are, in a picture of a fight, hundreds of draws of one vertex array
+// with one program, which differ in a texture, a blend and the uniforms of the texture function
+// and the blend's weight. Made one at a time each was a draw from the start: its target and
+// vertex array looked up, its vertices counted, every constant worked out. Here the first batch
+// is such a draw, and each one after it tells the RSX its texture, blend and constants where
+// they differ from the last (what the RSX was last told) and draws.
+//
+// A batch is compared with the one before it where the two lie, as whole numbers: a value made
+// up again to be compared is read back out of memory just written, which the PPE waits for
+// (a batch was 1 us of such comparisons). And a picture's batches go back and forth between a
+// few sets of the uniforms, so the constants worked out from a set are kept for the call.
+void draw_array_batches(
+    GLenum mode, const DrawBatchOPENRAC* batches, GLsizei count, const GLint* uniforms
+) {
+    const auto found = g.programs.find(g.program);
+    if (count <= 0 || found == g.programs.end()) {
+        return;
+    }
+    Program& program = found->second;
+    const auto same = [](const GLfloat& a, const GLfloat& b) {
+        return std::memcmp(&a, &b, sizeof a) == 0;
+    };
+    // A batch's texture, blend and uniforms become GL's: all of them without a batch before
+    // it, and after `last` what differs from it, which is what GL has then. True when a
+    // uniform changed.
+    const auto take = [&](const DrawBatchOPENRAC& batch, const DrawBatchOPENRAC* last) {
+        g.texture[0] = batch.texture;
+        if (last == nullptr || batch.blend != last->blend) {
+            enable(GL_BLEND, batch.blend != GL_FALSE);
+        }
+        if (last == nullptr || batch.blend_equation != last->blend_equation) {
+            blend_equation(batch.blend_equation);
+        }
+        if (last == nullptr
+            || !std::equal(
+                std::begin(batch.blend_factor),
+                std::end(batch.blend_factor),
+                std::begin(last->blend_factor)
+            )) {
+            blend_function(
+                batch.blend_factor[0],
+                batch.blend_factor[1],
+                batch.blend_factor[2],
+                batch.blend_factor[3]
+            );
+        }
+        if (last == nullptr || !same(batch.blend_alpha, last->blend_alpha)) {
+            blend_colour(0.0f, 0.0f, 0.0f, batch.blend_alpha);
+        }
+        bool changed = false;
+        for (int i = 0; i < DrawBatchOPENRAC::kValues; ++i) {
+            const GLint at = uniforms[i];
+            if ((last != nullptr && same(batch.value[i], last->value[i])) || at < 0
+                || static_cast<std::size_t>(at) >= program.uniforms.size()) {
+                continue;
+            }
+            const GLfloat value[4] = {batch.value[i], 0.0f, 0.0f, 0.0f};
+            auto& slot = program.uniforms[static_cast<std::size_t>(at)];
+            if (std::memcmp(&slot, value, sizeof value) != 0) {
+                std::memcpy(&slot, value, sizeof value);
+                ++program.changed;
+                changed = true;
+            }
+        }
+        return changed;
+    };
+
+    // The constants of a set of the batches' uniforms, and the fragment program they ask for:
+    // the direct program's rows, the only ones those uniforms are in. The program's other
+    // uniforms stay as they are for the call.
+    struct Worked {
+        GLfloat value[DrawBatchOPENRAC::kValues];
+        float rows[kEffectDirectRows][4];
+        const Fragment* fragment;
+    };
+
+    constexpr u32 kSets = 8;
+    Worked worked[kSets];
+    u32 sets = 0;
+    // Of the batch whose uniforms GL has.
+    const auto worked_out = [&](const DrawBatchOPENRAC& batch) -> const Worked& {
+        for (u32 set = 0; set < std::min(sets, kSets); ++set) {
+            if (std::memcmp(worked[set].value, batch.value, sizeof batch.value) == 0) {
+                return worked[set];
+            }
+        }
+        Worked& made = worked[sets++ % kSets];
+        std::memcpy(made.value, batch.value, sizeof batch.value);
+        float direct[7][4];
+        direct_constants(program, direct);
+        std::memcpy(made.rows, direct[1], sizeof made.rows);
+        made.fragment = &g_direct_fragments[direct_parts(made.rows)];
+        return made;
+    };
+    Target target;
+    const u64 began = __builtin_ppc_get_timebase();
+    const DrawBatchOPENRAC* last = &batches[0];
+    take(batches[0], nullptr);
+    const Program* const drawn = begin_draw(target);
+    if (drawn == nullptr) {
+        return;
+    }
+    const ProgramKind kind = drawn_kind(*drawn);
+    if (kind != ProgramKind::Effect) {
+        leave_out(LeftOut::NoProgram);
+        return;
+    }
+    const u32 held = vertices_held(kind);
+    for (GLsizei i = 0; i < count; ++i) {
+        const DrawBatchOPENRAC& batch = batches[i];
+        if (batch.count <= 0) {
+            continue;
+        }
+        if (static_cast<u32>(batch.first) + static_cast<u32>(batch.count) > held) {
+            leave_out(LeftOut::PastEnd);
+            continue;
+        }
+        if (i != 0) {
+            hand_over_written();
+            const bool changed = take(batch, last);
+            last = &batch;
+            apply_state(target);
+            if (changed) {
+                const Worked& set = worked_out(batch);
+                load_program(
+                    ProgramKind::Effect,
+                    g_effect,
+                    *set.fragment,
+                    &set.rows[0][0],
+                    kEffectDirectRows,
+                    kEffectDirectFirst
+                );
+                tell_uniforms(found->first, program);
+            }
+        }
+        Image* const texture = image(batch.texture);
+        const Sampler sampled{batch.min_filter, batch.mag_filter, batch.wrap_s, batch.wrap_t};
+        load_texture(0, texture != nullptr ? *texture : g_white, &sampled);
+        rsxDrawVertexArray(
+            g.context, primitive(mode), static_cast<u32>(batch.first), static_cast<u32>(batch.count)
+        );
+        ++g.draws_asked;
+        ++g.draws;
+    }
+    g.ticks_state += __builtin_ppc_get_timebase() - began;
+    mark_used(target);
+}
+
 // Whether `kept` holds: what its words came from is as it was. The buffers its vertex array
 // reads are marked drawn, as a draw's are.
 bool kept_holds(const Kept& kept, const Program& program) {
@@ -4662,6 +4821,7 @@ const Entry kDrawFunctions[] = {
     OPENRAC_RSXGL_ENTRY(glCullInstancesOPENRAC, cull_instances),
     OPENRAC_RSXGL_ENTRY(glRecordDrawsOPENRAC, record_draws),
     OPENRAC_RSXGL_ENTRY(glReplayDrawsOPENRAC, replay_draws),
+    OPENRAC_RSXGL_ENTRY(glDrawArrayBatchesOPENRAC, draw_array_batches),
     OPENRAC_RSXGL_ENTRY(glDropDrawRecordsOPENRAC, drop_draw_records),
     OPENRAC_RSXGL_ENTRY(glPassTableOPENRAC, pass_table),
     OPENRAC_RSXGL_ENTRY(glReplayPassOPENRAC, replay_pass),

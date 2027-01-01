@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "renderer/direct/gs.h"
+#include "renderer/gl/gl.h"
 #include "renderer/gl/shader.h"
 #include "renderer/renderer.h"
 
@@ -240,6 +241,28 @@ private:
     unsigned m_quad_vao = 0, m_quad_indices = 0;
     std::size_t m_quad_capacity = 0;
     std::vector<Vertex> m_vertices;  // the frame's triangles, kept for their storage
+
+    // The quads' draws for a layer that takes them as a list (gl::glDrawArrayBatchesOPENRAC),
+    // kept for their storage.
+    std::vector<gl::DrawBatchOPENRAC> m_batches;
+
+    enum class Batched {
+        Made,
+        NoTexture,  // the pool has no texture for it: its quads are not drawn
+        Apart,      // not a batch's to draw (an off-screen target's texture): drawn as before
+    };
+    // A quad's GS state as a batch without vertices yet: what apply() and a draw would have GL
+    // set, said in one piece.
+    Batched make_batch(
+        std::uint64_t tex0_bits,
+        std::uint64_t tex1_bits,
+        std::uint64_t clamp_bits,
+        std::uint64_t alpha_bits,
+        RenderState& state,
+        std::uint32_t tbp,
+        std::uint32_t cbp,
+        gl::DrawBatchOPENRAC& batch
+    );
 };
 
 }  // namespace openrac::renderer

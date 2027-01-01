@@ -740,6 +740,56 @@ bool EffectRenderer::apply(
     return texture != state.textures.placeholder();
 }
 
+EffectRenderer::Batched EffectRenderer::make_batch(
+    std::uint64_t tex0_bits,
+    std::uint64_t tex1_bits,
+    std::uint64_t clamp_bits,
+    std::uint64_t alpha_bits,
+    RenderState& state,
+    std::uint32_t tbp,
+    std::uint32_t cbp,
+    gl::DrawBatchOPENRAC& batch
+) {
+    if (offscreen_texture(tex0_bits, tbp) != 0) {
+        return Batched::Apart;
+    }
+    const gs::Texa texa{0, false, 0x80};
+    gs::Tex0 tex0 = gs::Tex0::decode(tex0_bits);
+    if (tbp != 0) {
+        tex0.tbp0 = tbp;
+        tex0.cbp = cbp;
+    }
+    const TextureHandle texture = state.textures.resolve(tex0, texa);
+    if (texture == state.textures.placeholder()) {
+        return Batched::NoTexture;
+    }
+    const auto wrap = gs::Clamp::decode(clamp_bits);
+    const gs::Tex1 tex1 = gs::Tex1::decode(tex1_bits);
+    const bool linear_min = tex1.mmin == 1 || tex1.mmin == 4 || tex1.mmin == 5;
+    const GlBlend blend = translate_blend(gs::Alpha::decode(alpha_bits));
+    batch = {};
+    batch.texture = state.textures.gl_texture(texture);
+    batch.min_filter = linear_min ? GL_LINEAR : GL_NEAREST;
+    batch.mag_filter = tex1.mmag ? GL_LINEAR : GL_NEAREST;
+    batch.wrap_s = wrap.wms == gs::Wrap::Repeat ? GL_REPEAT : GL_CLAMP_TO_EDGE;
+    batch.wrap_t = wrap.wmt == gs::Wrap::Repeat ? GL_REPEAT : GL_CLAMP_TO_EDGE;
+    batch.blend = m_part == EffectPart::Opaque ? GL_FALSE : GL_TRUE;
+    batch.blend_equation = blend.equation;
+    batch.blend_factor[0] = blend.src;
+    batch.blend_factor[1] = blend.dst;
+    batch.blend_factor[2] = GL_ONE;
+    batch.blend_factor[3] = GL_ZERO;
+    batch.blend_alpha = blend.constant;
+    // In the order draw_prepared names their uniforms: tcc, tfx, the texture's alpha scale, the
+    // blend's weight of the source and its FIX (apply_colour_state).
+    batch.value[0] = tex0.tcc ? 1.0f : 0.0f;
+    batch.value[1] = static_cast<float>(tex0.tfx);
+    batch.value[2] = state.textures.alpha_scale(texture) == AlphaScale::Full ? 0.5f : 1.0f;
+    batch.value[3] = static_cast<float>(blend.source_scale);
+    batch.value[4] = blend.fix;
+    return Batched::Made;
+}
+
 void EffectRenderer::apply_colour_state(
     const gs::Tex0& tex0, float scale, std::uint64_t alpha_bits
 ) {

@@ -36,6 +36,14 @@ void normalize_quad_state(std::uint64_t& tex1, std::uint64_t& clamp, std::uint64
     alpha &= gs::Alpha::decode(alpha).c == 2 ? 0xFF000000FFull : 0xFFull;
 }
 
+// Whether two quads are drawn with one GS state: everything of a quad that draw_prepared makes
+// its state from.
+bool same_state(const EffectQuad& a, const EffectQuad& b) {
+    return a.tex0 == b.tex0 && a.tex1 == b.tex1 && a.clamp == b.clamp && a.alpha == b.alpha
+           && a.tbp == b.tbp && a.cbp == b.cbp && a.registers == b.registers
+           && (!a.registers || (a.test == b.test && a.zbuf == b.zbuf));
+}
+
 }  // namespace
 
 // ---- Ordered effect draws ----
@@ -416,9 +424,52 @@ void EffectRenderer::draw_prepared(
     unsigned tested_quads = 0;
     unsigned texture_splits = 0, sampler_splits = 0, blend_splits = 0;
 
+    // A layer that takes a list of batches (gl.h) is handed the quads so: a run of quads of one
+    // GS state is a batch, and the list goes in one call when a quad comes that is drawn the
+    // other way (a list's TEST, an off-screen target's texture) and at the end. The order of
+    // the draws is the quads'.
+    const bool batching =
+        glDrawArrayBatchesOPENRAC != nullptr && quads && !quad_indices && !m_material;
+    std::optional<State> batched;  // the state of the list's last batch
+    Batched made = Batched::Made;
+    // A quad of that batch, while the next quad may join it: one of the same GS state does so
+    // without a State made up to be compared, a quad's longest step on the PS3 (0.4 us: what
+    // is compared was just written, and the PPE waits to read it back).
+    const EffectQuad* listed = nullptr;
+    m_batches.clear();
+    const auto draw_batches = [&] {
+        batched.reset();
+        listed = nullptr;
+        if (m_batches.empty()) {
+            return;
+        }
+        prepare_colour_reads();
+        set_fog(false, {}, 0);
+        const GLint uniforms[gl::DrawBatchOPENRAC::kValues] =
+            {m_tcc, m_tfx, m_tex_alpha_scale, m_source_scale, m_source_fix};
+        glDrawArrayBatchesOPENRAC(
+            GL_TRIANGLES, m_batches.data(), static_cast<GLsizei>(m_batches.size()), uniforms
+        );
+        for (const gl::DrawBatchOPENRAC& drawn : m_batches) {
+            state.stats.draw_calls++;
+            state.stats.triangles += static_cast<std::uint64_t>(drawn.count / 3);
+        }
+        m_batches.clear();
+        // The texture, the blend and those uniforms are the last batch's, not what was applied.
+        m_applied = AppliedState{};
+        set.reset();
+    };
+
     // Captured quad order preserves back-to-front blending across shader switches.
     for (const EffectQuad& q : quads ? input.effects : std::span<const EffectQuad>{}) {
         if (!draws(q, input)) {
+            continue;
+        }
+        if (listed != nullptr && same_state(q, *listed)) {
+            if (made == Batched::Made) {
+                m_batches.back().count += 6;
+            }
+            at += 6;
             continue;
         }
         State wanted{q.tex0, q.tex1, q.clamp, q.alpha, q.tbp, q.cbp, 0};
@@ -448,11 +499,61 @@ void EffectRenderer::draw_prepared(
             }
         }
 
+        const bool in_list =
+            batching && shader == quad_shader && wanted.test == 0 && !wanted.z_write;
+        if (!in_list) {
+            draw_batches();
+        }
+
         // List TEST changes must finish the preceding quad batch first.
         if (m_active_shader != shader) {
             flush();
             use_shader(*shader, view_projection, input.camera.view);
             set.reset();
+        }
+
+        if (in_list) {
+            if (!batched || !(*batched == wanted)) {
+                gl::DrawBatchOPENRAC batch;
+                made = make_batch(
+                    wanted.tex0,
+                    wanted.tex1,
+                    wanted.clamp,
+                    wanted.alpha,
+                    state,
+                    wanted.tbp,
+                    wanted.cbp,
+                    batch
+                );
+                if (made == Batched::Apart) {
+                    draw_batches();
+                } else {
+                    batched = wanted;
+                    if (made == Batched::Made) {
+                        flush();
+                        m_batches.push_back(batch);
+                    }
+                }
+            }
+            if (made != Batched::Apart) {
+                // A quad the pool has no texture for stays absent; its vertices are a gap in
+                // the stream, which the next batch begins after.
+                if (made == Batched::Made) {
+                    gl::DrawBatchOPENRAC& last = m_batches.back();
+                    if (last.count != 0 && last.first + last.count != at) {
+                        m_batches.push_back(last);
+                        m_batches.back().count = 0;
+                    }
+                    gl::DrawBatchOPENRAC& open = m_batches.back();
+                    if (open.count == 0) {
+                        open.first = at;
+                    }
+                    open.count += 6;
+                }
+                listed = &q;
+                at += 6;
+                continue;
+            }
         }
 
         if (batch.count > 0 && set) {
@@ -465,6 +566,7 @@ void EffectRenderer::draw_prepared(
         at += 6;
     }
 
+    draw_batches();
     flush();
     if (clamp_quads) {
         glDisable(GL_DEPTH_CLAMP);

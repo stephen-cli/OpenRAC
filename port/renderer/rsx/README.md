@@ -286,6 +286,28 @@ kept. A new way of writing words has to forget too: a draw that tells
 nothing after words the layer did not follow draws with the state those
 words left (on the docks: dull explosions, a flame missing).
 
+## Batches of one vertex array
+
+`glDrawArrayBatchesOPENRAC` (`gl.h`) is many draws of the bound vertex
+array with the bound effect program in one call: each batch
+(`DrawBatchOPENRAC`) has its vertices, a texture and how it is sampled,
+a blend, and the values of five of the program's uniforms. The effect
+renderer's quads come so (`draw_array_batches`).
+
+The first batch is a draw like any other (`begin_draw`). Each one after
+it is compared with the batch before it, where the two lie and as whole
+numbers, and only what differs is set; when a uniform changed, the six
+rows of the direct program's constants and the fragment program are
+those of the set of values, worked out once a call and kept (eight sets,
+the oldest replaced), and `load_program` sends the rows of them the RSX
+has not already. The texture goes through `load_texture` with the
+batch's sampling, so the textures' own parameters are not read.
+
+A value made up again in order to be compared (a uniform's four numbers,
+a packed colour) is written to memory and read straight back, which the
+PPE waits for: that was 1 us a batch before the batches were compared in
+place.
+
 ## Fragment programs by their parts
 
 The RSX fills a pixel the faster the shorter its fragment program. On a
