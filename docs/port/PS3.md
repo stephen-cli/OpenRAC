@@ -2013,6 +2013,42 @@ PAL game's objects, the compiler's VMX does float arithmetic here and in `pose_m
 (`collision.c`'s and `ui2d.c`'s are conversions between whole numbers and floats, exact for
 what they hold): nothing of the game's own arithmetic is rounded by it.
 
+### An idle group taken by its key (2027-01-01)
+
+Timers in the steps of the mobys' passes (`draw_layer`: a step's set-up, the groups'
+replays, the groups drawn into their records) on the docks replay: 0.1 to 0.4 ms of the
+render thread a frame where few mobys are seen, 1.4 to 2.4 ms where 40 to 55 groups are. The
+seven steps' set-up is 0.1 ms of it and a group's replay 14 to 21 us; the rest, 0.5 to 1.0
+ms, was five to nine groups a frame drawn into their records again. (A capture's figure for
+the passes is about twice the plain timers'.) The backend's refusals of a replay, counted by
+their cause, were all one: the vertex array bound was not the record's.
+
+`make_groups` gives each list of a frame's instances a group the layer had, with its vertex
+array and its buffer. It took the first idle group of the list's model. A model drawn in two
+groups, some of its mobys fading at their draw distance, had the two change places with the
+order of the lists: neither was as it was (its instances sent and its bounds made again), and
+each was drawn with the other's vertex array, which ends the backend's records of both. A
+list now takes the idle group last built of its key (the model, the blend and the flags), and
+without one, another of its model that no list to come has the key of.
+
+With the same timers: the refusals for the vertex array 3,300 to 5,600 in 600 frames before
+and 0 to 10 after; the groups drawn into their records 5.5 to 9.4 a frame and under 0.1; the
+mobys' passes in the docks' heavy windows 1.55 ms to 1.16, 2.44 to 1.56, 1.85 to 1.17, 1.78
+to 1.18, 1.53 to 0.97 and 1.37 to 0.91. What the passes still cost is the replays: 45 to 63
+groups a frame, a moby's instances loaded one at a time by the PPU where a tie's are written
+by the SPU.
+
+The render thread's job with both changes, by windows alike in how the two threads fall. The
+docks replay: 9.0 ms to 8.3, 6.7 to 6.2, 8.0 to 7.3, 7.3 to 6.6, 8.5 to 7.5, 10.2 to 8.9, 9.2
+to 8.0, 6.5 to 5.7 and 5.4 to 4.8; its heaviest window is as it was (13.8, 14.0), and the
+game thread's read of the tick is 0.2 ms less (1.9 to 1.7, 2.3 to 2.0). Kerwan: 7.3 to 6.5,
+5.8 to 5.3, 5.3 to 4.7, 5.7 to 5.2, 5.8 to 5.0, 5.2 to 4.8, 4.9 to 4.2, 7.9 to 6.5 and 7.8 to
+6.2, its mean 6.28 to 5.49. Kerwan keeps its path (5 warnings from 7515, as before). The
+docks replay leaves its recorded path by 1.4 units at tick 5760 in three runs of four at full
+speed, the same four warnings each time, and in none of four with the check on, which is
+0.4 ms a tick slower. The builds before did not leave it. Neither change writes anything the
+game reads; what in the game follows the clock there is not found.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

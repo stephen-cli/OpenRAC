@@ -476,13 +476,39 @@ void LevelScene::make_groups(Layer layer, std::size_t used, bool live, const Sce
                                        == scenery->serial;
     m_record_stride[static_cast<std::size_t>(layer)] =
         static_cast<std::uint32_t>(records_by_key ? scenery->keys.size() : used);
+    // The key an idle group was last built of (group_key).
+    const auto key_of = [](const Group& g) {
+        return g.model << 6 | (g.floats_on_water ? 32u : 0u) | (g.gameplay_essential ? 16u : 0u)
+               | static_cast<std::uint32_t>(g.blend & 7) << 1 | (g.hero_shadow_caster ? 1u : 0u);
+    };
     for (std::size_t i = 0; i < used; ++i) {
-        const std::uint32_t model = m_grouping[i].key >> 6;
+        const std::uint32_t key = m_grouping[i].key;
+        const std::uint32_t model = key >> 6;
         // A live layer draws the same classes frame after frame: each keeps its vertex array and
-        // buffer, and only the instances are sent again.
+        // buffer, and only the instances are sent again. A list takes the idle group last built
+        // of its key. A model drawn in two groups (some of its mobys fading at their draw
+        // distance) had them taken by model alone, the first idle one: the two changed places
+        // with the lists' order, neither was as it was, and each was drawn with the other's
+        // vertex array, which ends the backend's records of both (on Rilgar's docks five to
+        // nine groups a frame were drawn into their records again, some 0.1 ms each).
         auto kept = std::find_if(idle.begin(), idle.end(), [&](const Group& g) {
-            return g.model == model;
+            return key_of(g) == key;
         });
+        if (kept == idle.end()) {
+            // None of its key: another of its model, unless a list to come is of that one's key.
+            kept = std::find_if(idle.begin(), idle.end(), [&](const Group& g) {
+                if (g.model != model) {
+                    return false;
+                }
+                const std::uint32_t was = key_of(g);
+                for (std::size_t later = i + 1; later < used; ++later) {
+                    if (m_grouping[later].key == was) {
+                        return false;
+                    }
+                }
+                return true;
+            });
+        }
         Group g;
         if (kept != idle.end()) {
             g = std::move(*kept);
