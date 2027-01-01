@@ -1951,6 +1951,36 @@ one run to the next of the same build the game thread and the render thread eith
 same time (the job 5.6 to 6.0 ms, the game thread waiting 7.7 ms a tick for it) or in turn
 (the job 4.4 ms), and the replay's mean moves 0.2 ms with them.
 
+### The effects' quads on the render thread (2027-01-01)
+
+A profile of the effects' draws on the docks replay (`EffectRenderer::render` and
+`draw_prepared`, timers by the timebase, a line every 600 frames with quads) gave 1.0 to 1.4
+ms of the render thread a frame, 2.0 to 3.6 ms where 300 to 500 quads are drawn. A frame in
+play: the quads' vertices 150 us (0.8 us a quad), the strips' 110, the buffer's upload 90;
+the strips' textures put in the pool 90 (50 KB, nearly all of it what the pool holds), their
+textures resolved 100 and bound 40; the quads' uploads gathered 70, their states 35 and draws
+50 (2.7 us a state, 5.4 us a draw; 120 of each in the heavy frames), the loop over them 90.
+
+- **A quad's vertices written in place** (`EffectRenderer::render`): room for every quad is
+  made first and each vertex's numbers are moved as words. Pushed on the vector, a vertex
+  went through the float registers and the stack, a store and a load of the same bytes each
+  time.
+- **A pair of uploads looked at once** (`draw_prepared`): the quads name their texture's two
+  uploads by their place in the frame's list, a field of quads the same pair. The list of
+  those to send (the last at each block) is made from the last quad back, and a pair seen is
+  passed over; every quad's pair went through a set of blocks before.
+- **A strip's or quad's texture the pool holds is not copied** on the PS3: the pool is asked
+  whether it holds the bytes (`TexturePool::upload_cached`, as the Vulkan backend does)
+  before a copy of them is made for it.
+
+Checked in the same build against the code before on the whole docks replay: 17.0 million
+quad vertices, none differing; 12,000 lists of uploads, none differing. The replays keep their
+paths. The render thread's job by the docks replay's windows after the menu: 7.7 ms to 7.2, 8.6
+to 8.3, 10.2 to 9.8, 10.9 to 10.5, 6.7 to 6.4, 10.2 to 9.7, 9.4 to 8.9, 6.6 to 6.2, 14.1 to
+13.1 and 5.6 to 5.2. On Kerwan a window's job follows how the two threads fall (3.9 ms where
+the game thread idles 6 ms of a tick, 5.2 where it idles none), and windows alike in that are
+as they were.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

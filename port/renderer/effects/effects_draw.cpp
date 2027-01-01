@@ -64,7 +64,13 @@ void EffectRenderer::draw_prepared(
     static const bool& upload_reference = stats::probe(
         "OPENRAC_VK_EFFECT_UPLOAD_REUSE_OFF", "Reference: copy and hash every effect texture upload"
     );
+    // The PS3 too: its render thread has no time for a copy of bytes the pool holds (50 KB of the
+    // seas' textures a frame).
+#if defined(__lv2ppu__)
+    const bool reuse_uploads = true;
+#else
     const bool reuse_uploads = gl::is_vulkan() && !upload_reference;
+#endif
     std::uint64_t reused_uploads = 0, reused_bytes = 0;
     const auto upload = [&](const ImageUpload& image) {
         const profiling::Zone trace("Effects texture upload");
