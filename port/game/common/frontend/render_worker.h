@@ -13,6 +13,7 @@
 #include <string>
 
 #include "common/joining_thread.h"
+#include "common/thread_priority.h"
 
 namespace openrac::frontend {
 
@@ -56,6 +57,7 @@ private:
     bool m_stopping = false;            // Set only after the final job completes.
     std::string m_error;                // A worker failure, reported by finish/submit.
     Worked m_worked;                    // Since the last take_worked.
+    const ThreadPriority m_priority;    // The producer's, which the worker's thread takes.
     const std::fenv_t
         m_environment;       // Producer's rounding and denormal mode, fixed before thread startup.
     JoiningThread m_thread;  // Joined before the handoff fields disappear.

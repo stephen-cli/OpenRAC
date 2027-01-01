@@ -30,7 +30,10 @@ std::fenv_t capture_environment() {
 
 }  // namespace
 
-RenderWorker::RenderWorker() : m_environment(capture_environment()), m_thread([this] { run(); }) {}
+RenderWorker::RenderWorker()
+    : m_priority(this_thread_priority()),
+      m_environment(capture_environment()),
+      m_thread([this] { run(); }) {}
 
 RenderWorker::~RenderWorker() {
     {
@@ -107,6 +110,8 @@ RenderWorker::Worked RenderWorker::take_worked() {
 }
 
 void RenderWorker::run() {
+    // The producer waits for every job: the worker is as urgent as it is, not a helper.
+    set_this_thread_priority(m_priority);
     profiling::thread_name("Render");
     // A render fault needs its own alternate signal stack on POSIX hosts.
     crash::prepare_thread();

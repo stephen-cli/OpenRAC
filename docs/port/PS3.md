@@ -2122,6 +2122,55 @@ after it was queued. A first try at the former, the RSX copying the rows asked f
 passes' ring (`rsxSetTransferData`, its memory to main memory) for the pixels to be read
 there, froze the console whole at the first menu opened, four runs of four: not in.
 
+### The render thread at the game thread's priority, one field helper at a time (2027-01-02)
+
+The late render job left open above is a matter of thread priorities. The console's system
+counts them from 0, the highest, to 3071; it gives each of the processor's two threads to the
+ready thread of the highest priority and shares out no time between threads of one priority.
+The program's first thread, the game's, has 1001. A thread the C++ library starts has 3071:
+the render thread had it, and so has every helper (the mixer and the device's callback, which
+ask SDL for a time-critical thread, have 0).
+
+The helpers that count are the glyph pages' distance fields (`TexturePool::distance_field`):
+three pages of 256 by 128 on the docks, one when the level starts and two some five seconds
+on, 1.3 to 1.4 s of the processor each, two at a time. While one works, the game's thread and
+the render thread take turns at the other processor thread, and a tick is the two one after
+the other (53 to 59 ticks late of the 300 after the level's start, 23 of them with two
+updates); while two work, the render thread waits for its turn behind both: the job queued at
+frame 2005 to 2017 is taken 0.91 to 0.96 s later, in each of seven runs.
+
+The render thread now takes the priority of the thread that made it
+(`common/thread_priority.h`, `RenderWorker`): the producer waits for every job, so the worker
+is as urgent as it is. With that alone the freeze went and another came: a field's thread,
+now kept from the processor while the two others work, is stopped wherever it is, and one
+stopped inside the heap waited for its turn behind the other field's thread, with the game's
+thread waiting for the heap behind it. A timer on every heap call showed them (an allocation
+of 2 MB that took 1.0 and 1.4 s, a release of 98 ms), and twelve runs of thirteen had a stall
+of 0.1 to 0.26 s on the game's thread when the first page of the two was done, most with 26 to
+130 ms of silence from the mixer. The fields are
+therefore made one at a time (`kMostPendingFields`): a helper stopped inside the heap is then
+next in line for the processor thread that the waiting thread leaves. Three runs of three
+with both changes had neither the freeze nor the stall nor the silence; the last page's field
+is there some two seconds later than it was (the glyphs are drawn from the page as it is until
+then).
+
+The same build with the priority left as the library gives it (a switch in the measuring
+build) froze for 0.9 s in four runs of four. The render jobs of the docks' heavy stretches are
+as long as they were at either priority (14 to 16 ms at the 90th percentile): the change
+takes away the stall, not load.
+
+Against the build before. The docks on the console's own clock: no tick of over a quarter of a
+second after the level's start (one of 0.94 s before), 57.6 ticks a second on time in the
+window after it (33.7), and over the run 58.3 pictures a second (57.8) with the render job at
+7.7 ms (8.2). The replays, whose ticks a second are the recording's: the render job 7.76 ms to
+7.42 on the docks and 5.56 to 5.33 on Kerwan, ticks of over a quarter of a second 18 to 14 and
+9 to 10, the docks' path with no warning (4 before, from tick 5760) and Kerwan's as before (6
+from 7515), and each run ends.
+
+Open: a field is 1.3 s of the processor for a page of 256 by 128 (15 ms on a desktop), and on
+the console's own clock the sound device stops asking for sound once to four times a run and
+is opened again ("the device stopped asking for sound"), with either priority.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

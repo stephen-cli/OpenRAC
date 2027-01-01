@@ -442,13 +442,15 @@ private:
     texture_pack::LiveWatch m_live;  // uploads the game makes anew each tick: not dumped
     std::unordered_map<std::uint64_t, TextureHandle> m_distance_fields;  // by the source's content
     // The fields being made on a thread of their own (distance_field, the PS3), by the source's
-    // content: a few at a time.
+    // content: one at a time. The console's system shares out no time between threads of one
+    // priority, and a field's thread has the lowest: of two, the one stopped inside the heap stood
+    // behind the other, and the game's thread behind it, for 0.2 s when the first page was done.
     struct PendingField {
         std::uint64_t hash = 0;
         std::future<Rgba8Image> image;
         std::string name;
     };
-    static constexpr std::size_t kMostPendingFields = 2;
+    static constexpr std::size_t kMostPendingFields = 1;
     std::vector<PendingField> m_pending_fields;
     // What distance_field last found for a handle: the contents it was asked about
     // (Entry::contents), their hash, and their field, 0 while there is none (being made, or
