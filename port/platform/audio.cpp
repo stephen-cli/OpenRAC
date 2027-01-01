@@ -237,7 +237,10 @@ bool AudioOutput::watch(std::string& error) {
     if (fed >= started + kStallMs / 2) {
         m_stall_ms = kStallMs;
     }
-    if (now - std::max(fed, started) < m_stall_ms) {
+    // The device's thread may have asked after `now` was read (it runs before this one): a
+    // request later than `now` is no silence, and the difference, unsigned, would be a huge one.
+    const std::uint64_t heard = std::max(fed, started);
+    if (heard >= now || now - heard < m_stall_ms) {
         return open;
     }
     m_stall_ms = std::min(m_stall_ms * 2, kStallMaxMs);

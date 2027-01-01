@@ -2171,6 +2171,26 @@ Open: a field is 1.3 s of the processor for a page of 256 by 128 (15 ms on a des
 the console's own clock the sound device stops asking for sound once to four times a run and
 is opened again ("the device stopped asking for sound"), with either priority.
 
+### The sound device no longer opened again for a request newer than the watch's clock (2027-01-02)
+
+"The device stopped asking for sound and was opened again", up to eight times in a run of
+three minutes, was the watch's own arithmetic and no silence. `AudioOutput::watch` reads the
+clock and then the time of the device's last request; the device's thread has the highest
+priority on the console and runs in between, so now and then the request is a millisecond
+newer than the clock read, and the unsigned difference of the two was a silence without end.
+With the gaps between the device's requests timed, none was over 200 ms in
+three runs, and each of the four decisions to open the device again had that difference. A
+reopening closes the port for 20 to 26 ms, a gap in the sound each time, and doubles the wait
+before the next.
+
+The watch now counts a request newer than its clock read as sound (`platform/audio.cpp`), on
+every platform: the same order of events is possible wherever the device's thread runs between
+the two reads, and only rarer where the watch's thread is not put aside for it.
+
+Against the build before: no reopening in the warm-up, the docks' replay, Kerwan's and the
+docks on the console's own clock (2, 6 and 3 in the last three before), the render job 7.42 ms
+to 7.39 and 5.33 to 5.36, the paths as before, and each run ends.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.
