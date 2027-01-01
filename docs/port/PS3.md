@@ -2080,6 +2080,48 @@ the docks replay, by windows alike in how the two threads fall, 7.8 ms to 7.4, 8
 7.6 to 7.5 and 9.6 to 9.5, the others as they were; Kerwan's as it was (5.57 and 5.56). Both
 replays keep their paths as before (the docks' four warnings from 5760, Kerwan's from 7515).
 
+### The log's lines written by a thread of their own (2027-01-01)
+
+Where the docks fall below 60 ticks a second on the console's own clock, the mean tick often
+has time to spare: 7 ms of waiting for its time in a window of 54.7 ticks a second. The
+ticks lost there are single long ones, which a window's means do not show. A timer on every
+tick that ran late (over its period and a millisecond), with the tick's parts: of the time
+lost in two minutes of play, twice as much went to some 20 stalls of 60 to 300 ms on the
+game's thread as to the stretches where the two threads are loaded all the time.
+
+Timers on what the game's thread may wait for named them. Seven of 24 stalls over 45 ms were
+a line of the log: a line went to the terminal and to the session's file, flushed, on the
+thread that logged it, and the console's write now and then stands still, 37 to 575 ms
+measured, on the game's thread and on the render thread alike. A person's game logs at the
+same level as the benchmark's (`OPENRAC_LOG=verbose` in the arguments), so these were stalls
+of play. The game's disc reads and the sound library's were none of them.
+
+On the console the lines now go to a thread of their own (`Writer`, `common/log.cpp`), in
+their order; the thread that logs queues the line and goes on. The file is closed and a fatal
+error reported only after the lines queued are written; the last lines before a fault are in
+the crash report whether they reached the file or not. At the program's exit the thread
+writes what is queued and ends, and is joined: left there, the console's program did not end
+(the title stayed after the last line of every run), and a line logged after that is written
+by the thread that logs it. Other platforms write as before. In a run with the writer timed,
+its writes stood still 15 times for 35 to 258 ms and no tick had any of it, and the stalls
+over 45 ms in play went from 24 to 11.
+
+Against the build before, both without the state dump named below. The docks on the
+console's own clock, in play: 57.5 ticks a second to 58.8, those on time 54.5 to 56.8, ticks
+of over a quarter of a second 11 to 8. The replays, whose ticks a second are the recording's:
+such ticks 20 to 18 on the docks and 13 to 9 on Kerwan, the paths as before, and each run
+ends with its last line in the file.
+
+Two causes of the rest are the measurement's own and gone from it: the benchmark's arguments
+had `OPENRAC_STATE_DUMP`, which is written every 600 frames as well as at the end (100 to 700
+ms each time, in every benchmark before this one); and a game that waits several blanks for a
+disc read of its own, as on the PS2. Two are open: a menu's opening reads the picture back
+out of the RSX's memory a word at a time (`sceGsExecStoreImage`, `read_pixels_sampled`:
+0.12 s), and once, some 17 s after the docks' start, the render thread takes a job 0.94 s
+after it was queued. A first try at the former, the RSX copying the rows asked for into the
+passes' ring (`rsxSetTransferData`, its memory to main memory) for the pixels to be read
+there, froze the console whole at the first menu opened, four runs of four: not in.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.
