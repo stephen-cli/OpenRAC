@@ -2886,7 +2886,10 @@ void keep_effects(
     }
     k.effects_frame = k.frame;
     ++g->effect_generation;
-    k.effects = std::move(g->effects);
+    // The two lists change places, and the gathering one is emptied below: it keeps the room a
+    // tick's quads took. Moved, it began every tick with none and grew by copying its quads to a
+    // new place some eight times.
+    std::swap(k.effects, g->effects);
     k.effect_uploads = std::move(g->effect_uploads);
     k.sky_shells = g->sky_shells;
     k.sky_shell_mask = std::exchange(g->sky_shell_mask, 0u);

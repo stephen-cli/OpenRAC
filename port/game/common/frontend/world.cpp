@@ -1084,33 +1084,42 @@ std::string particle_update(std::span<const std::uint8_t> ram, unsigned type) {
     return std::format("{:#x} {}", fn, name != nullptr ? name : "(no C)");
 }
 
-// A particle record's depth along the view, as particle_quads culls and fades it by: z from the
-// camera to its position (`centre`; a ribbon's, kind 3, the middle of its two ends), and z and the
-// record's near and far in 1/4096 units. Outside near to far it is not drawn.
+// A particle record's numbers from 0x0C to 0x2F as floats in the host's order: a sprite's size
+// (0), its position (1 to 3), a ribbon's width (4), its other end (5 to 7) and that end's width as
+// a part of the first's (8).
+using ParticleFloats = std::array<float, 9>;
+
+// A record's floats, each written as the whole number it was read as. A float turned round and
+// used straight away waits for its own store on the PS3's processor (some 50 cycles a number):
+// particle_quads makes those of all the tick's records before it uses any.
+[[gnu::always_inline]] inline void particle_floats(const std::uint8_t* r, ParticleFloats& to) {
+    for (std::size_t i = 0; i < to.size(); ++i) {
+        const auto word = byte_order::read_little_endian<std::uint32_t>(r + 0xC + 4 * i);
+        std::memcpy(&to[i], &word, sizeof word);
+    }
+}
+
+// A particle's depth along the view, as particle_quads culls and fades it by: z from the camera
+// to its position (a ribbon's, kind 3, the middle of its two ends), and z and the record's near
+// and far in 1/4096 units. Outside near to far it is not drawn.
 struct ParticleDepth {
-    std::array<float, 3> centre;
     float z;
     int z12, near12, far12;
 
     bool beyond() const { return z12 <= near12 || z12 >= far12; }
 };
 
-ParticleDepth particle_depth(const std::uint8_t* r, const host::GameState& state) {
-    float p1[3], p2[3];
-    byte_order::copy_little_endian(p1, r + 0x10, 3);
-    byte_order::copy_little_endian(p2, r + 0x20, 3);
-    std::array<float, 3> centre = {p1[0], p1[1], p1[2]};
-    if ((r[1] & 3) == 3) {
-        for (int i = 0; i < 3; ++i) {
-            centre[i] = (p1[i] + p2[i]) * 0.5f;
-        }
-    }
+[[gnu::always_inline]] inline ParticleDepth particle_depth(
+    const std::uint8_t* r, const ParticleFloats& f, const host::GameState& state
+) {
+    const bool ribbon = (r[1] & 3) == 3;
+    const float x = ribbon ? (f[1] + f[5]) * 0.5f : f[1];
+    const float y = ribbon ? (f[2] + f[6]) * 0.5f : f[2];
+    const float height = ribbon ? (f[3] + f[7]) * 0.5f : f[3];
     const std::array<float, 3>& cam = state.camera_position;
     const std::array<float, 3>& fwd = state.forward;
-    const float z = (centre[0] - cam[0]) * fwd[0] + (centre[1] - cam[1]) * fwd[1]
-                    + (centre[2] - cam[2]) * fwd[2];
+    const float z = (x - cam[0]) * fwd[0] + (y - cam[1]) * fwd[1] + (height - cam[2]) * fwd[2];
     return {
-        centre,
         z,
         static_cast<int>(z * 4096.0f),
         (r[9] & 0xF) << 10,
@@ -1146,8 +1155,12 @@ void note_particles(std::span<const std::uint8_t> ram, const host::GameState& st
             ++lines[r[0]];
         } else if (p.pixels == 0 || p.clut == 0) {
             ++untextured[r[0]];
-        } else if (particle_depth(r, state).beyond()) {
-            ++beyond[r[0]];
+        } else {
+            ParticleFloats floats;
+            particle_floats(r, floats);
+            if (particle_depth(r, floats, state).beyond()) {
+                ++beyond[r[0]];
+            }
         }
         if (hero == nullptr || listed >= 40) {
             continue;
@@ -1205,9 +1218,6 @@ void note_particles(std::span<const std::uint8_t> ram, const host::GameState& st
 // game does on screen), turned by its rotation byte; a flat quad lies in the world's XY plane; a
 // ribbon joins its two ends across the view. Lines are not drawn yet.
 void particle_quads(std::span<const std::uint8_t> ram, const host::GameState& state) {
-    const auto f32 = [](const std::uint8_t* b) {
-        return byte_order::read_little_endian<float>(b);
-    };
     const auto u32 = [](const std::uint8_t* b) {
         return byte_order::read_little_endian<std::uint32_t>(b);
     };
@@ -1215,17 +1225,24 @@ void particle_quads(std::span<const std::uint8_t> ram, const host::GameState& st
     const std::array<float, 3> right{-state.left[0], -state.left[1], -state.left[2]};
     const std::array<float, 3> down{-state.up[0], -state.up[1], -state.up[2]};
 
-    // A quad's depth and its place in `quads`: the order is sorted, not the quads themselves (a
-    // quad is some hundred bytes).
+    // A particle that is drawn: its depth, its place in g->particles, its texture and how much of
+    // its alpha the depth leaves it (of 0x1000). These are sorted, and the quads are made in that
+    // order where they are kept: a quad is some 200 bytes, and was made, copied to a list and
+    // copied again from it in order.
     struct Item {
         float depth;
-        std::uint32_t quad;
+        std::uint32_t particle;
+        std::uint32_t texture;
+        std::uint32_t fade;
     };
 
-    std::vector<Item> items;
-    std::vector<renderer::EffectQuad> quads;
-    items.reserve(g->particles.size());
-    quads.reserve(g->particles.size());
+    const std::size_t count = g->particles.size();
+    const auto items = std::make_unique_for_overwrite<Item[]>(count);
+    std::size_t drawn = 0;
+    const auto floats = std::make_unique_for_overwrite<ParticleFloats[]>(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        particle_floats(g->particles[i].record.data(), floats[i]);
+    }
     // RAM cannot change during extraction. Resolve each visible address pair once,
     // retaining the content cache in particle_texture across passes/animation.
     game::ParticleTextureCache texture_cache;
@@ -1271,92 +1288,125 @@ void particle_quads(std::span<const std::uint8_t> ram, const host::GameState& st
         }
         return made;
     }();
-    for (const State::Particle& p : g->particles) {
+    // Across a ribbon as the view sees it, into `across`, not yet of unit length: the cross
+    // product of its length and the line from the camera to its middle. Returns its length, 0 for
+    // a ribbon seen end on, which is not drawn.
+    const auto ribbon_across = [&cam](const ParticleFloats& f, float* across) {
+        const float e[3] = {f[5] - f[1], f[6] - f[2], f[7] - f[3]};
+        const float m[3] = {
+            (f[1] + f[5]) * 0.5f - cam[0],
+            (f[2] + f[6]) * 0.5f - cam[1],
+            (f[3] + f[7]) * 0.5f - cam[2],
+        };
+        across[0] = e[1] * m[2] - e[2] * m[1];
+        across[1] = e[2] * m[0] - e[0] * m[2];
+        across[2] = e[0] * m[1] - e[1] * m[0];
+        return std::sqrt(across[0] * across[0] + across[1] * across[1] + across[2] * across[2]);
+    };
+    // The particles that are drawn, in the game's order, each with its texture: 32 x 32 PSMT8
+    // with a 256-colour CSM1 palette, decoded and kept in the pool at a key of its own
+    // (particle_texture).
+    for (std::size_t i = 0; i < count; ++i) {
+        const State::Particle& p = g->particles[i];
         const std::uint8_t* r = p.record.data();
         const int kind = r[1] & 3;
         if (kind == 2 || p.pixels == 0 || p.clut == 0) {
             cover(r, kind == 2 ? "lines" : "untextured");
             continue;
         }
-        std::array<float, 3> p1{f32(r + 0x10), f32(r + 0x14), f32(r + 0x18)};
-        std::array<float, 3> p2{f32(r + 0x20), f32(r + 0x24), f32(r + 0x28)};
-        const ParticleDepth depth = particle_depth(r, state);
+        const ParticleDepth depth = particle_depth(r, floats[i], state);
         if (depth.beyond()) {
             cover(r, "beyond");
             continue;
         }
         cover(r, "");
-        const float z = depth.z;
+        if (kind == 3) {
+            float across[3];
+            if (ribbon_across(floats[i], across) <= 0.0f) {
+                continue;
+            }
+        }
+        texture_side = p.log2_side;
+        const std::uint32_t texture =
+            reuse_textures ? texture_cache.resolve(p.pixels, p.clut, resolve_texture)
+                           : resolve_texture(p.pixels, p.clut);
+        if (texture == 0) {
+            continue;
+        }
         const int fade =
             std::min({(depth.far12 - depth.z12) >> 4, depth.z12 - depth.near12, 0x1000});
-        const auto faded = [fade](std::uint32_t c) {
-            return (c & 0x00FFFFFFu) | (((c >> 24) * static_cast<std::uint32_t>(fade) >> 12) << 24);
+        items[drawn++] =
+            {depth.z, static_cast<std::uint32_t>(i), texture, static_cast<std::uint32_t>(fade)};
+    }
+    stats::gauge("particle texture resolves", double(texture_resolves));
+    stats::gauge("particle texture reuse", reuse_textures ? 1 : 0);
+    std::stable_sort(items.get(), items.get() + drawn, [](const Item& a, const Item& b) {
+        return a.depth > b.depth;
+    });
+
+    // The quads, back to front, after the effects the tick has so far.
+    static constexpr float kSt[4][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};
+    const std::size_t before = g->effects.size();
+    g->effects.resize(before + drawn);
+    renderer::EffectQuad* const quads = g->effects.data() + before;
+    for (std::size_t n = 0; n < drawn; ++n) {
+        const Item& item = items[n];
+        const State::Particle& p = g->particles[item.particle];
+        const std::uint8_t* r = p.record.data();
+        const ParticleFloats& f = floats[item.particle];
+        const int kind = r[1] & 3;
+        const auto faded = [fade = item.fade](std::uint32_t c) {
+            return (c & 0x00FFFFFFu) | (((c >> 24) * fade >> 12) << 24);
         };
-        renderer::EffectQuad q{};
+        renderer::EffectQuad& q = quads[n];
         const std::uint32_t c1 = faded(u32(r + 4));
         for (std::uint32_t& c : q.rgba) {
             c = c1;
         }
-        const float st[4][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 1}};
-        std::memcpy(q.st, st, sizeof(st));
+        std::memcpy(q.st, kSt, sizeof(kSt));
         const float c = turns[r[8]][0];
         const float s = turns[r[8]][1];
         if (kind == 0) {
-            const float h = f32(r + 0xC) / 210000.0f * (z / (z + 0.5f));
-            float a[3];
-            float b[3];
+            const float z = item.depth;
+            const float h = f[0] / 210000.0f * (z / (z + 0.5f));
             for (int i = 0; i < 3; ++i) {
-                a[i] = (c * right[i] + 1.0625f * s * down[i]) * h;
-                b[i] = (-s * right[i] + 1.0625f * c * down[i]) * h;
-            }
-            for (int i = 0; i < 3; ++i) {
-                q.corner[0][i] = p1[i] + a[i];
-                q.corner[1][i] = p1[i] + b[i];
-                q.corner[2][i] = p1[i] - b[i];
-                q.corner[3][i] = p1[i] - a[i];
+                const float a = (c * right[i] + 1.0625f * s * down[i]) * h;
+                const float b = (-s * right[i] + 1.0625f * c * down[i]) * h;
+                q.corner[0][i] = f[1 + i] + a;
+                q.corner[1][i] = f[1 + i] + b;
+                q.corner[2][i] = f[1 + i] - b;
+                q.corner[3][i] = f[1 + i] - a;
             }
         } else if (kind == 1) {
-            const float h = f32(r + 0xC) / 420000.0f;
-            const float d[4][2] = {{c, s}, {-s, c}, {s, -c}, {-c, -s}};
+            const float h = f[0] / 420000.0f;
+            q.corner[0][0] = f[1] + c * h;
+            q.corner[0][1] = f[2] + s * h;
+            q.corner[1][0] = f[1] + -s * h;
+            q.corner[1][1] = f[2] + c * h;
+            q.corner[2][0] = f[1] + s * h;
+            q.corner[2][1] = f[2] + -c * h;
+            q.corner[3][0] = f[1] + -c * h;
+            q.corner[3][1] = f[2] + -s * h;
             for (int k = 0; k < 4; ++k) {
-                q.corner[k][0] = p1[0] + d[k][0] * h;
-                q.corner[k][1] = p1[1] + d[k][1] * h;
-                q.corner[k][2] = p1[2];
+                q.corner[k][2] = f[3];
             }
         } else {
-            const float w1 = f32(r + 0x1C);
-            const float k2 = f32(r + 0x2C);
-            const float e[3] = {p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]};
-            const float m[3] =
-                {depth.centre[0] - cam[0], depth.centre[1] - cam[1], depth.centre[2] - cam[2]};
-            float n[3] =
-                {e[1] * m[2] - e[2] * m[1], e[2] * m[0] - e[0] * m[2], e[0] * m[1] - e[1] * m[0]};
-            const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-            if (len <= 0.0f) {
-                continue;
-            }
-            for (float& v : n) {
-                v /= len;
-            }
+            float across[3];
+            const float len = ribbon_across(f, across);
+            const float w1 = f[4];
+            const float k2 = f[8];
             for (int i = 0; i < 3; ++i) {
-                q.corner[0][i] = p1[i] + n[i] * w1;
-                q.corner[1][i] = p1[i] - n[i] * w1;
-                q.corner[2][i] = p2[i] + n[i] * w1 * k2;
-                q.corner[3][i] = p2[i] - n[i] * w1 * k2;
+                const float v = across[i] / len;
+                q.corner[0][i] = f[1 + i] + v * w1;
+                q.corner[1][i] = f[1 + i] - v * w1;
+                q.corner[2][i] = f[5 + i] + v * w1 * k2;
+                q.corner[3][i] = f[5 + i] - v * w1 * k2;
             }
             const std::uint32_t c2 = faded(u32(r + 0xC));
             q.rgba[2] = c2;
             q.rgba[3] = c2;
         }
-        // Its texture: 32 x 32 PSMT8 with a 256-colour CSM1 palette, decoded here and kept in the pool
-        // at a key of its own (particle_texture).
-        texture_side = p.log2_side;
-        q.tbp = reuse_textures ? texture_cache.resolve(p.pixels, p.clut, resolve_texture)
-                               : resolve_texture(p.pixels, p.clut);
-        q.cbp = 0;
-        if (q.tbp == 0) {
-            continue;
-        }
+        q.tbp = item.texture;
         q.tex0 = 1ull << 34;  // TCC, MODULATE; the texture is the one placed at q.tbp
         q.clamp = 5;
         q.tex1 = 0xFF9000000120ull;
@@ -1364,17 +1414,6 @@ void particle_quads(std::span<const std::uint8_t> ram, const host::GameState& st
         q.id = p.id;
         q.attachment = p.attachment;
         q.rigid = kind != 3;
-        items.push_back({z, static_cast<std::uint32_t>(quads.size())});
-        quads.push_back(q);
-    }
-    stats::gauge("particle texture resolves", double(texture_resolves));
-    stats::gauge("particle texture reuse", reuse_textures ? 1 : 0);
-    std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
-        return a.depth > b.depth;
-    });
-    g->effects.reserve(g->effects.size() + items.size());
-    for (const Item& it : items) {
-        g->effects.push_back(quads[it.quad]);
     }
     g->particles.clear();
     g->sky_sprites.clear();

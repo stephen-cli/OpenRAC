@@ -1981,6 +1981,38 @@ to 8.3, 10.2 to 9.8, 10.9 to 10.5, 6.7 to 6.4, 10.2 to 9.7, 9.4 to 8.9, 6.6 to 6
 the game thread idles 6 ms of a tick, 5.2 where it idles none), and windows alike in that are
 as they were.
 
+### A particle's quad made once, where it is kept (2027-01-01)
+
+Timers by the timebase around `particle_quads` on the docks replay, a line every 600 ticks:
+0.13 to 0.76 ms of the game thread a tick for 56 to 577 particles, in even parts. The records'
+floats and depth are a quarter, the corners a fifth, the textures a tenth to a fifth (11 us
+for each one looked up, one to six a tick), the sort an eighth, and the rest the copies of
+each quad. A capture's "effects read" is not this figure: a capture arms the effects' dump,
+which lists the particles as text every tick.
+
+- **A record's floats in the host's order before any is used** (`particle_floats`): the nine
+  numbers of every record are turned round and stored as whole numbers in one loop, and read
+  as floats in the next. Turned round and used straight away, a float waits for its own store,
+  some 50 cycles, thirteen times a particle.
+- **The quads made in their order, in the tick's list**: what is sorted is each drawn
+  particle's depth, place, texture and fade; a quad is then written once, into the list the
+  renderer is handed. It was made on the stack, copied to a list and copied from it in order,
+  some 200 bytes each time.
+- **The tick's list keeps its room** (`keep_effects`): the list the game's quads are gathered
+  in and the kept one change places. Moved, the gathering one began every tick with no room
+  and grew by copying its quads to a new place some eight times.
+
+Checked in the same build against the code before at every tick of the docks replay:
+1,227,687 quads, none differing but in the corners of 189,344 flat ones, one last place
+apart. The compiler makes the code before's flat corners with VMX (`vmaddfp`), which rounds
+to nearest and multiplies and adds in one step whatever the thread's rounding is, and the game
+thread's is toward zero; the new corners are the float unit's, as the other kinds' always
+were. A build that moves one corner by 0.001 every hundredth tick was told (24 quads). Run
+first in a tick: 0.41 ms against 0.73 for 575 particles, 0.20 against 0.28 for 247. Of the
+PAL game's objects, the compiler's VMX does float arithmetic here and in `pose_mobys` alone
+(`collision.c`'s and `ui2d.c`'s are conversions between whole numbers and floats, exact for
+what they hold): nothing of the game's own arithmetic is rounded by it.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.
