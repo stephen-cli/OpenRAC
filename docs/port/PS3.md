@@ -1942,10 +1942,14 @@ hash, none of them wrong, 151,241 told as held, none of them wrongly (428 held a
 those whose stored copy had come without a hash). Pictures of the pause menu every 150 frames
 with the hashes on and off differ only where the menu moves (the two runs do not show the same
 ticks); the frame behind it is the same pixel for pixel. The replays keep their paths. The
-render thread's job against the build before, by the docks replay's windows of 300 ticks: 6.0
-ms to 4.4, 6.0 to 4.3, 7.5 to 6.9, 10.2 to 6.3, 8.7 to 6.1, 9.0 to 7.9 and 6.9 to 5.7 in the
-windows up to the pause menu's end, the others as they were; over the replay 9.15 ms to 8.82,
-and 6.32 to 6.14 on Kerwan. `OPENRAC_IMAGE_HASH_OFF` is the comparison by bytes.
+render thread's job against the build before, by the docks replay's windows of 300 ticks: 7.5
+ms to 6.9, 10.2 to 6.3, 8.7 to 6.1, 9.0 to 7.9 and 6.9 to 5.7 in the pause menu's windows, and
+0.1 ms less in play. `OPENRAC_IMAGE_HASH_OFF` is the comparison by bytes.
+
+Two windows before the menu (60 ticks a second, no updates) are no measure of a change: from
+one run to the next of the same build the game thread and the render thread either run at the
+same time (the job 5.6 to 6.0 ms, the game thread waiting 7.7 ms a tick for it) or in turn
+(the job 4.4 ms), and the replay's mean moves 0.2 ms with them.
 
 ## 7. Next steps
 
