@@ -21,6 +21,7 @@
 
 #include "common/env.h"
 #include "common/log.h"
+#include "common/prefetch.h"
 #include "renderer/gl/gpu_draw.h"
 #include "renderer/rsx/rsxgl_internal.h"
 #include "renderer/rsx/rsxgl_spu.h"
@@ -1248,6 +1249,10 @@ struct JointsLoaded {
 
 JointsLoaded g_joints_loaded;
 
+// Matrices (four columns each) written into the command buffer as moby.vp's rows: below, with
+// the instances written in place. False where librsx's words are not laid out as it writes them.
+bool joints_in_place(const float* matrices, u32 joints);
+
 // Hands the RSX `joints` matrices of the palette texture from `first` (four columns a matrix)
 // as moby.vp's rows. False when the palette has not so many.
 bool load_joints(const Image& palette, u32 first, u32 joints) {
@@ -1261,8 +1266,11 @@ bool load_joints(const Image& palette, u32 first, u32 joints) {
         return true;
     }
     g_joints_loaded = {&palette, g.frame, palette.written, first, joints};
-    float rows[kJointsHeld * 3][4];
     const float* matrix = palette.floats.data() + static_cast<std::size_t>(first) * 16;
+    if (joints_in_place(matrix, joints)) {
+        return true;
+    }
+    float rows[kJointsHeld * 3][4];
     for (u32 joint = 0; joint < joints; ++joint, matrix += 16) {
         for (u32 row = 0; row < 3; ++row) {
             for (u32 column = 0; column < 4; ++column) {
@@ -2050,11 +2058,8 @@ struct Capture {
 
 Capture g_capture;
 
-// Words into the command buffer, in one piece of it.
-void put_words(const u32* words, u32 count) {
-    if (count == 0) {
-        return;
-    }
+// Where the command buffer takes `count` words in one piece of it.
+u32* piece_for(u32 count) {
     const auto room = [] {
         return static_cast<u32>(
             static_cast<u32*>(g.context->end) - static_cast<u32*>(g.context->current)
@@ -2064,7 +2069,15 @@ void put_words(const u32* words, u32 count) {
     if (room() < count) {
         rsxSetNopCommand(g.context, count);
     }
-    u32* const out = static_cast<u32*>(g.context->current);
+    return static_cast<u32*>(g.context->current);
+}
+
+// Words into the command buffer, in one piece of it.
+void put_words(const u32* words, u32 count) {
+    if (count == 0) {
+        return;
+    }
+    u32* const out = piece_for(count);
     std::memcpy(out, words, std::size_t{count} * 4);
     g.context->current = out + count;
 }
@@ -2682,6 +2695,81 @@ struct InstanceWords {
 InstanceWords& instance_words() {
     static InstanceWords fixed;
     return fixed;
+}
+
+// librsx's words for constants are blocks of eight at most: a word for how many the block has,
+// the number of its first, and their numbers. The first word of each size, read out of librsx
+// once. Not usable where its words are not laid out so.
+struct BlockWords {
+    static constexpr u32 kMost = 8;
+
+    bool usable = false;
+    u32 first[kMost + 1] = {};  // by how many constants the block has
+
+    BlockWords() {
+        constexpr u32 kBase = 100;
+        float numbers[(kMost * 2 + 1) * 4];
+        for (u32 i = 0; i < std::size(numbers); ++i) {
+            numbers[i] = 1000.0f + static_cast<float>(i);
+        }
+        for (u32 constants = 1; constants <= kMost; ++constants) {
+            Words block;
+            const u32 base = kBase + constants;
+            rsxLoadVertexProgramParameterBlock(&block.context, base, constants, numbers);
+            if (block.count() != 2 + constants * 4 || block.words[1] != base
+                || std::memcmp(block.words + 2, numbers, std::size_t{constants} * 16) != 0) {
+                return;
+            }
+            first[constants] = block.words[0];
+        }
+        // More than eight are blocks of eight and one of the rest.
+        constexpr u32 kBlock = 2 + kMost * 4;
+        Words blocks;
+        rsxLoadVertexProgramParameterBlock(&blocks.context, kBase, kMost * 2 + 1, numbers);
+        const u32* const words = blocks.words;
+        usable = blocks.count() == kBlock * 2 + 6 && words[0] == first[kMost] && words[1] == kBase
+                 && std::memcmp(words + 2, numbers, kMost * 16) == 0
+                 && words[kBlock] == first[kMost] && words[kBlock + 1] == kBase + kMost
+                 && std::memcmp(words + kBlock + 2, numbers + kMost * 4, kMost * 16) == 0
+                 && words[kBlock * 2] == first[1] && words[kBlock * 2 + 1] == kBase + kMost * 2
+                 && std::memcmp(words + kBlock * 2 + 2, numbers + kMost * 8, 16) == 0;
+    }
+};
+
+// librsx takes the joints' rows as an array, which is a copy of every matrix turned about, and
+// copies that a word at a time. Here a row's four words go from the palette to where the command
+// buffer has come to, as they are: nothing is worked out of them.
+bool joints_in_place(const float* matrices, u32 joints) {
+    static const BlockWords fixed;
+    if (!fixed.usable) {
+        return false;
+    }
+    const u32 base = g_moby.vertex->const_start + kJointFirstConstant;
+    const u32 rows = joints * 3;
+    const float* matrix = matrices;
+    u32 row_of_matrix = 0;
+    for (u32 row = 0; row < rows;) {
+        const u32 count = std::min(rows - row, BlockWords::kMost);
+        u32* out = piece_for(2 + count * 4);
+        out[0] = fixed.first[count];
+        out[1] = base + row;
+        out += 2;
+        for (const u32 end = row + count; row < end; ++row, out += 4) {
+            // A row is the matrix's four columns at it.
+            const float* const from = matrix + row_of_matrix;
+            std::memcpy(out, from, 4);
+            std::memcpy(out + 1, from + 4, 4);
+            std::memcpy(out + 2, from + 8, 4);
+            std::memcpy(out + 3, from + 12, 4);
+            if (++row_of_matrix == 3) {
+                row_of_matrix = 0;
+                matrix += 16;
+                openrac::prefetch(matrix + 64);
+            }
+        }
+        g.context->current = out;
+    }
+    return true;
 }
 
 // ---- Instances left out (glTestInstancesOPENRAC, glCullInstancesOPENRAC) ----

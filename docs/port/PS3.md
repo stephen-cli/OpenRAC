@@ -2049,6 +2049,37 @@ speed, the same four warnings each time, and in none of four with the check on, 
 0.4 ms a tick slower. The builds before did not leave it. Neither change writes anything the
 game reads; what in the game follows the clock there is not found.
 
+### A moby's joints written where the command buffer has come to (2027-01-01)
+
+Timers inside a moby instance's load (`Instances::load`) on the docks replay, a heavy frame of
+233 loads: the mesh program's nine constants 0.04 ms to work out and 0.04 to write, the moby
+program's nine 0.08 and 0.05, and the joints 0.27 ms, 41 to 50% of a load's cost. A frame
+there has 56 to 77 loads of joints, 1,300 to 1,640 joints in all: `load_joints` turned each
+matrix about into an array on the stack, and librsx copied the array a word at a time.
+
+`joints_in_place` writes the rows where the command buffer has come to: a row's four words
+are the matrix's four columns at it, copied from the palette as they are, with the two words
+librsx puts before a block of up to eight constants. Those first words are read out of
+librsx once, for each size of block (`BlockWords`, as `InstanceWords` does for an instance's
+blocks), with a check that librsx lays seventeen constants out as two blocks of eight and one
+of one; where it does not, the joints go through librsx as before.
+
+Checked in the same build on the docks replay: the words of every load written both ways into
+memory of their own and compared, 390,000 loads, none differing; with one row's last two
+words changed over on purpose, the check named 8,500 to 17,600 loads in 600 frames. Timed in
+turn, 600 frames each way: 0.126 to 0.177 us a joint through librsx, 0.072 to 0.079 written
+in place; the joints of a heavy frame 0.21 to 0.28 ms before and 0.11 to 0.16 after. Two
+things found on the way. A first reading had the new writer the slower: the check's switch
+was a static with a run-time value inside the row loop, which the compiler guards with an
+`isync` at every pass (the PPU's pipeline emptied three times a joint). And claiming the
+command buffer's lines ahead of the writer with `dcbz`, to spare their read from memory, made
+it slower (0.08 to 0.10 us a joint): not done.
+
+With the change alone in a build (and the log's writer, below): the render thread's job on
+the docks replay, by windows alike in how the two threads fall, 7.8 ms to 7.4, 8.2 to 7.9,
+7.6 to 7.5 and 9.6 to 9.5, the others as they were; Kerwan's as it was (5.57 and 5.56). Both
+replays keep their paths as before (the docks' four warnings from 5760, Kerwan's from 7515).
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.
