@@ -360,29 +360,37 @@ void EffectRenderer::draw_prepared(
     // an earlier one at the same block is replaced before anything samples it, and the last ones
     // keep their order. A field of quads paging two textures through one block in turn sent
     // (copied and hashed) one texture a quad, a thousand a frame.
-    std::vector<std::size_t> quad_uploads;
-    for (const EffectQuad& q :
-         quads&& m_part != EffectPart::Opaque ? input.effects : std::span<const EffectQuad>{}) {
+    // The quads are gone through from the last, and a pair of uploads many quads name is looked
+    // at once, at its last quad: at the others its blocks have been seen.
+    std::vector<std::size_t> quad_uploads;  // the last at each block, the latest first
+    std::vector<bool> pair_seen(input.effect_uploads.size());
+    std::unordered_set<std::uint32_t> later_blocks;
+    const std::span<const EffectQuad> upload_quads =
+        quads && m_part != EffectPart::Opaque ? input.effects : std::span<const EffectQuad>{};
+    for (std::size_t n = upload_quads.size(); n-- > 0;) {
+        const EffectQuad& q = upload_quads[n];
         // The sky part sends no other quad's texture ahead of the world.
         if (m_part == EffectPart::Sky && !q.sky) {
             continue;
         }
         // A complete texture/palette pair must exist before either is uploaded.
-        if (q.uploads >= 0
-            && static_cast<std::size_t>(q.uploads) + 1 < input.effect_uploads.size()) {
-            quad_uploads.push_back(static_cast<std::size_t>(q.uploads));
-            quad_uploads.push_back(static_cast<std::size_t>(q.uploads) + 1);
+        if (q.uploads < 0
+            || static_cast<std::size_t>(q.uploads) + 1 >= input.effect_uploads.size()) {
+            continue;
+        }
+        const auto pair = static_cast<std::size_t>(q.uploads);
+        if (pair_seen[pair]) {
+            continue;
+        }
+        pair_seen[pair] = true;
+        for (const std::size_t i : {pair + 1, pair}) {
+            if (later_blocks.insert(input.effect_uploads[i].dbp).second) {
+                quad_uploads.push_back(i);
+            }
         }
     }
-    std::vector<bool> superseded(quad_uploads.size());
-    std::unordered_set<std::uint32_t> later_blocks;
     for (std::size_t i = quad_uploads.size(); i-- > 0;) {
-        superseded[i] = !later_blocks.insert(input.effect_uploads[quad_uploads[i]].dbp).second;
-    }
-    for (std::size_t i = 0; i < quad_uploads.size(); ++i) {
-        if (!superseded[i]) {
-            upload(input.effect_uploads[quad_uploads[i]]);
-        }
+        upload(input.effect_uploads[quad_uploads[i]]);
     }
 
     // Quads are not cut at the far plane (the GS has none): Drek's Fleet's backdrop lies ~7000
