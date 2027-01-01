@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstring>
 #include <optional>
 #include <set>
 #include <span>
@@ -498,6 +499,13 @@ void EffectRenderer::render(const FrameInput& input, RenderState& state) {
     constexpr std::array indexed_corners{0, 1, 2, 3};
     const std::span<const int> order =
         m_quad_indices ? std::span<const int>(indexed_corners) : std::span<const int>(corners);
+    // The quads' vertices are written in place, room made for every quad first: a vertex pushed
+    // on the vector went through the float registers and the stack on its way, and the PS3's
+    // processor waits at each such store and load (0.8 us a quad).
+    if (quads) {
+        m_vertices.resize(quads_from + input.effects.size() * order.size());
+    }
+    Vertex* out = m_vertices.data() + quads_from;
     for (const EffectQuad& q : quads ? input.effects : std::span<const EffectQuad>{}) {
         if (!draws(q, input)) {
             continue;
@@ -505,27 +513,40 @@ void EffectRenderer::render(const FrameInput& input, RenderState& state) {
         // A quad that samples an off-screen target the 2D path drew (g_offscreen_textures): its
         // coordinates over the TEX0's size become the target texture's, which spans
         // kOffscreenPixels chip pixels with its first row on top.
-        float s_scale = 1.0f, t_scale = 1.0f, t_from = 0.0f;
         if (offscreen_texture(q.tex0, q.tbp) != 0) {
             const gs::Tex0 tex0 = gs::Tex0::decode(q.tex0);
-            s_scale = static_cast<float>(tex0.width()) / static_cast<float>(kOffscreenPixels);
-            t_scale = -static_cast<float>(tex0.height()) / static_cast<float>(kOffscreenPixels);
-            t_from = 1.0f;
+            const float s_scale =
+                static_cast<float>(tex0.width()) / static_cast<float>(kOffscreenPixels);
+            const float t_scale =
+                -static_cast<float>(tex0.height()) / static_cast<float>(kOffscreenPixels);
+            for (const int k : order) {
+                *out++ = {q.corner[k][0],
+                          q.corner[k][1],
+                          q.corner[k][2],
+                          q.st[k][0] * s_scale,
+                          1.0f + q.st[k][1] * t_scale,
+                          static_cast<std::uint8_t>(q.rgba[k] & 0xFF),
+                          static_cast<std::uint8_t>((q.rgba[k] >> 8) & 0xFF),
+                          static_cast<std::uint8_t>((q.rgba[k] >> 16) & 0xFF),
+                          static_cast<std::uint8_t>(q.rgba[k] >> 24)};
+            }
+            continue;
         }
-        // The strip's two triangles, 0-1-2 and 1-2-3 (the faces are not culled).
+        // The strip's two triangles, 0-1-2 and 1-2-3 (the faces are not culled). The numbers are
+        // the quad's own, moved as words.
         for (const int k : order) {
-            m_vertices.push_back(
-                {q.corner[k][0],
-                 q.corner[k][1],
-                 q.corner[k][2],
-                 q.st[k][0] * s_scale,
-                 t_from + q.st[k][1] * t_scale,
-                 static_cast<std::uint8_t>(q.rgba[k] & 0xFF),
-                 static_cast<std::uint8_t>((q.rgba[k] >> 8) & 0xFF),
-                 static_cast<std::uint8_t>((q.rgba[k] >> 16) & 0xFF),
-                 static_cast<std::uint8_t>(q.rgba[k] >> 24)}
-            );
+            std::memcpy(&out->x, q.corner[k], 3 * sizeof(float));
+            std::memcpy(&out->s, q.st[k], 2 * sizeof(float));
+            const std::uint32_t colour = q.rgba[k];
+            out->r = static_cast<std::uint8_t>(colour);
+            out->g = static_cast<std::uint8_t>(colour >> 8);
+            out->b = static_cast<std::uint8_t>(colour >> 16);
+            out->a = static_cast<std::uint8_t>(colour >> 24);
+            ++out;
         }
+    }
+    if (quads) {
+        m_vertices.resize(static_cast<std::size_t>(out - m_vertices.data()));
     }
     // Optional material uploads may bind their own ARRAY_BUFFER. Restore the
     // core stream before writing the expanded strips/quads into it.
