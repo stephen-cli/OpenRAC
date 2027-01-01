@@ -261,6 +261,31 @@ console drew stale pieces of old texels: the static of the pause menu's
 panels in short strokes over their letters and the vendor's icons.
 RPCS3 keeps no texture cache, so it never showed there.
 
+## What the RSX was last told
+
+A picture's effect and 2D draws come by the hundred and differ from one
+to the next in a texture or a blend. The layer keeps what it last told
+the RSX, and a draw tells it what differs (`rsxgl_draw.cpp`, "What the
+RSX was last told"):
+
+- an attribute's vertex array, by where it is and its form;
+- a unit's texture, by its memory, shape and sampling;
+- the constants of the direct, effect and sky programs, row by row, and
+  the GL program they were worked out from: a draw of that program with
+  no uniform changed since (`Program::changed`, counted where a
+  uniform's value is set to another) works nothing out;
+- the blend apart from the rest of GL's state, and neither when a
+  setter is given the value GL has.
+
+Only words the layer writes a command at a time are followed. A
+record's words copied into the buffer, an instance's written in place
+and a pass's by the SPU forget what they may have changed
+(`forget_told`), a load of another vertex program ends the constants,
+and while a record is being taken (`Capture`) nothing is compared or
+kept. A new way of writing words has to forget too: a draw that tells
+nothing after words the layer did not follow draws with the state those
+words left (on the docks: dull explosions, a flame missing).
+
 ## Fragment programs by their parts
 
 The RSX fills a pixel the faster the shorter its fragment program. On a

@@ -1424,6 +1424,7 @@ void link_program(GLuint program) {
     const auto fragment = g.shaders.find(linked.fragment);
     linked.kind = ProgramKind::None;
     linked.uniforms.clear();
+    ++linked.changed;
     if (vertex == g.shaders.end() || fragment == g.shaders.end()) {
         return;
     }
@@ -1476,29 +1477,32 @@ GLint uniform_location(GLuint program, const GLchar* name) {
     return -1;
 }
 
-// `slots` slots of the bound program's uniforms from `location`, or null when it has not so many.
-std::array<GLfloat, 4>* uniform_slots(GLint location, std::size_t slots) {
+// `slots` slots of the bound program's uniforms from `location` take `values`, when it has so
+// many. Values that are there already leave the program's count of changes alone.
+void set_uniforms(GLint location, const GLfloat* values, std::size_t slots) {
     const auto found = g.programs.find(g.program);
     if (found == g.programs.end() || location < 0
         || static_cast<std::size_t>(location) + slots > found->second.uniforms.size()) {
-        return nullptr;
+        return;
     }
-    return found->second.uniforms.data() + location;
+    auto* const slot = found->second.uniforms.data() + location;
+    const std::size_t bytes = sizeof(GLfloat) * 4 * slots;
+    if (std::memcmp(slot, values, bytes) != 0) {
+        std::memcpy(slot, values, bytes);
+        ++found->second.changed;
+    }
 }
 
 void set_uniform(GLint location, GLfloat x, GLfloat y, GLfloat z, GLfloat w) {
-    if (auto* slot = uniform_slots(location, 1)) {
-        *slot = {x, y, z, w};
-    }
+    const GLfloat values[4] = {x, y, z, w};
+    set_uniforms(location, values, 1);
 }
 
 void uniform_4fv(GLint location, GLsizei count, const GLfloat* value) {
     if (count <= 0) {
         return;
     }
-    if (auto* slot = uniform_slots(location, static_cast<std::size_t>(count))) {
-        std::memcpy(slot, value, sizeof(GLfloat) * 4 * static_cast<std::size_t>(count));
-    }
+    set_uniforms(location, value, static_cast<std::size_t>(count));
 }
 
 // A matrix's four columns, as GL has them, in four slots.

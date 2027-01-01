@@ -2219,6 +2219,46 @@ which the docks' first menus open have 59.3 and 59.5 ticks a second (57.6 and 58
 replays' render job and game part are as they were (7.39 and 7.44 ms, 5.36 and 5.41 on
 Kerwan), the paths as before, and each run ends.
 
+### A draw tells the RSX what differs from the draw before (2027-01-02)
+
+The render job of the docks' heaviest windows, timed in parts on the console's own clock
+(the job 8 to 10.6 ms, 12 to 17 in the thirty longest): the effects renderer takes 1.4 to
+3.1 ms of it (2.4 to 8.5), nearly all in its quads' draws. A job has 60 to 220 of them (100 to
+730) for 470 to 930 quads (670 to 1,780), a draw for every change of texture or blend. Inside
+the layer such a draw took 5.5 us, no step of it much longer than the others: 1.0 the vertex
+array's attributes, 1.0 GL's state, 1.05 the program's constants worked out and 0.7 their
+thirteen rows sent, 0.46 the texture, and the rest the target, the draw's words and the marks.
+
+The layer keeps what it last told the RSX and a draw tells it what differs
+([renderer/rsx](../../port/renderer/rsx/README.md), "What the RSX was last told"): an
+attribute's vertex array, a unit's texture and sampling, the rows of the direct, effect and
+sky programs' constants, and the blend apart from the rest of GL's state. A draw of the
+program that loaded constants last, with no uniform of it changed since, works no constants
+out. Words that reach the RSX another way (a record's, an instance's in place, a pass's by
+the SPU) forget what they may have changed.
+
+Counted in the longest jobs: 640 of 670 binds of an attribute told nothing; of 210 textures
+46 were the unit's already; 92 draws held their constants and 119 loaded them, 175 rows in
+all where every load sent thirteen; the blend alone was told for 106 draws, the whole state
+for 44 and nothing for 96. An effect draw inside the layer takes 4.7 us.
+
+Pictures of the docks' replay, in a measuring build that can keep nothing (every draw tells
+all, as before) or forget nothing: fifteen pictures with the change are the same in every
+pixel as the fifteen with nothing kept; with nothing forgotten thirteen of fifteen differ
+(up to 19 % of the pixels: dull explosions, a flame missing, a dim number on the HUD). The
+pictures are taken at the replay's counts of updates since play began: the tick at which play
+begins differs from run to run with the load's time, and two runs' pictures of one tick are
+not of one moment.
+
+Against the build before, the layer's time at a draw's state is 0.61 ms a frame in the
+docks' replay (0.70), 0.67 on the console's own clock (0.72) and 0.56 on Kerwan (0.57). The
+render job as a whole is within what two runs differ by (7.47 and 7.44 ms, 5.47 and 5.41 on
+Kerwan; 7.84 both on the own clock), Kerwan's path as before, the docks' replay with the four
+warnings from frame 5760 that some runs of earlier builds have, and each run ends. What is
+left of a quad batch, about 12.7 us of which the layer's draw is 4.7, is the work around the
+commands on both sides of the GL call: the next step is a list of batches handed to the
+layer in one call.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

@@ -248,6 +248,9 @@ struct Program {
     gl::GLuint fragment = 0;
     ProgramKind kind = ProgramKind::None;
     std::vector<std::array<gl::GLfloat, 4>> uniforms;  // as many slots as its kind has
+    // Counts the changes of its uniforms' values: a draw of a program with the count its last
+    // draw had works out and sends no constants (rsxgl_draw.cpp, "What the RSX was last told").
+    u32 changed = 0;
 };
 
 // GL's objects of one kind by their names. The layer hands the names out itself, one after the
@@ -393,6 +396,7 @@ struct State {
     // What the RSX was last told, so that a draw tells it only what changed.
     bool target_stale = true;  // the surface, and with it the viewport and scissor
     bool state_stale = true;
+    bool blend_stale = true;  // the blend alone, which a picture's effect draws change between them
     // Vertices were written into the RSX's memory since its last draw: the RSX keeps the
     // vertices it has read by where they are, and is told to forget them (tell_vertices).
     bool vertices_written = false;

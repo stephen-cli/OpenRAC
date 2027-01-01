@@ -101,6 +101,71 @@ Fragment g_direct_fragments[direct_part::kSets];  // direct.vp's draws and effec
 const Fragment* g_fragment_set = nullptr;         // the RSX's fragment program now
 Image g_white;  // one white texel: what a unit samples when the draw binds nothing
 
+// ---- What the RSX was last told ----
+//
+// A picture's effect and 2D draws come by the hundred and differ from one to the next in a
+// texture or a blend, while a draw's words were its vertex array's attributes, its program's
+// constants, its texture and GL's whole state. What the RSX was last told of these is kept, and
+// a draw tells it what differs. Words that reach the RSX another way (a record's, copied; an
+// instance's in place; a pass's by the SPU) are not followed: they forget what they may have
+// changed (forget_told).
+
+// An attribute's vertex array: where it is, and its stride, size and type as one number.
+struct AttributeTold {
+    u32 offset = 0;
+    u32 form = 0;
+};
+
+AttributeTold g_attribute_told[kAttributes];
+u32 g_attributes_told = 0;  // a bit for each attribute whose g_attribute_told is the RSX's
+
+// A unit's texture: its memory and shape, and how it is sampled.
+struct TextureTold {
+    u32 offset = 0;
+    u32 size = 0;
+    u32 pitch = 0;
+    u32 sampled = 0;
+    bool operator==(const TextureTold&) const = default;
+};
+
+TextureTold g_texture_told[kTextureUnits];
+u32 g_textures_told = 0;  // a bit for each unit, as g_attributes_told
+
+// The constants of the direct, effect or sky program: the rows from its first that the RSX
+// has. They are the loaded vertex program's: another's load ends them (use_vertex).
+constexpr u32 kMostConstantsTold = 13;
+
+struct ConstantsTold {
+    u32 count = 0;
+    alignas(16) float rows[kMostConstantsTold][4];
+};
+
+ConstantsTold g_constants_told;
+u32 g_constant_loads = 1;  // counts the loads of such constants and their losses
+
+// The GL program the told constants were worked out from, its count of changes then
+// (Program::changed) and the fragment program its draw took: a draw of that program, unchanged
+// and with no other load of constants since, works nothing out.
+struct UniformsTold {
+    GLuint program = 0;
+    u32 changed = 0;
+    u32 loads = 0;
+    const Fragment* fragment = nullptr;
+};
+
+UniformsTold g_uniforms_told;
+
+// Commands are being written somewhere else than the command buffer (Capture): what is kept of
+// the RSX is neither compared with nor changed.
+bool g_capturing = false;
+
+void forget_told() {
+    g_attributes_told = 0;
+    g_textures_told = 0;
+    g_constants_told.count = 0;
+    ++g_constant_loads;
+}
+
 // The layer's own vertices for a copy, in the direct program's layout.
 struct CopyVertex {
     float x, y, z;
@@ -279,8 +344,27 @@ u32 colour_mask() {
 }
 
 // GL's blend factors, equations and comparisons have the RSX's own numbers.
+void apply_blend() {
+    rsxSetBlendEnable(g.context, g.blend ? GCM_TRUE : GCM_FALSE);
+    rsxSetBlendEquation(
+        g.context, static_cast<u16>(g.blend_equation), static_cast<u16>(g.blend_equation)
+    );
+    rsxSetBlendFunc(
+        g.context,
+        static_cast<u16>(g.blend_factor[0]),
+        static_cast<u16>(g.blend_factor[1]),
+        static_cast<u16>(g.blend_factor[2]),
+        static_cast<u16>(g.blend_factor[3])
+    );
+    rsxSetBlendColor(g.context, g.blend_colour, 0);
+    g.blend_stale = false;
+}
+
 void apply_state(const Target& target) {
     if (!g.state_stale) {
+        if (g.blend_stale) {
+            apply_blend();
+        }
         return;
     }
     apply_viewport(target);
@@ -304,18 +388,7 @@ void apply_state(const Target& target) {
         GCM_FALSE
     );
     rsxSetColorMask(g.context, colour_mask());
-    rsxSetBlendEnable(g.context, g.blend ? GCM_TRUE : GCM_FALSE);
-    rsxSetBlendEquation(
-        g.context, static_cast<u16>(g.blend_equation), static_cast<u16>(g.blend_equation)
-    );
-    rsxSetBlendFunc(
-        g.context,
-        static_cast<u16>(g.blend_factor[0]),
-        static_cast<u16>(g.blend_factor[1]),
-        static_cast<u16>(g.blend_factor[2]),
-        static_cast<u16>(g.blend_factor[3])
-    );
-    rsxSetBlendColor(g.context, g.blend_colour, 0);
+    apply_blend();
     rsxSetCullFaceEnable(g.context, g.cull ? GCM_TRUE : GCM_FALSE);
     rsxSetCullFace(g.context, g.cull_face == GL_FRONT ? GCM_CULL_FRONT : GCM_CULL_BACK);
     // Off the screen the picture is upside down in the RSX's eyes, and so is every winding.
@@ -324,27 +397,34 @@ void apply_state(const Target& target) {
     g.state_stale = false;
 }
 
+// A value GL has already makes nothing stale, here and in the setters below: the renderer sets
+// its state for every batch of a pass.
 void enable(GLenum what, bool on) {
+    bool* held = nullptr;
     switch (what) {
         case GL_SCISSOR_TEST:
-            g.scissor_test = on;
+            held = &g.scissor_test;
             break;
         case GL_BLEND:
-            g.blend = on;
+            held = &g.blend;
             break;
         case GL_DEPTH_TEST:
-            g.depth_test = on;
+            held = &g.depth_test;
             break;
         case GL_DEPTH_CLAMP:
-            g.depth_clamp = on;
+            held = &g.depth_clamp;
             break;
         case GL_CULL_FACE:
-            g.cull = on;
+            held = &g.cull;
             break;
         default:
             return;
     }
-    g.state_stale = true;
+    if (*held == on) {
+        return;
+    }
+    *held = on;
+    (what == GL_BLEND ? g.blend_stale : g.state_stale) = true;
 }
 
 void gl_enable(GLenum what) {
@@ -372,36 +452,48 @@ void gl_scissor(GLint x, GLint y, GLsizei wide, GLsizei high) {
 }
 
 void depth_function(GLenum function) {
+    if (g.depth_function == function) {
+        return;
+    }
     g.depth_function = function;
     g.state_stale = true;
 }
 
 void depth_mask(GLboolean on) {
-    g.depth_write = on != GL_FALSE;
+    const bool write = on != GL_FALSE;
+    if (g.depth_write == write) {
+        return;
+    }
+    g.depth_write = write;
     g.state_stale = true;
 }
 
 void colour_write(GLboolean r, GLboolean green, GLboolean b, GLboolean a) {
-    g.colour_write[0] = r != GL_FALSE;
-    g.colour_write[1] = green != GL_FALSE;
-    g.colour_write[2] = b != GL_FALSE;
-    g.colour_write[3] = a != GL_FALSE;
+    const bool write[4] = {r != GL_FALSE, green != GL_FALSE, b != GL_FALSE, a != GL_FALSE};
+    if (std::equal(std::begin(write), std::end(write), std::begin(g.colour_write))) {
+        return;
+    }
+    std::copy(std::begin(write), std::end(write), std::begin(g.colour_write));
     g.state_stale = true;
 }
 
 void blend_function(
     GLenum source, GLenum destination, GLenum source_alpha, GLenum destination_alpha
 ) {
-    g.blend_factor[0] = source;
-    g.blend_factor[1] = destination;
-    g.blend_factor[2] = source_alpha;
-    g.blend_factor[3] = destination_alpha;
-    g.state_stale = true;
+    const GLenum factor[4] = {source, destination, source_alpha, destination_alpha};
+    if (std::equal(std::begin(factor), std::end(factor), std::begin(g.blend_factor))) {
+        return;
+    }
+    std::copy(std::begin(factor), std::end(factor), std::begin(g.blend_factor));
+    g.blend_stale = true;
 }
 
 void blend_equation(GLenum equation) {
+    if (g.blend_equation == equation) {
+        return;
+    }
     g.blend_equation = equation;
-    g.state_stale = true;
+    g.blend_stale = true;
 }
 
 u32 packed_colour(GLfloat r, GLfloat green, GLfloat b, GLfloat a) {
@@ -412,8 +504,12 @@ u32 packed_colour(GLfloat r, GLfloat green, GLfloat b, GLfloat a) {
 }
 
 void blend_colour(GLfloat r, GLfloat green, GLfloat b, GLfloat a) {
-    g.blend_colour = packed_colour(r, green, b, a);
-    g.state_stale = true;
+    const u32 colour = packed_colour(r, green, b, a);
+    if (g.blend_colour == colour) {
+        return;
+    }
+    g.blend_colour = colour;
+    g.blend_stale = true;
 }
 
 void cull_face(GLenum face) {
@@ -504,12 +600,34 @@ u8 wrap(GLenum gl) {
 
 // A texture on a unit of the RSX, sampled as `sampler` says (the texture's own way without one).
 void load_texture(u32 unit, Image& texture, const Sampler* sampler) {
-    gcmTexture loaded;
-    std::memset(&loaded, 0, sizeof loaded);
-    loaded.format = static_cast<u8>(
+    const u8 format = static_cast<u8>(
         (texture.depth ? GCM_TEXTURE_FORMAT_DEPTH24_D8 : GCM_TEXTURE_FORMAT_A8R8G8B8)
         | GCM_TEXTURE_FORMAT_LIN
     );
+    const u8 min_filter =
+        filter(sampler != nullptr ? sampler->min_filter : texture.min_filter, texture.levels);
+    const u8 mag_filter = filter(sampler != nullptr ? sampler->mag_filter : texture.mag_filter, 1);
+    const u8 wrap_s = wrap(sampler != nullptr ? sampler->wrap_s : texture.wrap_s);
+    const u8 wrap_t = wrap(sampler != nullptr ? sampler->wrap_t : texture.wrap_t);
+    texture.used = g.sync;
+    // The unit has this texture, sampled so, already (what the RSX was last told).
+    if (!g_capturing && unit < kTextureUnits) {
+        const TextureTold told{
+            texture.memory.offset,
+            texture.width << 16 | texture.height,
+            texture.pitch,
+            u32{format} << 24 | texture.levels << 16 | u32{min_filter} << 12 | u32{mag_filter} << 8
+                | u32{wrap_s} << 4 | u32{wrap_t},
+        };
+        if ((g_textures_told & 1u << unit) != 0 && g_texture_told[unit] == told) {
+            return;
+        }
+        g_texture_told[unit] = told;
+        g_textures_told |= 1u << unit;
+    }
+    gcmTexture loaded;
+    std::memset(&loaded, 0, sizeof loaded);
+    loaded.format = format;
     loaded.mipmap = static_cast<u8>(texture.levels);
     loaded.dimension = GCM_TEXTURE_DIMS_2D;
     loaded.cubemap = GCM_FALSE;
@@ -530,25 +648,10 @@ void load_texture(u32 unit, Image& texture, const Sampler* sampler) {
     const auto index = static_cast<u8>(unit);
     rsxLoadTexture(g.context, index, &loaded);
     rsxTextureControl(g.context, index, GCM_TRUE, 0 << 8, 12 << 8, GCM_TEXTURE_MAX_ANISO_1);
-    rsxTextureFilter(
-        g.context,
-        index,
-        0,
-        filter(sampler != nullptr ? sampler->min_filter : texture.min_filter, texture.levels),
-        filter(sampler != nullptr ? sampler->mag_filter : texture.mag_filter, 1),
-        GCM_TEXTURE_CONVOLUTION_QUINCUNX
-    );
+    rsxTextureFilter(g.context, index, 0, min_filter, mag_filter, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
     rsxTextureWrapMode(
-        g.context,
-        index,
-        wrap(sampler != nullptr ? sampler->wrap_s : texture.wrap_s),
-        wrap(sampler != nullptr ? sampler->wrap_t : texture.wrap_t),
-        GCM_TEXTURE_CLAMP_TO_EDGE,
-        0,
-        GCM_TEXTURE_ZFUNC_LESS,
-        0
+        g.context, index, wrap_s, wrap_t, GCM_TEXTURE_CLAMP_TO_EDGE, 0, GCM_TEXTURE_ZFUNC_LESS, 0
     );
-    texture.used = g.sync;
 }
 
 // The texture GL has on a unit, or the white texel.
@@ -684,6 +787,8 @@ void use_vertex(ProgramKind kind, const Loaded& program) {
     if (g.loaded != kind) {
         rsxLoadVertexProgram(g.context, program.vertex, program.vertex_code);
         g.loaded = kind;
+        g_constants_told.count = 0;
+        ++g_constant_loads;
     }
 }
 
@@ -697,7 +802,7 @@ void use_fragment(const Fragment& fragment) {
 }
 
 // Makes `program` and `fragment` the RSX's, with `count` constants of four numbers from its
-// first. (librsx's
+// first: the rows of them the RSX has not already (what the RSX was last told). (librsx's
 // rsxSetVertexProgramConstants counts single numbers and converts each to an integer on its way
 // into the command buffer.)
 void load_program(
@@ -709,7 +814,52 @@ void load_program(
 ) {
     use_vertex(kind, program);
     use_fragment(fragment);
-    rsxLoadVertexProgramParameterBlock(g.context, program.vertex->const_start, count, constants);
+    ConstantsTold& told = g_constants_told;
+    ++g_constant_loads;
+    if (count > kMostConstantsTold) {
+        told.count = 0;
+        rsxLoadVertexProgramParameterBlock(
+            g.context, program.vertex->const_start, count, constants
+        );
+        return;
+    }
+    const auto has = [&](u32 row) {
+        return row < told.count
+               && std::memcmp(told.rows[row], constants + row * 4, sizeof told.rows[row]) == 0;
+    };
+    for (u32 row = 0; row < count;) {
+        if (has(row)) {
+            ++row;
+            continue;
+        }
+        u32 end = row + 1;
+        while (end < count && !has(end)) {
+            ++end;
+        }
+        rsxLoadVertexProgramParameterBlock(
+            g.context, program.vertex->const_start + row, end - row, constants + row * 4
+        );
+        row = end;
+    }
+    std::memcpy(told.rows, constants, sizeof told.rows[0] * count);
+    told.count = std::max(told.count, count);
+}
+
+// Whether the RSX has the constants and the fragment program of a draw of the GL program
+// `name`: it was the last to load constants, and no uniform of it changed since.
+bool uniforms_told(ProgramKind kind, GLuint name, const Program& program) {
+    const UniformsTold& told = g_uniforms_told;
+    if (g.loaded != kind || told.program != name || told.changed != program.changed
+        || told.loads != g_constant_loads || told.fragment == nullptr) {
+        return false;
+    }
+    use_fragment(*told.fragment);
+    return true;
+}
+
+// After the load of a draw's constants: they are the GL program `name`'s as it is.
+void tell_uniforms(GLuint name, const Program& program) {
+    g_uniforms_told = {name, program.changed, g_constant_loads, g_fragment_set};
 }
 
 // The parts of direct.fp that a draw needs, from the numbers of its texcoord[1] to [6]
@@ -1842,6 +1992,18 @@ u8 data_type(const Attribute& attribute) {
 }
 
 void bind_attribute(u32 index, u32 offset, u32 stride, u32 size, u8 type) {
+    const u32 bit = 1u << index;
+    const u32 form = stride << 16 | size << 8 | type;
+    if (g_capturing) {
+        g_attributes_told &= ~bit;
+    } else if ((g_attributes_told & bit) != 0 && g_attribute_told[index].offset == offset
+               && g_attribute_told[index].form == form) {
+        // The RSX has it so already (what the RSX was last told).
+        return;
+    } else {
+        g_attribute_told[index] = {offset, form};
+        g_attributes_told |= bit;
+    }
     rsxBindVertexArrayAttrib(
         g.context,
         static_cast<u8>(index),
@@ -1852,7 +2014,7 @@ void bind_attribute(u32 index, u32 offset, u32 stride, u32 size, u8 type) {
         type,
         GCM_LOCATION_RSX
     );
-    g.attributes_bound |= 1u << index;
+    g.attributes_bound |= bit;
 }
 
 void unbind_attributes(u32 kept) {
@@ -1871,6 +2033,7 @@ void unbind_attributes(u32 kept) {
         }
     }
     g.attributes_bound &= kept;
+    g_attributes_told &= kept;
 }
 
 // The attributes a kind of program reads, a bit each: the others of a vertex array are not told
@@ -2047,11 +2210,13 @@ struct Capture {
         context.callback = nullptr;
         real = g.context;
         g.context = &context;
+        g_capturing = true;
     }
 
     // How many words were written.
     u32 end() {
         g.context = real;
+        g_capturing = false;
         return static_cast<u32>(static_cast<u32*>(context.current) - words);
     }
 };
@@ -2072,11 +2237,13 @@ u32* piece_for(u32 count) {
     return static_cast<u32*>(g.context->current);
 }
 
-// Words into the command buffer, in one piece of it.
+// Words into the command buffer, in one piece of it. What they tell the RSX is not followed
+// (forget_told).
 void put_words(const u32* words, u32 count) {
     if (count == 0) {
         return;
     }
+    forget_told();
     u32* const out = piece_for(count);
     std::memcpy(out, words, std::size_t{count} * 4);
     g.context->current = out + count;
@@ -2328,12 +2495,19 @@ const Program* begin_draw(Target& target) {
     apply_state(target);
     switch (kind) {
         case ProgramKind::Direct: {
+            if (uniforms_told(kind, program->first, program->second)) {
+                break;
+            }
             float constants[7][4];
             direct_constants(program->second, constants);
             load_direct(constants);
+            tell_uniforms(program->first, program->second);
             break;
         }
         case ProgramKind::Effect: {
+            if (uniforms_told(kind, program->first, program->second)) {
+                break;
+            }
             float constants[kEffectConstants][4];
             effect_constants(program->second, constants);
             load_program(
@@ -2343,12 +2517,17 @@ const Program* begin_draw(Target& target) {
                 &constants[0][0],
                 kEffectConstants
             );
+            tell_uniforms(program->first, program->second);
             break;
         }
         case ProgramKind::Sky: {
+            if (uniforms_told(kind, program->first, program->second)) {
+                break;
+            }
             float constants[5][4];
             sky_constants(program->second, constants);
             load_program(ProgramKind::Sky, g_sky, g_sky_fragment, &constants[0][0], 5);
+            tell_uniforms(program->first, program->second);
             break;
         }
         case ProgramKind::Mesh:
@@ -3698,6 +3877,7 @@ GLsizei instances_in_place(
         // An instance with colours binds them: which did is not looked into.
         if (kept != 0 && each.slots != nullptr && each.colours != nullptr) {
             g.attributes_bound |= 1u << mesh::kLights;
+            g_attributes_told &= ~(1u << mesh::kLights);
         }
         g.context->current = out + static_cast<std::size_t>(kept) * words;
         g.draws += static_cast<u32>(kept);
@@ -4153,6 +4333,7 @@ GLboolean replay_pass(GLuint table, GLuint pass, GLuint first_record, const unsi
     // What the RSX has after the pass's words is the last group's: nothing is taken as set.
     g.attributes_bound = (1u << kAttributes) - 1;
     g_fragment_set = nullptr;
+    forget_told();
     ++g.passes_by_spu;
     mark_used(target);
     return GL_TRUE;
