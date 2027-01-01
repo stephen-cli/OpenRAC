@@ -118,7 +118,8 @@ constexpr std::array<Variable, kVariableCount> kVariables = {{
      "writes the game's main memory to ram_FRAME.bin at that frame"},
     {Var::DumpSnapshot, "OPENRAC_DUMP_SNAPSHOT",
      Kind::Path, Truth::NotAFlag, "none",
-     "writes the frame read back for the game's screen capture to that PNG"},
+     "writes the frame read back for the game's screen capture to that PNG (not on the PS3, "
+     "where the game is not answered with the picture)"},
     {Var::DumpTexture, "OPENRAC_DUMP_TEXTURE",
      Kind::Hex, Truth::NotAFlag, "none",
      "writes each conversion of the texture at that block (TBP0) as a PPM and a PGM"},

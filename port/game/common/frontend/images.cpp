@@ -131,9 +131,11 @@ bool store_image(
     // The last frame drawn, read once per frame however many strips the game reads: kept at full
     // resolution for drawing it back, and scaled to the chip's 512 x (the draw buffer's lines) for the answer.
     static std::uint64_t read_at = ~0ull;
+#if !defined(__lv2ppu__)
     static std::vector<std::uint8_t> chip;  // 512 x the draw buffer's lines, RGBA, top row first
     constexpr int kChipWidth = 512;
     const int lines = renderer::g_draw_buffer_lines;
+#endif
     if (read_at != g->index) {
         using namespace openrac::gl;
         read_at = g->index;
@@ -159,22 +161,12 @@ bool store_image(
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+#if !defined(__lv2ppu__)
         chip.assign(static_cast<std::size_t>(kChipWidth) * lines * 4, 0);
-        // Where the backend reads the answer's pixels alone, it does (the PS3: gl.h).
-        const bool sampled = glReadPixelsSampledOPENRAC != nullptr;
-        if (sampled) {
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, source->resolved());
-            glReadPixelsSampledOPENRAC(kChipWidth, lines, chip.data());
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-            for (std::size_t at = 3; at < chip.size(); at += 4) {
-                chip[at] = 0x80;
-            }
-        }
-        const std::vector<std::uint8_t> full =
-            sampled ? std::vector<std::uint8_t>() : source->read_rgba();
+        const std::vector<std::uint8_t> full = source->read_rgba();
         const int fw = source->width();
         const int fh = source->height();
-        for (int cy = 0; cy < (sampled ? 0 : lines); ++cy) {
+        for (int cy = 0; cy < lines; ++cy) {
             const int sy = std::min(fh - 1, (2 * cy + 1) * fh / (2 * lines));
             for (int cx = 0; cx < kChipWidth; ++cx) {
                 const int sx = std::min(fw - 1, (2 * cx + 1) * fw / (2 * kChipWidth));
@@ -192,7 +184,24 @@ bool store_image(
             scene::write_png(*dump, kChipWidth, lines, chip);
             log::info("frame read back at window frame {}, written to {}", g->index, *dump);
         }
+#endif
     }
+#if defined(__lv2ppu__)
+    // On the PS3 the answer is not the picture. The processor reads the RSX's memory at two
+    // million words a second, 0.11 s for the chip's frame, and a menu's opening stood still for
+    // it. The game does one thing with the pixels: the menu that opened keeps them and sends them
+    // back into the frame with every list, where they are told by their hash and the frame is
+    // drawn from the snapshot (36,000 transfers in three menus, every one of them). So the game
+    // is answered with numbers that count on from one answer to the next: no two blocks of them
+    // are the same, and no two answers hash alike.
+    (void)width;
+    (void)height;
+    static std::uint32_t counted = 0;
+    for (std::size_t at = 0; at + 4 <= out.size(); at += 4) {
+        ++counted;
+        std::memcpy(out.data() + at, &counted, 4);
+    }
+#else
     for (int r = 0; r < height; ++r) {
         for (int c = 0; c < width; ++c) {
             std::uint8_t* q = out.data() + (static_cast<std::size_t>(r) * width + c) * 4;
@@ -205,6 +214,7 @@ bool store_image(
             }
         }
     }
+#endif
     std::array<std::uint32_t, 4> hash;
     renderer::image_hash(out.data(), out.size(), hash.data());
     renderer::g_frame_snapshot.answered.push_back(hash);

@@ -406,11 +406,6 @@ inline constexpr GLenum GL_FRAMEBUFFER_COMPLETE = 0x8CD5;
 //     caller makes its draws group by group.
 //   glPassMissingOPENRAC: up to `most` groups of that pass without a record that holds, into
 //     `groups`; how many.
-// And this, for a picture the game asks back (the pause menu's): reading a whole frame out of the
-// RSX's memory a pixel at a time took the console a second.
-//   glReadPixelsSampledOPENRAC: the read framebuffer as `wide` by `high` pixels of RGBA bytes at
-//     `rgba`, the top row first: each the source's pixel at its centre (column
-//     (2c + 1) * width / (2 * wide), row likewise), read alone.
 // And this, for a level's vertices: the layer reads, at a vertex array's first draws, the light
 // slots and the joints its vertices name and the indices of its draws, and out of the RSX's
 // memory that was 2 s of the first picture of a level of 360,000 vertices.
@@ -436,7 +431,6 @@ inline constexpr GLenum GL_FRAMEBUFFER_COMPLETE = 0x8CD5;
                                        const unsigned char *seen))                                 \
     X(GLsizei, glPassMissingOPENRAC, (GLuint table, GLuint pass, GLuint first_record,              \
                                       GLuint *groups, GLsizei most))                               \
-    X(void, glReadPixelsSampledOPENRAC, (GLsizei wide, GLsizei high, unsigned char *rgba))         \
     X(void, glReadVertexArrayOPENRAC, (const void *vertices, GLsizeiptr vertex_bytes,              \
                                        const void *indices, GLsizeiptr index_bytes))
 // clang-format on

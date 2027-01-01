@@ -4402,43 +4402,6 @@ void read_vertex_array(
     }
 }
 
-// The read framebuffer scaled down by taking the pixel at each one's centre (gl.h): a word read
-// for each pixel asked for and no other, as the RSX's memory is slow to read.
-void read_pixels_sampled(GLsizei wide, GLsizei high, unsigned char* rgba) {
-    Target source;
-    if (wide <= 0 || high <= 0 || !target_of(g.read_framebuffer, source)
-        || (!source.screen && source.colour == nullptr) || source.width == 0
-        || source.height == 0) {
-        return;
-    }
-    park_target();
-    wait_idle();
-    const auto* picture = static_cast<const volatile u32*>(
-        source.screen ? g.colour[g.drawn].address : source.colour->memory.address
-    );
-    const u32 words = (source.screen ? g.colour_pitch : source.colour->pitch) / 4;
-    const u32 from_wide = source.width;
-    const u32 from_high = source.height;
-    for (u32 row = 0; row < static_cast<u32>(high); ++row) {
-        // From the top: the screen's memory has its top row first, a target's its bottom row.
-        const u32 down =
-            std::min(from_high - 1, (2 * row + 1) * from_high / (2 * static_cast<u32>(high)));
-        const u32 line = source.screen ? down : from_high - 1 - down;
-        for (u32 column = 0; column < static_cast<u32>(wide); ++column) {
-            const u32 across = std::min(
-                from_wide - 1, (2 * column + 1) * from_wide / (2 * static_cast<u32>(wide))
-            );
-            const u32 pixel = picture[line * words + across];  // A8R8G8B8
-            unsigned char* const out = rgba + (static_cast<std::size_t>(row) * wide + column) * 4;
-            out[0] = static_cast<unsigned char>(pixel >> 16);
-            out[1] = static_cast<unsigned char>(pixel >> 8);
-            out[2] = static_cast<unsigned char>(pixel);
-            out[3] = source.screen ? static_cast<unsigned char>(0xFF)
-                                   : static_cast<unsigned char>(pixel >> 24);
-        }
-    }
-}
-
 void finish() {
     wait_idle();
 }
@@ -4525,7 +4488,6 @@ const Entry kDrawFunctions[] = {
     OPENRAC_RSXGL_ENTRY(glBlitFramebuffer, blit_framebuffer),
     OPENRAC_RSXGL_ENTRY(glCopyTexSubImage2D, copy_tex_sub_image),
     OPENRAC_RSXGL_ENTRY(glReadPixels, read_pixels),
-    OPENRAC_RSXGL_ENTRY(glReadPixelsSampledOPENRAC, read_pixels_sampled),
     OPENRAC_RSXGL_ENTRY(glReadVertexArrayOPENRAC, read_vertex_array),
     OPENRAC_RSXGL_ENTRY(glFinish, finish),
 };

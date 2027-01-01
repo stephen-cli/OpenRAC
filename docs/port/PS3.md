@@ -2191,6 +2191,34 @@ Against the build before: no reopening in the warm-up, the docks' replay, Kerwan
 docks on the console's own clock (2, 6 and 3 in the last three before), the render job 7.42 ms
 to 7.39 and 5.33 to 5.36, the paths as before, and each run ends.
 
+### The game's read of its frame answered with numbers (2027-01-02)
+
+A menu's opening stood still for 0.14 to 0.2 s, three times in two minutes of the docks: the
+pause and vendor menus read the frame back as they open (`sceGsExecStoreImage`), and the answer
+was the frame's pixels at the chip's size, read out of the RSX's memory a word at a time.
+Timed in parts (`store_image`, 960 by 720 to 512 by 416): 114 to 116 ms the read, 14 ms the
+strips' copies into the game's memory, 4 ms their hashes.
+
+The game does one thing with those pixels: the menu keeps them and sends them back into the
+frame with every list. The port tells such a transfer by its hash and draws the frame it kept
+at full size instead (`FrameSnapshot`), so the bytes serve as a name and nothing is drawn from
+them; counted over three menus, 36,000 transfers into the frame were every one drawn from the
+snapshot. On the console the game is therefore answered with numbers that count on from one
+answer to the next, no two answers alike, and the RSX's memory is not read
+(`glReadPixelsSampledOPENRAC` and the layer's `read_pixels_sampled` are gone). The other
+platforms, where the read costs little, answer with the pixels as before, and
+`OPENRAC_DUMP_SNAPSHOT` is theirs alone.
+
+Pictures of the docks' replay every 150 frames, against the build before: behind the menus
+the same frame stands in both (the pause menu's picture differs in 0.15 % of its pixels, as
+two runs of one build do); with the answers' hashes left out of the snapshot's list in a
+measuring build, the menus stand on bands of blue, 26 to 50 % of the pixels different.
+
+Against the build before, on the console's own clock: the two windows of five seconds in
+which the docks' first menus open have 59.3 and 59.5 ticks a second (57.6 and 58.0). The
+replays' render job and game part are as they were (7.39 and 7.44 ms, 5.36 and 5.41 on
+Kerwan), the paths as before, and each run ends.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.
