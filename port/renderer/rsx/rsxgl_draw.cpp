@@ -98,6 +98,7 @@ Fragment g_sky_fragment;
 Fragment g_copy_fragment;
 Fragment g_mesh_fragments[mesh_part::kSets];      // mesh.vp's draws and moby.vp's
 Fragment g_direct_fragments[direct_part::kSets];  // direct.vp's draws and effect.vp's
+Fragment g_modulate_fragments[2];                 // modulate.fp: without its weight, with it
 const Fragment* g_fragment_set = nullptr;         // the RSX's fragment program now
 Image g_white;  // one white texel: what a unit samples when the draw binds nothing
 
@@ -904,6 +905,29 @@ constexpr u32 kEffectConstants = 13;
 // Where direct.vp's rows after its first lie among them, and how many they are.
 constexpr u32 kEffectDirectFirst = 7;
 constexpr u32 kEffectDirectRows = 6;
+
+// The fragment program of an effect.vp draw with these numbers of texcoord[1] to [6]:
+// modulate.fp where it writes what direct.fp does, with texcoord[1] made what it reads there.
+const Fragment& effect_fragment(float of[kEffectDirectRows][4]) {
+    const u32 parts = direct_parts(of);
+    float* rgb = of[0];
+    const float* alpha = of[1];
+    const float* weight = of[4];
+    const float out = of[5][2];
+    const bool modulates = rgb[0] != 0.0f && rgb[1] == 0.0f && rgb[2] == 0.0f && rgb[3] == 0.0f
+                           && alpha[1] == 0.0f && alpha[2] == 0.0f;
+    const bool weighs = (parts & direct_part::kWeight) != 0;
+    const bool weight_fits =
+        !weighs
+        || (weight[0] == 0.0f && weight[1] == out && weight[2] == 0.0f && weight[3] == 0.0f);
+    if ((parts & (direct_part::kFog | direct_part::kAlphaTest)) != 0 || !modulates
+        || !weight_fits) {
+        return g_direct_fragments[parts];
+    }
+    rgb[1] = rgb[2] = rgb[0];
+    rgb[3] = weighs ? alpha[0] : alpha[0] * out;
+    return g_modulate_fragments[weighs ? 1 : 0];
+}
 
 // effect.vp's constants (programs/effect.vp says what each is) from effect.vert's uniforms and
 // direct.frag's.
@@ -2519,12 +2543,9 @@ const Program* begin_draw(Target& target) {
             }
             float constants[kEffectConstants][4];
             effect_constants(program->second, constants);
+            const Fragment& fragment = effect_fragment(constants + kEffectDirectFirst);
             load_program(
-                ProgramKind::Effect,
-                g_effect,
-                g_direct_fragments[direct_parts(constants + kEffectDirectFirst)],
-                &constants[0][0],
-                kEffectConstants
+                ProgramKind::Effect, g_effect, fragment, &constants[0][0], kEffectConstants
             );
             tell_uniforms(program->first, program->second);
             break;
@@ -4130,7 +4151,7 @@ void draw_array_batches(
         float direct[7][4];
         direct_constants(program, direct);
         std::memcpy(made.rows, direct[1], sizeof made.rows);
-        made.fragment = &g_direct_fragments[direct_parts(made.rows)];
+        made.fragment = &effect_fragment(made.rows);
         return made;
     };
     Target target;
@@ -4788,6 +4809,8 @@ bool prepare_programs(std::string& error) {
     for (u32 set = 0; set < direct_part::kSets; ++set) {
         loaded = loaded && load(g_direct_fragments[set], kDirectFragments[set]);
     }
+    loaded = loaded && load(g_modulate_fragments[0], programs::modulate_00_fpo)
+             && load(g_modulate_fragments[1], programs::modulate_01_fpo);
     if (!loaded) {
         error = "no RSX memory for the layer's programs";
         return false;

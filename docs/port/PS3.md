@@ -2336,7 +2336,52 @@ where the game updates 33 to 40 times a second (after the replay leaves its path
 59 to 60 in that run and run at 53 to 54 in every other one, before and after it, this
 build's too (58.5 over the run), with 8 ms of a tick spent waiting for a render thread whose
 job is 5 ms. Outside those windows this build has 59.5 pictures a second and that one 59.1.
-Those windows are not looked into yet.
+Those windows are the next section's.
+
+### A short fragment program for the effects' quads (2027-01-02)
+
+The three slow windows of the docks' own clock are the RSX's, not the PPE's. Measured with
+a label the RSX writes at each target and each renderer's first draw, read every 100 us by
+a thread of its own (`rsxSetWriteBackendLabel`; the RSX's time stamps froze the game at
+its first frame), and with handlers at the vertical blank and the flip:
+
+- in ordinary play the RSX ends a frame 1 to 2 ms after the PPE hands it over, and every
+  flip is shown at the next blank (16.684 ms apart: 59.94 a second against the tick
+  clock's 60.00);
+- in the slow windows a crate or a fireball bursts close to the camera, and the effect
+  renderer's quads take the RSX 6 to 14 ms a frame on top of the scene's 10, 32.6 at the
+  most. The flip misses its blank, the next tick is late, and the game's own frame skip
+  then updates twice a tick for 30 to 90 frames;
+- the quads' pixels, counted on the PPE from their corners: 5 to 6.5 million a frame in
+  such a burst (eight or nine times the picture of 960 by 720), 10 to 17 million in a run
+  that the late frames had put on another course, at 1.26 to 1.45 ms a million whatever
+  the count. 94 % of them are of one kind, MODULATE with the texture's alpha under a
+  source-over blend, and the rest the same under the additive blend;
+- the tick clock held to the blank's grid (at three offsets) left the windows as they were.
+
+Those draws now have `modulate.fp`, seven instructions where `direct.fp` has nineteen for
+them (ten for twenty-three under the additive blend): `renderer/rsx/README.md`, "Fragment
+programs by their parts". With it the RSX takes 0.75 ms a million of the quads' pixels,
+and the flight in, whose stars and exhaust are such quads over the whole picture, 3.7 ms
+of the RSX a frame where it took 14.7.
+
+A measuring build had both programs and a switch. Pictures at the replay's counts of
+updates, 29 of them to 2,900 updates, each run's at the same counts: two runs with the
+short program are the same byte for byte; with `direct.fp` 28 are the same and one has two
+pixels one level apart; with the short program at half its colour 28 of the 29 differ, in
+up to a quarter of their pixels.
+
+Against the build before, each run ending and the paths as before: the docks on their own
+clock 59.2 pictures a second (58.5), the three windows 57.8, 57.8 and 55.9 (54.2, 53.1 and
+54.0); Kerwan 59.3 (59.1); the docks' replay as it was. The late frames fed themselves:
+with `direct.fp` the replay on its own clock goes on to the course with 10 million pixels
+of quads a frame, and with the short program it stays where they are 2.5 million.
+
+What is left in those windows: where the last of them runs, the scene itself takes the RSX
+12.5 to 13.4 ms a frame (the ties 5.5 to 6.1, the mobys 2.9 to 4.9) and ends 6 to 8 ms
+after the PPE hands it over, so 3 ms of quads are a blank missed. And a burst of 10 million
+pixels is still 7.5 ms: fewer pixels is what is left for it, the quads drawn at half the
+picture's size and laid over it.
 
 ## 7. Next steps
 

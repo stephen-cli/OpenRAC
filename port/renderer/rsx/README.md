@@ -40,7 +40,7 @@ vertex array or indices the RSX cannot read).
 | `viewer/shaders/sky.vert`, `sky.frag` | `programs/sky.vp`, `sky.fp` | the sky's shells |
 | `viewer/shaders/mesh.vert`, `mesh.frag` | `programs/mesh.vp`, `mesh.fp` | the level as stored: terrain, ties, shrubs, in the solid and the translucent pass |
 | the same, where its `skinning` or a pass of the mobys is set | `programs/moby.vp`, `mesh.fp` | the live mobys, skinned and lit as MobyProc lights them: their solid faces, glow faces, the blended ones, the metal packets |
-| `renderer/shaders/effect.vert`, `direct.frag` | `programs/effect.vp`, `direct.fp` | the effect renderer's strips and quads: smoke, fire, glows, particles |
+| `renderer/shaders/effect.vert`, `direct.frag` | `programs/effect.vp`, `direct.fp` or `modulate.fp` | the effect renderer's strips and quads: smoke, fire, glows, particles |
 
 A program's uniforms are kept by name in slots of four numbers (a matrix
 four slots, an array a slot an element; `rsxgl_objects.cpp` has each
@@ -321,12 +321,27 @@ nothing what a draw does not ask for. Each has parts a draw can do
 without: a line ending in `#@` and a name is of that part
 (`mesh.fp`: material, cutout, leftout, fog, added; `direct.fp`: fog,
 alphatest, weight). The build assembles a program for every set of parts
-(`programs/variant.cmake`, 32 of `mesh.fp` and 8 of `direct.fp`), and a
+(`programs/variant.cmake`, 32 of `mesh.fp`, 8 of `direct.fp`, 2 of
+`modulate.fp`), and a
 draw takes the one with the parts its numbers need (`mesh_parts` and
 `direct_parts` in `rsxgl_draw.cpp`). The vertex programs are the same
 for every set, so a draw's fragment program is told to the RSX apart
 from its vertex program. A copy between framebuffers has `copy.fp`,
 three instructions.
+
+An effect draw (`effect.vp`) whose texture function is MODULATE with the
+texture's alpha, without fog or an alpha test, has `modulate.fp`: seven
+instructions for `direct.fp`'s nineteen, ten for its twenty-three with
+the part `weight` (the source weighed by its alpha, an additive blend).
+`effect_fragment` in `rsxgl_draw.cpp` takes it where the draw's numbers
+fit and makes `texcoord[1]` what it reads there; the vertex program and
+its other constants are `direct.fp`'s. It leaves out the division by q
+(`effect.vp`'s q is 1) and the terms the numbers weigh by nothing, and
+cuts alpha off at 1 once where `direct.fp`'s is cut off again as it is
+written, so a pixel can differ by one level of one channel. The quads of
+an explosion are such draws, and cover the picture five to twenty times
+over: on a console (2027-01-02) the RSX takes 0.75 ms a million of their
+pixels with it and 1.26 with `direct.fp`, depth tested and blended.
 
 Under RPCS3 the layer's checks pass and Veldin's pictures are the same
 byte for byte as with the whole programs, but for the frames that fall
