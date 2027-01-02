@@ -465,6 +465,9 @@ void present() {
     hand_over_to(g.context->current);
     g.flip_queued = true;
     passes_frame_ended();
+    g.alpha_read_before = g.alpha_read;
+    g.alpha_read = false;
+    g.alpha_watch = false;
     g.drawn = (g.drawn + 1) % kBuffers;
     g.target_stale = true;
     // What the layer did, every two seconds of frames: a black picture with draws left out is a

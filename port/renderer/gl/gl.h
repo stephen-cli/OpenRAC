@@ -389,6 +389,10 @@ struct DrawBatchOPENRAC {
     GLenum blend_factor[4];  // as glBlendFuncSeparate's
     GLfloat blend_alpha;     // glBlendColor's alpha; its colour is black
     GLfloat value[kValues];
+    // About how many of the framebuffer's pixels its triangles cover, hidden ones too; 0 when
+    // not known. A layer may draw a run of batches that covers the picture several times over
+    // at a smaller size and lay that over the framebuffer.
+    GLfloat pixels;
 };
 
 // Functions of the port's own backends, null on a driver's context and on a backend without

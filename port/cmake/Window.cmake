@@ -275,7 +275,7 @@ if(OPENRAC_PS3)
   endfunction()
   openrac_rsx_fragment_sets(mesh material cutout leftout fog added)
   openrac_rsx_fragment_sets(direct fog alphatest weight)
-  openrac_rsx_fragment_sets(modulate weight)
+  openrac_rsx_fragment_sets(modulate weight seen)
   # The layer's SPU program (renderer/rsx/spu): built by the toolchain's SPU compiler and embedded
   # with the RSX programs.
   add_custom_command(OUTPUT "${rsx_generated}/instances.spu"

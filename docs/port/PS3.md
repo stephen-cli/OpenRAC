@@ -2380,8 +2380,69 @@ of quads a frame, and with the short program it stays where they are 2.5 million
 What is left in those windows: where the last of them runs, the scene itself takes the RSX
 12.5 to 13.4 ms a frame (the ties 5.5 to 6.1, the mobys 2.9 to 4.9) and ends 6 to 8 ms
 after the PPE hands it over, so 3 ms of quads are a blank missed. And a burst of 10 million
-pixels is still 7.5 ms: fewer pixels is what is left for it, the quads drawn at half the
-picture's size and laid over it.
+pixels is still 7.5 ms: fewer pixels is what is left for it, which is the next section.
+
+### The effects' quads at a smaller size (2027-01-03)
+
+A run of the effects' batches that covers the picture three times over or more is drawn into
+a target of half the picture's width and height, a quarter of its pixels, and laid over the
+picture once (`renderer/rsx/README.md`, "The effects' quads at a smaller size"). The other
+batches and the frames without such a run are drawn as they were.
+
+The smaller target has no depth buffer of its size, so the fragment program tests depth: it
+samples the scene's depth buffer through a texture unit that compares. A measuring build
+did that at the picture's own size first, each comparison against the depth test in 14
+pictures at the same counts of updates. LEQUAL is the depth test's: 5 pictures the same byte
+for byte and the rest within 312 pixels, which were the sky's far stars (beyond the far
+plane, where the depth clamp holds them and the vertex program now does) and 1 to 4 pixels
+at edges. GEQUAL and GREATER are its opposite (2 to 14 % of the pixels differ), and ALWAYS
+and NEVER are what they are called.
+
+A second measuring build had the smaller target and switches. 29 pictures a run to 2,900
+updates, each run's at the same counts:
+
+- every run of batches that may be drawn smaller drawn so, against none: what stands in
+  front of a burst has an edge soft within one pixel, and smoke in many layers differs by 1
+  to 4 levels (in the picture that differs most, 16 % of its pixels, all but 2,400 of them
+  by that much). Side by side the pictures look the same;
+- the depth buffer sampled nearest instead of linearly: steps of two pixels along those
+  edges, so it is sampled linearly;
+- the smaller target not laid over: up to 26 % of the pixels differ;
+- with the limit of three pictures' pixels, 189 to 371 of 600 of the effects' calls in the
+  fights have a run drawn smaller, of 6 to 7.7 million pixels.
+
+The same build on its own clock, the docks, two runs each way: without the smaller target
+59.1 and 59.3 pictures a second, the three windows of the bursts 57.5, 58.2, 56.1 and 57.5,
+58.2, 55.9; with it 59.5 and 59.6, the windows 59.7, 59.1, 59.0 and 59.6, 59.2, 58.8. Every
+run that may be drawn smaller drawn so is no faster (59.5; 59.7, 58.9, 58.6), so the limit
+stays at three.
+
+Laying the smaller target over writes colour and leaves the picture's alpha as it was, where
+each batch would have written its own. The effects' blends are the game's own GS blends, and
+one of them can read that alpha, so the layer keeps what comes before such a blend at the
+picture's size (the README's section). On the docks no draw after the effects reads it: 0
+frames in every window. With the rule forced in a third build, a read in every frame: no run
+is drawn smaller and the windows are 58.3, 57.7 and 55.9 again; and with added batches
+counted as such blends, 28 of the 29 pictures are the same byte for byte as without the
+smaller target. That build's pictures with nothing forced are the second build's, 29 of 29.
+
+The effect renderer works out the pixels of each quad for this, from its first three
+corners. By the length of the quad's normal that was a square root a quad; it is the normal
+along the camera's direction, which is the quad as the camera sees it. Over the docks'
+replay the render job read 6.24 to 6.39 ms in seven runs of one build with either of them or
+neither (the first 14 windows in play, before the replay's courses part; two runs of one
+setting differ by 0.14), against 6.23 for the build before: what the PPE does more for the
+smaller target is within what two runs differ by.
+
+Against the build before, each run ending and the paths as before: the docks on their own
+clock 59.5 pictures a second (59.2), the three windows 59.7, 59.1 and 59.0 (57.8, 57.8 and
+55.9); Kerwan 59.3 (59.3), its render job 5.22 ms (5.20); the docks' replay's render
+job 6.26 ms over those 14 windows (6.23).
+
+What is left: the window where the scene itself takes the RSX 13 ms still falls to 56 or 57
+pictures a second in some runs (the ties' pixels are next), and all of this is two
+recordings, the docks and Kerwan's course. Other levels, the weapons the recordings do not
+fire and the layer's checks under RPCS3 have not been run with it.
 
 ## 7. Next steps
 

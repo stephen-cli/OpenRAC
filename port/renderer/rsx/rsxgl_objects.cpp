@@ -617,6 +617,26 @@ void store(Image& into, GLsizei width, GLsizei height, bool depth, bool surface)
     g.target_stale = true;
 }
 
+}  // namespace
+
+GLuint own_framebuffer(u32 width, u32 height, GLuint& colour) {
+    static GLuint framebuffer = 0;
+    static GLuint image_name = 0;
+    if (framebuffer == 0) {
+        image_name = g.next_name++;
+        framebuffer = g.next_name++;
+        g.framebuffers[framebuffer].colour = image_name;
+    }
+    Image& into = g.images[image_name];
+    if (into.memory.address == nullptr || into.width != width || into.height != height) {
+        store(into, static_cast<GLsizei>(width), static_cast<GLsizei>(height), false, true);
+    }
+    colour = image_name;
+    return into.memory.address != nullptr ? framebuffer : 0;
+}
+
+namespace {
+
 // GL's RGBA bytes into the RSX's A8R8G8B8, a rectangle of an image: a texel is a word, its
 // alpha the highest byte.
 void write_rgba(Image& into, u32 x, u32 y, u32 wide, u32 high, const void* pixels) {

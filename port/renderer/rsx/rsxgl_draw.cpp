@@ -98,8 +98,11 @@ Fragment g_sky_fragment;
 Fragment g_copy_fragment;
 Fragment g_mesh_fragments[mesh_part::kSets];      // mesh.vp's draws and moby.vp's
 Fragment g_direct_fragments[direct_part::kSets];  // direct.vp's draws and effect.vp's
-Fragment g_modulate_fragments[2];                 // modulate.fp: without its weight, with it
-const Fragment* g_fragment_set = nullptr;         // the RSX's fragment program now
+Fragment g_modulate_fragments[4];                 // modulate.fp: its weight 1, seen 2
+// An effect draw's depth test is its program's, by the scene's depth buffer on unit 1
+// (modulate.fp's part seen; "The effects' quads at a smaller size").
+bool g_effect_seen = false;
+const Fragment* g_fragment_set = nullptr;  // the RSX's fragment program now
 Image g_white;  // one white texel: what a unit samples when the draw binds nothing
 
 // ---- What the RSX was last told ----
@@ -361,7 +364,20 @@ void apply_blend() {
     g.blend_stale = false;
 }
 
+// Whether a blend factor is the target's alpha, which the lay-over of the effects' smaller
+// target leaves as it was ("The effects' quads at a smaller size").
+bool reads_alpha(GLenum factor) {
+    return factor == GL_DST_ALPHA || factor == GL_ONE_MINUS_DST_ALPHA;
+}
+
 void apply_state(const Target& target) {
+    // A draw that blends by the target's alpha, after a run of the effects' batches worth
+    // drawing smaller.
+    if (g.alpha_watch && g.blend
+        && (reads_alpha(g.blend_factor[0]) || reads_alpha(g.blend_factor[1])
+            || reads_alpha(g.blend_factor[2]) || reads_alpha(g.blend_factor[3]))) {
+        g.alpha_read = true;
+    }
     if (!g.state_stale) {
         if (g.blend_stale) {
             apply_blend();
@@ -600,7 +616,9 @@ u8 wrap(GLenum gl) {
 }
 
 // A texture on a unit of the RSX, sampled as `sampler` says (the texture's own way without one).
-void load_texture(u32 unit, Image& texture, const Sampler* sampler) {
+void load_texture(
+    u32 unit, Image& texture, const Sampler* sampler, u8 zfunc = GCM_TEXTURE_ZFUNC_LESS
+) {
     const u8 format = static_cast<u8>(
         (texture.depth ? GCM_TEXTURE_FORMAT_DEPTH24_D8 : GCM_TEXTURE_FORMAT_A8R8G8B8)
         | GCM_TEXTURE_FORMAT_LIN
@@ -617,8 +635,8 @@ void load_texture(u32 unit, Image& texture, const Sampler* sampler) {
             texture.memory.offset,
             texture.width << 16 | texture.height,
             texture.pitch,
-            u32{format} << 24 | texture.levels << 16 | u32{min_filter} << 12 | u32{mag_filter} << 8
-                | u32{wrap_s} << 4 | u32{wrap_t},
+            u32{format} << 24 | u32{zfunc} << 20 | texture.levels << 16 | u32{min_filter} << 12
+                | u32{mag_filter} << 8 | u32{wrap_s} << 4 | u32{wrap_t},
         };
         if ((g_textures_told & 1u << unit) != 0 && g_texture_told[unit] == told) {
             return;
@@ -650,9 +668,7 @@ void load_texture(u32 unit, Image& texture, const Sampler* sampler) {
     rsxLoadTexture(g.context, index, &loaded);
     rsxTextureControl(g.context, index, GCM_TRUE, 0 << 8, 12 << 8, GCM_TEXTURE_MAX_ANISO_1);
     rsxTextureFilter(g.context, index, 0, min_filter, mag_filter, GCM_TEXTURE_CONVOLUTION_QUINCUNX);
-    rsxTextureWrapMode(
-        g.context, index, wrap_s, wrap_t, GCM_TEXTURE_CLAMP_TO_EDGE, 0, GCM_TEXTURE_ZFUNC_LESS, 0
-    );
+    rsxTextureWrapMode(g.context, index, wrap_s, wrap_t, GCM_TEXTURE_CLAMP_TO_EDGE, 0, zfunc, 0);
 }
 
 // The texture GL has on a unit, or the white texel.
@@ -901,7 +917,7 @@ void load_direct(const float constants[7][4]) {
 
 // ---- The effect program's numbers ----
 
-constexpr u32 kEffectConstants = 13;
+constexpr u32 kEffectConstants = 15;
 // Where direct.vp's rows after its first lie among them, and how many they are.
 constexpr u32 kEffectDirectFirst = 7;
 constexpr u32 kEffectDirectRows = 6;
@@ -926,7 +942,7 @@ const Fragment& effect_fragment(float of[kEffectDirectRows][4]) {
     }
     rgb[1] = rgb[2] = rgb[0];
     rgb[3] = weighs ? alpha[0] : alpha[0] * out;
-    return g_modulate_fragments[weighs ? 1 : 0];
+    return g_modulate_fragments[(weighs ? 1 : 0) | (g_effect_seen ? 2 : 0)];
 }
 
 // effect.vp's constants (programs/effect.vp says what each is) from effect.vert's uniforms and
@@ -949,6 +965,11 @@ void effect_constants(const Program& program, float c[kEffectConstants][4]) {
     c[5][3] = std::max(fog_line[2], fog_line[3]);
     c[6][0] = 1.0f / 255.0f;
     c[6][3] = 1.0f;
+    // texcoord[7]: where the vertex is in a target its viewport is the whole of, and its depth
+    // there, each times w.
+    c[13][0] = c[13][1] = c[13][2] = 0.5f;
+    c[13][3] = 1.0f;
+    c[14][0] = c[14][1] = c[14][2] = 0.5f;
     float direct[7][4];
     direct_constants(program, direct);
     std::memcpy(c[kEffectDirectFirst], direct[1], sizeof(float) * kEffectDirectRows * 4);
@@ -4071,8 +4092,10 @@ void draw_elements_instanced(
 // up again to be compared is read back out of memory just written, which the PPE waits for
 // (a batch was 1 us of such comparisons). And a picture's batches go back and forth between a
 // few sets of the uniforms, so the constants worked out from a set are kept for the call.
-void draw_array_batches(
-    GLenum mode, const DrawBatchOPENRAC* batches, GLsizei count, const GLint* uniforms
+// `seen`: the batches are drawn into the smaller target ("The effects' quads at a smaller
+// size"), their depth test the program's by that depth buffer.
+void draw_batch_run(
+    GLenum mode, const DrawBatchOPENRAC* batches, GLsizei count, const GLint* uniforms, Image* seen
 ) {
     const auto found = g.programs.find(g.program);
     if (count <= 0 || found == g.programs.end()) {
@@ -4099,11 +4122,18 @@ void draw_array_batches(
                 std::end(batch.blend_factor),
                 std::begin(last->blend_factor)
             )) {
+            // In the smaller target alpha gathers what the batches hide of the picture
+            // under them: nothing more for a batch that is added to it.
+            const bool added = batch.blend_factor[0] == GL_ONE;
             blend_function(
                 batch.blend_factor[0],
                 batch.blend_factor[1],
-                batch.blend_factor[2],
-                batch.blend_factor[3]
+                seen == nullptr ? batch.blend_factor[2]
+                : added         ? GL_ZERO
+                                : GL_ONE,
+                seen == nullptr ? batch.blend_factor[3]
+                : added         ? GL_ONE
+                                : GL_ONE_MINUS_SRC_ALPHA
             );
         }
         if (last == nullptr || !same(batch.blend_alpha, last->blend_alpha)) {
@@ -4167,6 +4197,14 @@ void draw_array_batches(
         leave_out(LeftOut::NoProgram);
         return;
     }
+    if (seen != nullptr) {
+        // Between four of the depth buffer's texels, where a pixel of half the size has its
+        // middle, the RSX weighs the four comparisons: an edge is as soft as the pixel.
+        Sampler sampled;
+        sampled.min_filter = sampled.mag_filter = GL_LINEAR;
+        sampled.wrap_s = sampled.wrap_t = GL_CLAMP_TO_EDGE;
+        load_texture(1, *seen, &sampled, GCM_TEXTURE_ZFUNC_LEQUAL);
+    }
     const u32 held = vertices_held(kind);
     for (GLsizei i = 0; i < count; ++i) {
         const DrawBatchOPENRAC& batch = batches[i];
@@ -4206,6 +4244,177 @@ void draw_array_batches(
     }
     g.ticks_state += __builtin_ppc_get_timebase() - began;
     mark_used(target);
+}
+
+// ---- The effects' quads at a smaller size ----
+//
+// The quads of an explosion close to the camera cover the picture five to twenty times over,
+// and the RSX fills a blended pixel no faster than its memory gives and takes it (README.md,
+// "The effects' quads at a smaller size"). A run of batches that covers the target several
+// times is drawn into a target of half its width and height, and that is laid over the
+// target once: a quarter of the pixels, and the other batches and pictures as they were.
+//
+// The smaller target has no depth buffer: a pixel's depth test is modulate.fp's part seen,
+// the target's depth buffer as a texture on unit 1 compared with the pixel's depth. It
+// starts as nothing, and its alpha gathers what its batches hide of the picture under them
+// (a blend's alpha factors, draw_batch_run), so laying it over is one ONE,
+// ONE_MINUS_SRC_ALPHA blend of the whole.
+//
+// The target's alpha is the one thing laying it over does not leave as the batches would
+// (each writes its own alpha there; the smaller target's alpha is what they hide). A blend
+// that reads it keeps the batches before it as they are: in a call, none before its last
+// batch of such a blend is drawn smaller; and a draw of such a blend after a run worth
+// drawing smaller holds the next frame's runs at the target's size (State::alpha_read).
+
+// A run is drawn smaller from this many times the target's pixels.
+constexpr float kSmallerFrom = 3.0f;
+
+// What a call's batches have in common, for the smaller target.
+struct SmallerCall {
+    bool may = false;  // the program's other uniforms and GL's state allow it
+    int tcc = -1;      // where these uniforms are among a batch's values
+    int tfx = -1;
+    int source_scale = -1;
+    Target target;
+    Image* depth = nullptr;
+};
+
+SmallerCall smaller_call(const Program& program, const GLint* uniforms) {
+    SmallerCall call;
+    for (int i = 0; i < DrawBatchOPENRAC::kValues; ++i) {
+        if (uniforms[i] == static_cast<GLint>(DirectUniform::Tcc)) {
+            call.tcc = i;
+        } else if (uniforms[i] == static_cast<GLint>(DirectUniform::Tfx)) {
+            call.tfx = i;
+        } else if (uniforms[i] == static_cast<GLint>(DirectUniform::SourceScale)) {
+            call.source_scale = i;
+        }
+    }
+    const auto framebuffer = g.framebuffers.find(g.draw_framebuffer);
+    if (call.tcc < 0 || call.tfx < 0 || call.source_scale < 0 || g.draw_framebuffer == 0
+        || framebuffer == g.framebuffers.end() || !target_of(g.draw_framebuffer, call.target)) {
+        return call;
+    }
+    call.depth = image(framebuffer->second.depth);
+    float direct[7][4];
+    direct_constants(program, direct);
+    const bool plain =
+        (direct_parts(direct + 1) & (direct_part::kFog | direct_part::kAlphaTest)) == 0
+        && program.uniforms[static_cast<std::size_t>(DirectUniform::Textured)][0] != 0.0f;
+    const bool whole = g.viewport[0] == 0 && g.viewport[1] == 0
+                       && g.viewport[2] == static_cast<GLint>(call.target.width)
+                       && g.viewport[3] == static_cast<GLint>(call.target.height);
+    call.may = plain && whole && call.target.colour != nullptr && call.depth != nullptr
+               && call.depth->depth && call.target.width >= 2 && call.target.height >= 2
+               && g.depth_test && g.depth_function == GL_GEQUAL && !g.depth_write && !g.scissor_test
+               && g.colour_write[0] && g.colour_write[1] && g.colour_write[2] && g.colour_write[3];
+    return call;
+}
+
+// Whether a batch may be drawn smaller: MODULATE with the texture's alpha (modulate.fp's
+// draws), blended source-over or added by its alpha.
+bool may_be_smaller(const SmallerCall& call, const DrawBatchOPENRAC& batch) {
+    if (batch.blend == GL_FALSE || batch.blend_equation != GL_FUNC_ADD
+        || batch.blend_factor[2] != GL_ONE || batch.blend_factor[3] != GL_ZERO
+        || batch.value[call.tcc] == 0.0f || batch.value[call.tfx] != 0.0f) {
+        return false;
+    }
+    const bool over = batch.blend_factor[0] == GL_SRC_ALPHA
+                      && batch.blend_factor[1] == GL_ONE_MINUS_SRC_ALPHA
+                      && batch.value[call.source_scale] == 0.0f;
+    const bool added = batch.blend_factor[0] == GL_ONE && batch.blend_factor[1] == GL_ONE
+                       && batch.value[call.source_scale] == 1.0f;
+    return over || added;
+}
+
+void draw_copy(Image& source, const GLint from[4], const GLint to[4], bool linear, bool over);
+
+void draw_array_batches(
+    GLenum mode, const DrawBatchOPENRAC* batches, GLsizei count, const GLint* uniforms
+) {
+    const auto found = g.programs.find(g.program);
+    if (count <= 0 || found == g.programs.end()) {
+        return;
+    }
+    const SmallerCall call = smaller_call(found->second, uniforms);
+    const float enough = kSmallerFrom * static_cast<float>(call.target.width)
+                         * static_cast<float>(call.target.height);
+    // Past the call's last batch that blends by the target's alpha.
+    GLsizei readers_end = 0;
+    for (GLsizei i = count; call.may && i > 0 && readers_end == 0; --i) {
+        const DrawBatchOPENRAC& batch = batches[i - 1];
+        if (batch.blend != GL_FALSE
+            && (reads_alpha(batch.blend_factor[0]) || reads_alpha(batch.blend_factor[1]))) {
+            readers_end = i;
+        }
+    }
+    bool worthwhile = false;
+    GLsizei from = 0;
+    while (call.may && from < count) {
+        // The next run of batches that covers enough.
+        GLsizei first = std::max(from, readers_end);
+        GLsizei end = first;
+        float pixels = 0.0f;
+        bool worth = false;
+        while (first < count && !worth) {
+            if (!may_be_smaller(call, batches[first])) {
+                ++first;
+                continue;
+            }
+            pixels = 0.0f;
+            for (end = first; end < count && may_be_smaller(call, batches[end]); ++end) {
+                pixels += batches[end].pixels;
+            }
+            worth = pixels >= enough;
+            if (!worth) {
+                first = end;
+            }
+        }
+        if (!worth) {
+            break;
+        }
+        worthwhile = true;
+        draw_batch_run(mode, batches + from, first - from, uniforms, nullptr);
+        from = end;
+        const u32 wide = call.target.width / 2;
+        const u32 high = call.target.height / 2;
+        GLuint colour = 0;
+        const GLuint smaller = g.alpha_read_before ? 0 : own_framebuffer(wide, high, colour);
+        Image* const drawn = smaller != 0 ? image(colour) : nullptr;
+        if (drawn == nullptr) {
+            draw_batch_run(mode, batches + first, end - first, uniforms, nullptr);
+            continue;
+        }
+        // Into the smaller target, cleared to nothing.
+        const GLuint scene = g.draw_framebuffer;
+        const GLint viewport[4] = {g.viewport[0], g.viewport[1], g.viewport[2], g.viewport[3]};
+        const u32 clear_to = g.clear_colour;
+        g.draw_framebuffer = smaller;
+        g.target_stale = true;
+        g.viewport[0] = g.viewport[1] = 0;
+        g.viewport[2] = static_cast<GLint>(wide);
+        g.viewport[3] = static_cast<GLint>(high);
+        g.state_stale = true;
+        g.clear_colour = 0;
+        clear(GL_COLOR_BUFFER_BIT);
+        g.clear_colour = clear_to;
+        g_effect_seen = true;
+        ++g_constant_loads;
+        draw_batch_run(mode, batches + first, end - first, uniforms, call.depth);
+        g_effect_seen = false;
+        ++g_constant_loads;
+        // And that over the target.
+        g.draw_framebuffer = scene;
+        g.target_stale = true;
+        std::copy(std::begin(viewport), std::end(viewport), g.viewport);
+        g.state_stale = true;
+        const GLint all[4] = {0, 0, static_cast<GLint>(wide), static_cast<GLint>(high)};
+        const GLint over[4] =
+            {0, 0, static_cast<GLint>(call.target.width), static_cast<GLint>(call.target.height)};
+        draw_copy(*drawn, all, over, true, true);
+    }
+    draw_batch_run(mode, batches + from, count - from, uniforms, nullptr);
+    g.alpha_watch = g.alpha_watch || worthwhile;
 }
 
 // Whether `kept` holds: what its words came from is as it was. The buffers its vertex array
@@ -4524,7 +4733,9 @@ GLboolean replay_pass(GLuint table, GLuint pass, GLuint first_record, const unsi
 // A rectangle of a texture drawn over a rectangle of the draw framebuffer, both in GL's
 // coordinates, with nothing of GL's state but the scissor. GL's state is told to the RSX again
 // at the next draw.
-void draw_copy(Image& source, const GLint from[4], const GLint to[4], bool linear) {
+// `over`: the texture is laid over what is there, its colour already weighed by its alpha,
+// and the framebuffer's alpha is left.
+void draw_copy(Image& source, const GLint from[4], const GLint to[4], bool linear, bool over) {
     Target target;
     if (!apply_target(target) || (!target.screen && target.colour == nullptr)) {
         return;
@@ -4579,9 +4790,16 @@ void draw_copy(Image& source, const GLint from[4], const GLint to[4], bool linea
     rsxSetDepthTestEnable(g.context, GCM_FALSE);
     rsxSetDepthWriteEnable(g.context, GCM_FALSE);
     rsxSetColorMask(
-        g.context, GCM_COLOR_MASK_R | GCM_COLOR_MASK_G | GCM_COLOR_MASK_B | GCM_COLOR_MASK_A
+        g.context,
+        GCM_COLOR_MASK_R | GCM_COLOR_MASK_G | GCM_COLOR_MASK_B | (over ? 0 : GCM_COLOR_MASK_A)
     );
-    rsxSetBlendEnable(g.context, GCM_FALSE);
+    rsxSetBlendEnable(g.context, over ? GCM_TRUE : GCM_FALSE);
+    if (over) {
+        rsxSetBlendEquation(g.context, GCM_FUNC_ADD, GCM_FUNC_ADD);
+        rsxSetBlendFunc(
+            g.context, GCM_ONE, GCM_ONE_MINUS_SRC_ALPHA, GCM_ONE, GCM_ONE_MINUS_SRC_ALPHA
+        );
+    }
     rsxSetCullFaceEnable(g.context, GCM_FALSE);
     g.state_stale = true;
 
@@ -4634,7 +4852,9 @@ void blit_framebuffer(
     }
     const GLint from[4] = {from_x0, from_y0, from_x1, from_y1};
     const GLint to[4] = {to_x0, to_y0, to_x1, to_y1};
-    draw_copy(g.images[g.framebuffers[g.read_framebuffer].colour], from, to, how == GL_LINEAR);
+    draw_copy(
+        g.images[g.framebuffers[g.read_framebuffer].colour], from, to, how == GL_LINEAR, false
+    );
 }
 
 // A rectangle of the read framebuffer's colour into the bound texture, as it is.
@@ -4810,7 +5030,9 @@ bool prepare_programs(std::string& error) {
         loaded = loaded && load(g_direct_fragments[set], kDirectFragments[set]);
     }
     loaded = loaded && load(g_modulate_fragments[0], programs::modulate_00_fpo)
-             && load(g_modulate_fragments[1], programs::modulate_01_fpo);
+             && load(g_modulate_fragments[1], programs::modulate_01_fpo)
+             && load(g_modulate_fragments[2], programs::modulate_02_fpo)
+             && load(g_modulate_fragments[3], programs::modulate_03_fpo);
     if (!loaded) {
         error = "no RSX memory for the layer's programs";
         return false;

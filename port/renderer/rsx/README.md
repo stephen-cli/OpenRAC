@@ -291,8 +291,10 @@ words left (on the docks: dull explosions, a flame missing).
 `glDrawArrayBatchesOPENRAC` (`gl.h`) is many draws of the bound vertex
 array with the bound effect program in one call: each batch
 (`DrawBatchOPENRAC`) has its vertices, a texture and how it is sampled,
-a blend, and the values of five of the program's uniforms. The effect
-renderer's quads come so (`draw_array_batches`).
+a blend, the values of five of the program's uniforms, and about how
+many of the framebuffer's pixels its triangles cover (`pixels`, 0 when
+not known). The effect renderer's quads come so (`draw_array_batches`,
+whose batches `draw_batch_run` draws).
 
 The first batch is a draw like any other (`begin_draw`). Each one after
 it is compared with the batch before it, where the two lie and as whole
@@ -321,8 +323,8 @@ nothing what a draw does not ask for. Each has parts a draw can do
 without: a line ending in `#@` and a name is of that part
 (`mesh.fp`: material, cutout, leftout, fog, added; `direct.fp`: fog,
 alphatest, weight). The build assembles a program for every set of parts
-(`programs/variant.cmake`, 32 of `mesh.fp`, 8 of `direct.fp`, 2 of
-`modulate.fp`), and a
+(`programs/variant.cmake`, 32 of `mesh.fp`, 8 of `direct.fp`, 4 of
+`modulate.fp`, whose parts are weight and seen), and a
 draw takes the one with the parts its numbers need (`mesh_parts` and
 `direct_parts` in `rsxgl_draw.cpp`). The vertex programs are the same
 for every set, so a draw's fragment program is told to the RSX apart
@@ -347,6 +349,61 @@ Under RPCS3 the layer's checks pass and Veldin's pictures are the same
 byte for byte as with the whole programs, but for the frames that fall
 on another moment of a run. On a console the game has not been measured
 with them yet.
+
+## The effects' quads at a smaller size
+
+A burst close to the camera is 5 to 17 million pixels of the effect
+renderer's quads in a frame, seven to twenty-five times the picture,
+and `modulate.fp` still takes the RSX 0.75 ms a million of them. A run
+of batches that covers the target three times over or more
+(`kSmallerFrom`, by the batches' `pixels`, which the effect renderer
+works out from each quad's corners) is drawn into a target of half the
+width and half the height, a quarter of the pixels, and that is laid
+over the target once (`draw_array_batches` in `rsxgl_draw.cpp`). The
+batches before and after the run are drawn as they were, and so is a
+call without such a run.
+
+A batch may be of a run when it is one of `modulate.fp`'s draws,
+blended source-over by its alpha or added by it (`may_be_smaller`), in
+a call that draws to the whole of a target with a depth buffer, depth
+tested and not written, without a scissor (`smaller_call`).
+
+The smaller target is the layer's own (`own_framebuffer`), colour
+alone. The depth test is the fragment program's: `modulate.fp`'s part
+`seen` samples the target's depth buffer on unit 1 where the pixel is
+(`effect.vp`'s `texcoord[7]`), the unit compares what it samples with
+the pixel's depth (`GCM_TEXTURE_ZFUNC_LEQUAL` is GL_GEQUAL's test here;
+the sample's x is 1 where the pixel is seen and 0 where it is hidden),
+and alpha is multiplied by that. The unit samples linearly: a pixel of
+the smaller target has its middle between four of the depth buffer's,
+the RSX weighs the four comparisons, and an edge in front of a burst is
+as soft as one pixel. Sampled nearest it has steps of two pixels.
+
+The smaller target starts as nothing, colour and alpha 0. Colour blends
+there as it would in the target. Alpha gathers what the batches hide of
+the picture under them: its factors are ONE, ONE_MINUS_SRC_ALPHA for a
+source-over batch and ZERO, ONE for an added one, which hides nothing.
+So the whole is laid over the target with one ONE, ONE_MINUS_SRC_ALPHA
+blend, sampled linearly (`draw_copy`).
+
+What differs from the batches drawn as they were:
+
+- the edges, as above;
+- smoke in many thin layers by 1 to 4 levels, gathered in 8 bits a
+  channel once more than in the target;
+- the target's alpha. Each batch would have written its own there, and
+  laying the smaller target over writes colour alone. A blend that reads
+  the target's alpha therefore keeps what is before it as it was: in a
+  call, no batch before the last one of such a blend is of a run; and
+  when a draw of such a blend comes after a run worth drawing smaller,
+  the next frame's runs are drawn at the target's size, for as long as
+  one does (`State::alpha_read`, noted by `apply_state`).
+
+On a console (2027-01-03) the docks' three windows of bursts hold 59.0
+to 59.7 pictures a second on the console's own clock with it and 55.9 to
+57.8 without, and a third to over half of the effects' calls in a
+fight have such a run (`docs/port/PS3.md`, "The effects' quads at a
+smaller size").
 
 ## Z-cull
 

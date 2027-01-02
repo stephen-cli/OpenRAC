@@ -4,6 +4,7 @@
 // EffectRenderer's fused strip/quad recorder, preserving shared batch state and material order.
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <source_location>
@@ -437,6 +438,37 @@ void EffectRenderer::draw_prepared(
     // is compared was just written, and the PPE waits to read it back).
     const EffectQuad* listed = nullptr;
     m_batches.clear();
+    // About the target's pixels a quad covers, hidden ones too (DrawBatchOPENRAC::pixels): the
+    // parallelogram of its first three corners as the camera sees it, at the first one's
+    // depth. view_projection's last row is the camera's direction and where it stands along
+    // it, so a corner's w is its depth and the quad's normal along that row its area seen.
+    const float target_pixels =
+        static_cast<float>(state.target.width) * static_cast<float>(state.target.height);
+    const float ahead_x = view_projection[3];
+    const float ahead_y = view_projection[7];
+    const float ahead_z = view_projection[11];
+    const float ahead_w = view_projection[15];
+    const float ahead = std::sqrt(ahead_x * ahead_x + ahead_y * ahead_y + ahead_z * ahead_z);
+    const float pixels_at_one =
+        ahead == 0.0f ? 0.0f
+                      : 0.25f * target_pixels
+                            * std::abs(input.camera.projection[0] * input.camera.projection[5])
+                            / ahead;
+    const auto quad_pixels = [&](const EffectQuad& q) {
+        const float* a = q.corner[0];
+        const float ux = q.corner[1][0] - a[0];
+        const float uy = q.corner[1][1] - a[1];
+        const float uz = q.corner[1][2] - a[2];
+        const float vx = q.corner[2][0] - a[0];
+        const float vy = q.corner[2][1] - a[1];
+        const float vz = q.corner[2][2] - a[2];
+        const float seen = (uy * vz - uz * vy) * ahead_x + (uz * vx - ux * vz) * ahead_y
+                           + (ux * vy - uy * vx) * ahead_z;
+        const float w = ahead_x * a[0] + ahead_y * a[1] + ahead_z * a[2] + ahead_w;
+        const float area = std::abs(seen) * pixels_at_one;
+        // Behind the camera's plane at that corner, or over the whole target.
+        return w * w * target_pixels <= area ? target_pixels : area / (w * w);
+    };
     const auto draw_batches = [&] {
         batched.reset();
         listed = nullptr;
@@ -468,6 +500,7 @@ void EffectRenderer::draw_prepared(
         if (listed != nullptr && same_state(q, *listed)) {
             if (made == Batched::Made) {
                 m_batches.back().count += 6;
+                m_batches.back().pixels += quad_pixels(q);
             }
             at += 6;
             continue;
@@ -543,12 +576,14 @@ void EffectRenderer::draw_prepared(
                     if (last.count != 0 && last.first + last.count != at) {
                         m_batches.push_back(last);
                         m_batches.back().count = 0;
+                        m_batches.back().pixels = 0.0f;
                     }
                     gl::DrawBatchOPENRAC& open = m_batches.back();
                     if (open.count == 0) {
                         open.first = at;
                     }
                     open.count += 6;
+                    open.pixels += quad_pixels(q);
                 }
                 listed = &q;
                 at += 6;

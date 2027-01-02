@@ -14,6 +14,12 @@
 #   c[6]          1 / 255, 0, 0, 1
 #   c[7] to c[12]  direct.fp's texcoord[1] to texcoord[6] (c[7] as modulate.fp reads it for a
 #                  draw it has)
+#   c[13], c[14]   0.5, 0.5, 0.5, 1 and 0.5, 0.5, 0.5, 0: texcoord[7] = the position times
+#                  c[13] plus its w times c[14]
+#
+# texcoord[7] is for modulate.fp's part seen: divided by its w, x and y are where the vertex
+# is in a target whose whole the viewport is, 0 to 1, and z its depth there. z is held at 0,
+# the far plane's, as the depth clamp holds a vertex beyond it (the stars of a sky).
 MOV R0, vertex.attrib[0];
 MOV R0.w, c[6].w;
 DP4 R1.x, c[0], R0;
@@ -38,4 +44,8 @@ MOV result.texcoord[3], c[9];
 MOV result.texcoord[4], c[10];
 MOV result.texcoord[5], c[11];
 MOV result.texcoord[6], c[12];
+MUL R4, R1, c[13];
+MAD R4.xyz, R1.w, c[14], R4;
+MAX R4.z, R4.z, c[14].w;
+MOV result.texcoord[7], R4;
 END

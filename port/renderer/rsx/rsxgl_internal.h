@@ -364,6 +364,13 @@ struct State {
     bool depth_write = true;
     bool depth_clamp = false;
     bool colour_write[4] = {true, true, true, true};
+    // The effects' quads at a smaller size: a run of batches worth drawing smaller came this
+    // frame; a draw after it blended by the target's alpha, which the smaller target's
+    // lay-over does not write; and one did in the frame before, whose runs then stay as they
+    // are.
+    bool alpha_watch = false;
+    bool alpha_read = false;
+    bool alpha_read_before = false;
     bool cull = false;
     gl::GLenum cull_face = gl::GL_BACK;
     gl::GLenum front_face = gl::GL_CCW;
@@ -506,6 +513,9 @@ inline void write_word(void* rsx, u32 word) {
 
 // The image of that name with memory behind it, or null.
 Image* image(gl::GLuint name);
+// A framebuffer of the layer's own with a colour image of that size to draw into and no depth
+// buffer, and its image's name. 0 when the RSX has no memory for it.
+gl::GLuint own_framebuffer(u32 width, u32 height, gl::GLuint& colour);
 // Waits for the RSX when it may still read what is about to be written.
 void before_write(u32 used);
 
