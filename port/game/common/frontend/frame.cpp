@@ -174,6 +174,48 @@ struct ListMemory {
     }
 };
 
+// The images the strips of a walk take, each run of them kept once: a strip that takes the images
+// an earlier strip of the list took is given that strip's uploads, not copies of them. Gaspar's
+// lava is 163 strips of one texture: a copy of it a strip here, and a compare of it a strip in the
+// texture pool.
+struct TakenImages {
+    // A strip's images, by their numbers in the walk, and the first of their uploads.
+    struct Run {
+        std::array<std::uint32_t, display_list::kStripImages> images{};
+        std::uint32_t count = 0;
+        int first = -1;
+    };
+
+    Run taking;  // the next strip's
+    std::vector<Run> runs;
+
+    bool full() const { return taking.count == taking.images.size(); }
+
+    void take(std::uint32_t image) { taking.images[taking.count++] = image; }
+
+    // The first upload of the strip that ends here (-1: it takes no image). `add(image)` appends
+    // an image's upload and returns its place.
+    template <typename Add>
+    int strip(Add&& add) {
+        const Run taken = std::exchange(taking, {});
+        if (taken.count == 0) {
+            return -1;
+        }
+        for (const Run& run : runs) {
+            if (run.count == taken.count && run.images == taken.images) {
+                return run.first;
+            }
+        }
+        runs.push_back(taken);
+        Run& run = runs.back();
+        for (std::uint32_t i = 0; i < run.count; ++i) {
+            const int at = add(run.images[i]);
+            run.first = i == 0 ? at : run.first;
+        }
+        return run.first;
+    }
+};
+
 // An effect strip of the walk as the effect renderer draws it: its first vertex, its images
 // (FrameInput::effect_uploads[uploads..uploads + count)) and the fog slope made of its bits.
 renderer::EffectStrip effect_strip(
@@ -239,7 +281,7 @@ struct ListOut {
 
     std::vector<Sent> images;
     std::vector<std::pair<std::uint64_t, std::uint32_t>> pieces;
-    int taken_first = -1;  // the next strip's images in `uploads`
+    TakenImages taken_images;  // the strips' images in `uploads`
     std::array<display_list::Vertex, display_list::kMostStripVertices> vertices{};
     display_list::Strip pending;
 
@@ -299,10 +341,7 @@ struct ListOut {
             }
             sent.taken = std::move(upload);
         }
-        if (taken_first < 0) {
-            taken_first = static_cast<int>(uploads.size());
-        }
-        uploads.push_back(*sent.taken);
+        taken_images.take(index);
     }
 
     display_list::Vertex* strip(const display_list::Strip& s, std::uint32_t) {
@@ -316,8 +355,11 @@ struct ListOut {
         std::memcpy(
             strip_vertices.data() + first, vertices.data(), pending.count * sizeof(vertices[0])
         );
+        const int taken_first = taken_images.strip([&](std::uint32_t index) {
+            uploads.push_back(*images[index].taken);
+            return static_cast<int>(uploads.size() - 1);
+        });
         strip_list.push_back(effect_strip(pending, first, taken_first, fog_off));
-        taken_first = -1;
     }
 
     std::uint32_t strips() const { return static_cast<std::uint32_t>(strip_list.size()); }
@@ -638,10 +680,10 @@ bool rooms_list(
     std::vector<QuadMark> quad_marks;
     std::vector<State::MarkedMobys> texture_mobys;
     std::vector<renderer::ImageUpload> uploads;  // each image the strips take, once
-    std::vector<renderer::ImageUpload> taken;    // as the strips take them
+    std::vector<renderer::ImageUpload> taken;    // as the strips take them (TakenImages)
     std::vector<renderer::ImageHash> image_hashes;
     const int upload_base = static_cast<int>(tick_uploads.size());
-    int taken_first = -1;
+    TakenImages taken_images;
     std::uint32_t first = 0;
     const std::uint8_t* at = rooms.log;
     const std::uint8_t* const end = at + outcome.log_bytes;
@@ -696,20 +738,20 @@ bool rooms_list(
             break;
         }
         case cell::kRecordTake:
-            whole = head.a < uploads.size();
+            whole = head.a < uploads.size() && !taken_images.full();
             if (whole) {
-                if (taken_first < 0) {
-                    taken_first = upload_base + static_cast<int>(taken.size());
-                }
-                taken.push_back(uploads[head.a]);
+                taken_images.take(head.a);
             }
             break;
         case cell::kRecordStrip: {
             display_list::Strip strip;
             whole = body(strip, cell::list_body_bytes(sizeof strip));
+            const int taken_first = taken_images.strip([&](std::uint32_t upload) {
+                taken.push_back(uploads[upload]);
+                return upload_base + static_cast<int>(taken.size() - 1);
+            });
             strips.push_back(effect_strip(strip, first, taken_first, strip_fog_off));
             first += strip.count;
-            taken_first = -1;
             break;
         }
         case cell::kRecordImage: {

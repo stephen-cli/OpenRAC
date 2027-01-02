@@ -193,6 +193,8 @@ private:
     // The rest of apply, once the texture is bound: TEX0's TCC and TFX, the texture's alpha scale
     // (0.5 for a texture whose alpha is 0..255 with 0x80 as 1), ALPHA's blend.
     void apply_colour_state(const gs::Tex0& tex0, float scale, std::uint64_t alpha_bits);
+    // The blend of ALPHA's bits, the last part of apply_colour_state.
+    void apply_blend(std::uint64_t alpha_bits);
 
     struct Vertex {
         float x, y, z;

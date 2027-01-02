@@ -212,27 +212,41 @@ void EffectRenderer::draw_prepared(
         // State changes flush earlier geometry before installing the next material.
         if (!set || !(*set == wanted)) {
             flush();
-            drawable = apply(
-                wanted.tex0, wanted.tex1, wanted.clamp, wanted.alpha, state, wanted.tbp, wanted.cbp
-            );
+            // A state that differs from the one set in its blend alone keeps the rest: nothing is
+            // put in the pool between the two (that clears `set`), so the texture is the one
+            // bound, and the material, the fog and the depth mask are as they were set. Gaspar's
+            // lava is 163 strips of one texture whose blend changes 147 times a frame.
+            bool blend_alone = false;
+            if (set) {
+                set->alpha = wanted.alpha;
+                blend_alone = *set == wanted;
+            }
+            if (blend_alone) {
+                apply_blend(wanted.alpha);
+            } else {
+                drawable = apply(
+                    wanted.tex0, wanted.tex1, wanted.clamp, wanted.alpha, state, wanted.tbp,
+                    wanted.cbp
+                );
 
-            // Material bindings precede the shared descriptor read declaration.
-            if (m_material) {
-                // Plain variants retain the original surface-zero material behavior.
-                if (m_active_shader == &m_quad_shader
-                    || (m_active_shader == &m_test_shader && m_test_plain)) {
-                    m_material->bind_quads(*m_active_shader, input);
-                } else {
-                    m_material->bind(*m_active_shader, wanted.surface, input, wanted.motion);
+                // Material bindings precede the shared descriptor read declaration.
+                if (m_material) {
+                    // Plain variants retain the original surface-zero material behavior.
+                    if (m_active_shader == &m_quad_shader
+                        || (m_active_shader == &m_test_shader && m_test_plain)) {
+                        m_material->bind_quads(*m_active_shader, input);
+                    } else {
+                        m_material->bind(*m_active_shader, wanted.surface, input, wanted.motion);
+                    }
                 }
-            }
 
-            prepare_colour_reads();
-            set_fog(wanted.fogged, wanted.fog, wanted.fog_colour);
-            if (m_part == EffectPart::Liquids) {
-                glDepthMask(wanted.z_masked ? GL_FALSE : GL_TRUE);
+                prepare_colour_reads();
+                set_fog(wanted.fogged, wanted.fog, wanted.fog_colour);
+                if (m_part == EffectPart::Liquids) {
+                    glDepthMask(wanted.z_masked ? GL_FALSE : GL_TRUE);
+                }
+                set = wanted;
             }
-            set = wanted;
         }
 
         // Quads without an uploaded texture must remain absent.
@@ -251,6 +265,43 @@ void EffectRenderer::draw_prepared(
         }
 
         batch.count += count;
+    };
+
+    // The strips' images this call has put in the pool, each until another covers its blocks.
+    // Putting one of these there again changes nothing: the pool keeps the order of its uploads
+    // only to tell apart two over the same blocks (TexturePool::upload_repeated), and no texture
+    // is placed while the strips are drawn. A strip that takes only these needs neither the
+    // pool's compare of their bytes nor the draw cut and the state set again: Gaspar's lava is
+    // 163 strips that each take the one texture.
+    struct Held {
+        int upload = -1;
+        std::uint32_t from = 0, to = 0;  // its blocks
+    };
+    std::array<Held, 8> held;
+    std::size_t held_count = 0;
+    const auto holds = [&](int upload) {
+        for (std::size_t i = 0; i < held_count; ++i) {
+            if (held[i].upload == upload) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto hold = [&](int upload, const ImageUpload& image) {
+        const Held added{upload, image.dbp, image.end_block()};
+        std::size_t kept = 0;
+        for (std::size_t i = 0; i < held_count; ++i) {
+            if (held[i].to <= added.from || added.to <= held[i].from) {
+                held[kept++] = held[i];
+            }
+        }
+        // Past the list's room the oldest is forgotten: its next strip puts it there again.
+        if (kept == held.size()) {
+            std::copy(held.begin() + 1, held.end(), held.begin());
+            --kept;
+        }
+        held[kept] = added;
+        held_count = kept + 1;
     };
 
     std::optional<stats::Scope> strip_timing;
@@ -273,8 +324,13 @@ void EffectRenderer::draw_prepared(
         }
 
         // An image put in the pool may replace what an earlier strip of the draw samples: that one
-        // is drawn first, and the state is set again after.
-        if (strip.uploads >= 0 && strip.upload_count > 0) {
+        // is drawn first, and the state is set again after. Not so the images the pool holds from
+        // this call's strips (`held`; the reference puts every strip's there).
+        bool in_pool = !upload_reference;
+        for (int u = 0; in_pool && u < strip.upload_count; ++u) {
+            in_pool = holds(strip.uploads + u);
+        }
+        if (strip.uploads >= 0 && strip.upload_count > 0 && !in_pool) {
             flush();
             set.reset();
 
@@ -285,6 +341,7 @@ void EffectRenderer::draw_prepared(
                 // Malformed upload references cannot index beyond the captured frame.
                 if (i < input.effect_uploads.size()) {
                     upload(input.effect_uploads[i]);
+                    hold(strip.uploads + u, input.effect_uploads[i]);
                 }
             }
         }

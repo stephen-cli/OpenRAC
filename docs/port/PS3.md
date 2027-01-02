@@ -2444,6 +2444,69 @@ pictures a second in some runs (the ties' pixels are next), and all of this is t
 recordings, the docks and Kerwan's course. Other levels, the weapons the recordings do not
 fire and the layer's checks under RPCS3 have not been run with it.
 
+### Every level standing at its start, and Gaspar's lava (2027-01-03)
+
+Each of the nineteen levels was started on the console and left standing where it starts for
+4,200 frames. None froze and none ran out of memory. Fifteen hold 59.9 to 60 pictures a
+second once loaded; the opening scenes of Veldin and Batalia fall below that while they
+play (Batalia's last windows 49 and 55), and the least memory free is 26 to 30 MB on five
+levels. Four levels (2, 4, 8, 16) say once as they start that a pass of the SPU's had no
+room for the colours of 1,157 to 1,936 lit instances, more than the 1,024 the layer lets
+pass in silence; for how long and how visibly is not measured. Gaspar stood apart: 45.2
+pictures a second, 16.9 ms a job of the render thread, 14.2 ms a tick of the game's.
+
+Its lava is 163 strips a frame, 12,612 vertices once they are triangles, and it took 6.5 ms
+of the job. Three things, each found by a timer in a measuring build:
+
+- Every strip takes the image at its texture's blocks, and the 163 take the same one. The
+  walk copied the image for each take (16 KB, on the game's thread), and the effect renderer
+  put each copy in the texture pool before its strip: a compare of its bytes with the pool's,
+  the draw cut and the state set again, 163 times. Now the strips of a list that take the
+  same images name the same uploads (`TakenImages`, `game/common/frontend/frame.cpp`; the
+  PPU's walk and the reader of the list SPU's log alike), and the renderer leaves alone the
+  images it has put in the pool in that call and nothing has covered since
+  (`renderer/effects/effects_draw.cpp`). The pool's order of uploads only tells apart two
+  over the same blocks, so nothing else changes. `OPENRAC_VK_EFFECT_UPLOAD_REUSE_OFF` puts
+  every strip's images in the pool as before. The strip loop went from 4.8 ms to 2.2 to
+  2.8 ms.
+- The strips' triangles are written in place, as the quads' already were, instead of pushed
+  on the vector a vertex at a time: 1.27 ms to 0.66 ms. What is left is memory more than
+  arithmetic: 300 KB written, then copied to the RSX's buffer (0.7 ms more).
+- The lava's strips alternate between two blends, 147 changes of state a frame that differ
+  in nothing else. Such a change now sets the blend alone, without the texture asked of the
+  pool and the material, fog and depth mask set again: 0.1 to 0.4 ms, by runs that differ
+  as much between themselves.
+
+Gaspar with the three, in three runs: 54.5, 55.5 and 55.2 pictures a second (45.2), 13.5 to
+14.0 ms a job (16.9), 12.4 to 12.9 ms a tick of the game's (14.2). Pokitaru, whose sea is
+strips too, with the first alone: 6.7 ms a job (7.3) and 6.1 ms a tick (6.8). The recordings
+are not slower: the docks' job 6.19 ms over the 14 comparable windows (6.26), Kerwan's
+5.03 ms (5.22), the docks on their own clock 59.5 pictures a second as before.
+
+How it was checked. A level started standing is not the same run twice (the hero's idle
+animation, passing ships and the sky's phase differ at equal counts of updates), so pictures
+prove nothing there. A measuring build checked instead, each time one of the three was
+taken, what it relies on: the triangles written in place against the pushed ones, the
+images left alone against the pool's bytes, the blend set alone against the texture the
+pool gives and the sampler state applied. On Gaspar: 9.76 million vertices, 111,205 images
+and 99,953 blends, none bad; on the docks' recording 4.24 million vertices and 7,038
+images, none bad. The PPU's walk and the SPU's gave the same lists (2,400 compared on
+Gaspar and on Pokitaru, none differing). On the docks' recording, 14 pictures at the same
+counts of updates with all three off and on: byte for byte the same, in a second run of
+each. The first run after a package is installed differs from every later one in 4 of the
+14 (a help text's fade, a few pixels of a glint), its own repeat included.
+
+What is left on Gaspar: the two times a frame the pool is asked for a texture after an
+upload take 0.3 ms each (a conversion, by its cost; not looked into), the lava's 149 draws
+and blends 0.9 ms, and the 300 KB of triangles are still written and copied; the mobys take
+3.2 ms a frame but 8.5 ms in the slowest twentieth; and the game's thread is the longer of
+the two now, 12.4 to 12.9 ms a tick and 3 ms more posing and handing over.
+
+One of the three Gaspar runs did not end: it drew its 4,200 frames and hung as the program
+closed, after the renderer gave back the lit instances' colours and before the exit
+handlers ran. The other two and the four recordings' runs of the same build ended. None of
+this change runs there; the cause is not known.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

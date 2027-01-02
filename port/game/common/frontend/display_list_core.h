@@ -55,6 +55,9 @@ inline constexpr u64 kUiQuadMarker = 0x4E55;
 // The most vertices an effect strip's packet unpacks (an UNPACK's count).
 inline constexpr u32 kMostStripVertices = 256;
 
+// The most images a strip takes (Out::take_image): its TEX0's CLUT and its pixels.
+inline constexpr u32 kStripImages = 2;
+
 // A run of the list's VIF data: `bytes` at `address`, an offset in game memory (or kScratchpad |
 // an offset in the scratchpad).
 struct Run {
@@ -776,7 +779,7 @@ Found parse(Stream<Memory>& in, Out& out) {
                 strip.uv_amplitude = second_texture ? uv_amplitude ^ 0x80000000u : uv_amplitude;
                 const u32 tbp = static_cast<u32>(gs.tex0 & 0x3FFF);
                 const u32 cbp = static_cast<u32>((gs.tex0 >> 37) & 0x3FFF);
-                const u32 blocks[2] = {cbp, tbp};
+                const u32 blocks[kStripImages] = {cbp, tbp};
                 for (const u32 block : blocks) {
                     u32 index = 0;
                     if (out.latest_image(block, index) && out.image_bytes(index) > 0) {
