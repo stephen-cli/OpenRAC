@@ -2298,6 +2298,46 @@ program, 0.5 its texture, 0.9 its making in the effect renderer (the texture fou
 blend translated), and a quad's test of which part draws it 0.2 us a quad: a call of the
 RSX's library is 0.15 to 0.2 us whatever it writes, and a batch makes about ten.
 
+### The mobys grouped again with less read back (2027-01-02)
+
+The mobys are grouped again whenever one comes or goes: in a fight on the docks in 60 to
+100 % of the render jobs, 0.8 to 1.6 ms each for 120 to 260 instances (timers a step, on the
+console's own clock). Three steps of it were shortened, each to the same result:
+
+- an instance's bounds (`LevelScene::instance_bounds`, 2.5 us): the matrix was copied and the
+  bounds kept where they are returned, so the PPE read back, a corner after a corner, what
+  it had just written. Every number is now a local of its own and the bounds are written
+  once, with the same sums in the same order;
+- the idle group a list takes: each list looked through the idle groups (55 to 110 of them
+  in a fight) working each one's key out of five fields. The keys are worked out once a
+  call and kept in step with the groups;
+- the lists: an instance's attributes are written where they are kept, not made and copied
+  in, and the key of the instance before is not looked up again.
+
+The lists are still copied into their groups: swapped in, every list would grow to the
+longest one.
+
+A measuring build made the bounds both ways and compared them bit for bit: 387,303 bounds
+of one replay of the docks (the level's scenery as it is set, and every regroup), none
+different; with one in sixteen a bit out, 6,094 of 97,497 are counted. Its pictures at the
+replay's counts of updates are the same byte for byte as the build before's as far as the
+two runs are the same game (eleven, to 3,300 updates): the replay has a third course, the
+bolts on the HUD 5,755 at 4,500 updates where the two known ones have 5,833 and 5,781.
+
+The regroup takes 0.52 ms a job on the docks' own clock where it took 0.61, and 0.78 in the
+30 longest jobs of a window where it took 0.99 (the bounds 0.22 for 0.30, the idle groups
+0.04 for 0.11). Against the build before: the render job 6.52 ms in the docks' replay
+(7.10, with the game's ticks shorter too: another course), 5.23 on Kerwan (5.35) and 7.15
+on the own clock (7.45); the paths as before, and each run ends. The effect renderer's test
+of which quads are opaque asks the cheap questions first as well (0.23 to 0.19 us a quad).
+
+The own clock's 59.3 pictures a second of the section above was one run's: three windows
+where the game updates 33 to 40 times a second (after the replay leaves its path) ran at
+59 to 60 in that run and run at 53 to 54 in every other one, before and after it, this
+build's too (58.5 over the run), with 8 ms of a tick spent waiting for a render thread whose
+job is 5 ms. Outside those windows this build has 59.5 pictures a second and that one 59.1.
+Those windows are not looked into yet.
+
 ## 7. Next steps
 
 The renderer backend, now that the game runs headless on the console.

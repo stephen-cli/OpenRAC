@@ -133,12 +133,15 @@ bool opaque_effect_strip(const EffectStrip& strip, std::span<const EffectVertex>
 }
 
 bool opaque_effect_quad(const EffectQuad& quad) {
+    // What most quads fail first: this is asked of every quad by every part of a frame.
+    if (!quad.registers || gs::Zbuf::decode(quad.zbuf).zmsk) {
+        return false;
+    }
     const bool full_vertex_alpha = !gs::Tex0::decode(quad.tex0).tcc
                                    && std::ranges::all_of(quad.rgba, [](std::uint32_t colour) {
                                           return (colour >> 24) == 0x80;
                                       });
-    return quad.registers && !gs::Zbuf::decode(quad.zbuf).zmsk
-           && opaque_effect(quad.alpha, quad.test, full_vertex_alpha);
+    return opaque_effect(quad.alpha, quad.test, full_vertex_alpha);
 }
 
 bool EffectRenderer::draws(const EffectStrip& strip, const FrameInput& input) const {

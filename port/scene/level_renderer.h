@@ -617,6 +617,7 @@ private:
     // build_groups' parts, also for set_instances' in-place path (level_renderer.cpp says more).
     static std::uint32_t group_key(const Instance& instance);
     static InstanceData instance_data(const Instance& instance);
+    static void write_instance_data(const Instance& instance, InstanceData& data);
     static CasterBounds instance_bounds(
         const Model& shape,
         const InstanceData& data,
@@ -872,6 +873,8 @@ private:
     };
 
     std::vector<InstanceGroup> m_grouping;
+    // make_groups: the key each idle group was last built of, in the idle groups' order.
+    std::vector<std::uint32_t> m_idle_keys;
     // build_scenery_groups: each of the layer's keys' list in m_grouping (-1 none yet).
     std::vector<std::int32_t> m_list_of_key;
     std::uint64_t m_scenery_serial = 0;

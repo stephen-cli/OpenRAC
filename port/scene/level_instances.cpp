@@ -215,13 +215,19 @@ std::uint32_t LevelScene::group_key(const Instance& instance) {
 // Returns `instance` as the vertex shader's per-instance attributes take it.
 LevelScene::InstanceData LevelScene::instance_data(const Instance& instance) {
     InstanceData data{};
+    write_instance_data(instance, data);
+    return data;
+}
+
+// The same into `data`, every number of it: where the attributes are kept, without a copy made
+// on the way.
+void LevelScene::write_instance_data(const Instance& instance, InstanceData& data) {
     std::copy(instance.matrix.begin(), instance.matrix.end(), data.matrix);
     std::copy(instance.tint.begin(), instance.tint.end(), data.tint);
     data.palette = static_cast<float>(instance.palette);
     data.lights = static_cast<float>(instance.lights);
     std::copy(instance.moby_light.begin(), instance.moby_light.end(), data.moby_light);
     std::copy(instance.moby_ambient.begin(), instance.moby_ambient.end(), data.moby_ambient);
-    return data;
 }
 
 // Returns the world bounds of one instance of `shape` with `data`: the shape's box through the
@@ -234,61 +240,91 @@ LevelScene::CasterBounds LevelScene::instance_bounds(
     bool sphere_off,
     bool floats_on_water
 ) {
-    CasterBounds bounds;
-    bounds.low.fill(3e38f);
-    bounds.high.fill(-3e38f);
-    bounds.valid = data.palette < 0 && shape.min[0] <= shape.max[0];
-    renderer::Mat4 matrix;
-    std::copy_n(data.matrix, 16, matrix.begin());
-    bounds.valid &= matrix[3] == 0 && matrix[7] == 0 && matrix[11] == 0 && matrix[15] == 1;
-    for (int corner = 0; corner < 8 && bounds.valid; ++corner) {
-        const auto p = renderer::transform_point(
-            matrix,
-            {(corner & 1) ? shape.max[0] : shape.min[0],
-             (corner & 2) ? shape.max[1] : shape.min[1],
-             (corner & 4) ? shape.max[2] : shape.min[2]}
-        );
-        for (int k = 0; k < 3; ++k) {
-            bounds.valid &= std::isfinite(p[k]) && shape.min[k] <= shape.max[k];
-            bounds.low[k] = std::min(bounds.low[k], p[k]);
-            bounds.high[k] = std::max(bounds.high[k], p[k]);
-        }
+    // Every number is a local of its own and the bounds are written once, at the end: with the
+    // matrix copied and the bounds kept where they are returned, each was read back out of
+    // memory just written, a corner after a corner, and a moby's bounds took the PS3 2.5 us.
+    // The sums are the same ones in the same order (renderer::transform_point's).
+    const float* const m = data.matrix;
+    const float min0 = shape.min[0], min1 = shape.min[1], min2 = shape.min[2];
+    const float max0 = shape.max[0], max1 = shape.max[1], max2 = shape.max[2];
+    const bool ordered0 = min0 <= max0, ordered1 = min1 <= max1, ordered2 = min2 <= max2;
+    float low0 = 3e38f, low1 = 3e38f, low2 = 3e38f;
+    float high0 = -3e38f, high1 = -3e38f, high2 = -3e38f;
+    bool valid = data.palette < 0 && ordered0;
+    valid = valid && m[3] == 0 && m[7] == 0 && m[11] == 0 && m[15] == 1;
+    const float m0 = m[0], m1 = m[1], m2 = m[2], m4 = m[4], m5 = m[5], m6 = m[6];
+    const float m8 = m[8], m9 = m[9], m10 = m[10], m12 = m[12], m13 = m[13], m14 = m[14];
+    for (int corner = 0; corner < 8 && valid; ++corner) {
+        const float x = (corner & 1) ? max0 : min0;
+        const float y = (corner & 2) ? max1 : min1;
+        const float z = (corner & 4) ? max2 : min2;
+        const float p0 = m0 * x + m4 * y + m8 * z + m12;
+        const float p1 = m1 * x + m5 * y + m9 * z + m13;
+        const float p2 = m2 * x + m6 * y + m10 * z + m14;
+        valid = valid && std::isfinite(p0) && ordered0 && std::isfinite(p1) && ordered1
+                && std::isfinite(p2) && ordered2;
+        low0 = std::min(low0, p0);
+        high0 = std::max(high0, p0);
+        low1 = std::min(low1, p1);
+        high1 = std::max(high1, p1);
+        low2 = std::min(low2, p2);
+        high2 = std::max(high2, p2);
     }
     if (data.palette >= 0 && !sphere_off && data.moby_light[3] <= 1.5f) {
-        bounds.valid = sphere[3] > 0 && std::all_of(sphere.begin(), sphere.end(), [](float x) {
-                           return std::isfinite(x);
-                       });
-        for (int k = 0; k < 3 && bounds.valid; ++k) {
-            bounds.low[k] = sphere[k] - sphere[3];
-            bounds.high[k] = sphere[k] + sphere[3];
-            bounds.valid &= std::isfinite(bounds.low[k]) && std::isfinite(bounds.high[k]);
+        const float s0 = sphere[0], s1 = sphere[1], s2 = sphere[2], radius = sphere[3];
+        valid = radius > 0 && std::isfinite(s0) && std::isfinite(s1) && std::isfinite(s2)
+                && std::isfinite(radius);
+        // An axis after one that is not finite is left as it was.
+        if (valid) {
+            low0 = s0 - radius;
+            high0 = s0 + radius;
+            valid = std::isfinite(low0) && std::isfinite(high0);
+        }
+        if (valid) {
+            low1 = s1 - radius;
+            high1 = s1 + radius;
+            valid = std::isfinite(low1) && std::isfinite(high1);
+        }
+        if (valid) {
+            low2 = s2 - radius;
+            high2 = s2 + radius;
+            valid = std::isfinite(low2) && std::isfinite(high2);
         }
     }
-    if (bounds.valid) {
-        for (int k = 0; k < 3; ++k) {
-            const float pad =
-                .001f + 1e-6f * std::max(std::abs(bounds.low[k]), std::abs(bounds.high[k]));
-            bounds.low[k] -= pad;
-            bounds.high[k] += pad;
-        }
+    if (valid) {
+        const float pad0 = .001f + 1e-6f * std::max(std::abs(low0), std::abs(high0));
+        low0 -= pad0;
+        high0 += pad0;
+        const float pad1 = .001f + 1e-6f * std::max(std::abs(low1), std::abs(high1));
+        low1 -= pad1;
+        high1 += pad1;
+        const float pad2 = .001f + 1e-6f * std::max(std::abs(low2), std::abs(high2));
+        low2 -= pad2;
+        high2 += pad2;
     }
-    if (floats_on_water && bounds.valid) {
+    if (floats_on_water && valid) {
         // Enclose any rigid tilt about the anchor, plus the maximum wave height.
+        const float extent0 = std::max(std::abs(low0 - m12), std::abs(high0 - m12));
+        const float extent1 = std::max(std::abs(low1 - m13), std::abs(high1 - m13));
+        const float extent2 = std::max(std::abs(low2 - m14), std::abs(high2 - m14));
         float radius_squared = 0;
-        for (int k = 0; k < 3; ++k) {
-            const float extent = std::max(
-                std::abs(bounds.low[k] - data.matrix[12 + k]),
-                std::abs(bounds.high[k] - data.matrix[12 + k])
-            );
-            radius_squared += extent * extent;
-        }
+        radius_squared += extent0 * extent0;
+        radius_squared += extent1 * extent1;
+        radius_squared += extent2 * extent2;
         const float radius = std::sqrt(radius_squared);
-        for (int k = 0; k < 3; ++k) {
-            const float extent = radius + (k == 2 ? 1.f : 0.f);
-            bounds.low[k] = data.matrix[12 + k] - extent;
-            bounds.high[k] = data.matrix[12 + k] + extent;
-        }
+        const float flat = radius + 0.f;
+        const float tall = radius + 1.f;
+        low0 = m12 - flat;
+        high0 = m12 + flat;
+        low1 = m13 - flat;
+        high1 = m13 + flat;
+        low2 = m14 - tall;
+        high2 = m14 + tall;
     }
+    CasterBounds bounds;
+    bounds.low = {low0, low1, low2};
+    bounds.high = {high0, high1, high2};
+    bounds.valid = valid;
     return bounds;
 }
 
@@ -400,25 +436,35 @@ void LevelScene::build_groups(Layer layer, const std::vector<Instance>& instance
     const stats::Scope part("group lists");
 
     // Each instance into the list of its key, a new list for a key not seen yet (first-seen order).
+    // Instances of one class come together more often than not: the key of the one before is
+    // not looked up again.
+    bool any = false;
+    std::uint32_t last_key = 0;
+    std::size_t at = 0;
     for (const Instance& instance : instances) {
         const std::uint32_t key = group_key(instance);
-        const auto [found, fresh] = m_group_of_key.try_emplace(key, used);
-        const std::size_t at = found->second;
+        if (!any || key != last_key) {
+            const auto [found, fresh] = m_group_of_key.try_emplace(key, used);
+            at = found->second;
 
-        // A key not seen yet this call: the next list, made the first time it is needed.
-        if (fresh) {
-            if (used == m_grouping.size()) {
-                m_grouping.emplace_back();
+            // A key not seen yet this call: the next list, made the first time it is needed.
+            if (fresh) {
+                if (used == m_grouping.size()) {
+                    m_grouping.emplace_back();
+                }
+                m_grouping[used++].key = key;
             }
-            m_grouping[used++].key = key;
+            any = true;
+            last_key = key;
         }
 
-        m_grouping[at].instances.push_back(instance_data(instance));
+        InstanceGroup& list = m_grouping[at];
+        write_instance_data(instance, list.instances.emplace_back());
         if (instance.floats_on_water) {
-            m_grouping[at].floating_ids.push_back(instance.temporal_id);
+            list.floating_ids.push_back(instance.temporal_id);
         }
-        m_grouping[at].spheres.push_back(instance.world_sphere);
-        m_grouping[at].occlusion.push_back(instance.occlusion);
+        list.spheres.push_back(instance.world_sphere);
+        list.occlusion.push_back(instance.occlusion);
     }
     make_groups(layer, used, live, nullptr);
 }
@@ -481,6 +527,12 @@ void LevelScene::make_groups(Layer layer, std::size_t used, bool live, const Sce
         return g.model << 6 | (g.floats_on_water ? 32u : 0u) | (g.gameplay_essential ? 16u : 0u)
                | static_cast<std::uint32_t>(g.blend & 7) << 1 | (g.hero_shadow_caster ? 1u : 0u);
     };
+    // The idle groups' keys, worked out once and kept in step with the groups: a fight leaves
+    // a hundred idle groups, and each list looked through them working each one's key out.
+    m_idle_keys.clear();
+    for (const Group& g : idle) {
+        m_idle_keys.push_back(key_of(g));
+    }
     for (std::size_t i = 0; i < used; ++i) {
         const std::uint32_t key = m_grouping[i].key;
         const std::uint32_t model = key >> 6;
@@ -491,31 +543,32 @@ void LevelScene::make_groups(Layer layer, std::size_t used, bool live, const Sce
         // with the lists' order, neither was as it was, and each was drawn with the other's
         // vertex array, which ends the backend's records of both (on Rilgar's docks five to
         // nine groups a frame were drawn into their records again, some 0.1 ms each).
-        auto kept = std::find_if(idle.begin(), idle.end(), [&](const Group& g) {
-            return key_of(g) == key;
-        });
-        if (kept == idle.end()) {
+        auto kept_key = std::find(m_idle_keys.begin(), m_idle_keys.end(), key);
+        if (kept_key == m_idle_keys.end()) {
             // None of its key: another of its model, unless a list to come is of that one's key.
-            kept = std::find_if(idle.begin(), idle.end(), [&](const Group& g) {
-                if (g.model != model) {
+            const auto free_of_model = [&](std::uint32_t was) {
+                if (was >> 6 != model) {
                     return false;
                 }
-                const std::uint32_t was = key_of(g);
                 for (std::size_t later = i + 1; later < used; ++later) {
                     if (m_grouping[later].key == was) {
                         return false;
                     }
                 }
                 return true;
-            });
+            };
+            kept_key = std::find_if(m_idle_keys.begin(), m_idle_keys.end(), free_of_model);
         }
         Group g;
-        if (kept != idle.end()) {
+        if (kept_key != m_idle_keys.end()) {
+            const auto kept = idle.begin() + (kept_key - m_idle_keys.begin());
             g = std::move(*kept);
             if (kept != idle.end() - 1) {
                 *kept = std::move(idle.back());
+                *kept_key = m_idle_keys.back();
             }
             idle.pop_back();
+            m_idle_keys.pop_back();
         } else {
             g = make_group(model);
         }
@@ -537,7 +590,7 @@ void LevelScene::make_groups(Layer layer, std::size_t used, bool live, const Sce
         const auto list_sources = [&] {
             for (const std::uint32_t n : listed.sources) {
                 const Instance& instance = scenery->source[n];
-                listed.instances.push_back(instance_data(instance));
+                write_instance_data(instance, listed.instances.emplace_back());
                 if (instance.floats_on_water) {
                     listed.floating_ids.push_back(instance.temporal_id);
                 }
